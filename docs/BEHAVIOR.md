@@ -108,7 +108,7 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 |---|---|---|---|
 | Text of TOML syntax errors | Worded by its TOML library | The same form with the line number. Apart from the two commonest mistakes, the reason is worded by Blood's TOML package | `wm/config_parser.blood` |
 | Order of the persistent workspaces that config version 1 finds in the bindings | Random | Sorted | `wm/config_parser.blood` |
-| A config that isn't readable text | The reason is worded by Swift | The reason is worded by Blood | `wm/config_apply.blood` |
+| A config that isn't readable text | The reason has its own wording | The reason has Blood's wording | `wm/config_apply.blood` |
 | Built-in config at the start | Always loaded before the user's | Loaded only if the user's can't be used, so that the login item isn't switched off and on | `wm/config_apply.blood` |
 | Title of the message about several config files | Names a path | "Failed to parse the config". The text below lists the files | `wm/config_apply.blood` |
 | Accents written as two characters inside scripts and environment variables | Stay as they are | Become one character, like in the whole config, so that names match however they are typed | `wm/config_apply.blood` |

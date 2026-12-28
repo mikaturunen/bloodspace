@@ -137,8 +137,6 @@ Format:
 - Based on: the user's words
 - Changed: nothing; `docs/BLOOD_REVIEW.md` still records the costs
 
-## Q21: Do we compare the same small edits in AeroSpace's Swift code and in ours?
+## Q21: Do the review, the notes and the user documents compare Blood with Swift?
 - Asked by: the main session, 2026-12-28 (**User**, answered)
-- Answer: No. Nobody builds AeroSpace or runs that experiment. That agents work faster in Blood than in Swift stays unproven, and the numbers we have can stay.
-- Based on: the user's decision
-- Changed: the "To do" line in `docs/BUILD_NOTES.md` is gone
+- Answer: No, they don't mention Swift at all, and nobody runs a comparison.

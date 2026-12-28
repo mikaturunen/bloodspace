@@ -140,7 +140,7 @@ It refuses to start while AeroSpace runs, because both would move the same windo
 section describes what is there now.
 
 - **Why Objective-C.** Blood has no bindings for the Accessibility API, the menu bar, hotkeys or watching the
-  mouse. Swift isn't an option, because Blood builds C and Objective-C files itself.
+  mouse.
 - **Bytes instead of structures.** Lists and structures pass between Blood and the shim as bytes with a fixed
   format. Both sides are tested against the same file, `mac/test/golden.txt`.
 - **The host is the main program.** The first prototype showed that a trap makes the call of a Blood library

@@ -15,7 +15,7 @@ before anything is posted, because the project keeps changing.
 
 ## Part 1: why, and the plan
 
-- The original: AeroSpace, 599 files, 301 of them Swift, 23,428 lines of Swift (counted at `fa7f7c0`).
+- The original: AeroSpace, 599 files (counted at `fa7f7c0`).
 - The user on the risk of a pre-alpha language: "that's the whole point of this excersise".
 - A fresh agent criticised the first plan and had 15 findings. All were accepted. The biggest: a crash in Blood
   runs no cleanup, so hidden windows would have stayed off screen (critique log in `PLAN.md`).
