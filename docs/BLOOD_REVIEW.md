@@ -45,6 +45,9 @@ nothing here says how it feels in daily use.
 10. **AppKit without glue code.** macOS functions are declared with their types and called directly, also with structures passed by value
    (`native/ui_kit.blood`). 44 pictures of the menu bar label, the displays and the message window are identical, pixel by pixel, to those of the
    Objective-C version (compared by the agent that ported them).
+11. **A crash helper that is tested without a crash.** The watchdog's restoring runs in tests on fake windows, because one service (`Reach` in
+   `native/ax_restore.blood`) is replaced. The job layer and the threads below it are the real ones, also under the address and
+   thread sanitizers.
 
 ## Where Blood cost us
 
@@ -93,6 +96,8 @@ nothing here says how it feels in daily use.
      (`ui_make_block` in `native/ui_kit.blood`). Blood's `@objc_block` would do it, but it needs the `objc` package.
    - A step of a layer refuses a nested call and wants the type of every `let`, so small extra functions are needed
      (`ui_new_with_user_defaults` in `native/ui.blood`).
+   - `priv` doesn't give a file its own names. Two files of one package each had a private `constant`, and the merge failed with
+     `duplicate_definition: native.constant`. Parallel work in one package needs prefixes.
    - There is no formatter: `blood fmt` says "formatting is not implemented yet".
 8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect
