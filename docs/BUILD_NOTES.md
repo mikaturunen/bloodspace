@@ -84,3 +84,13 @@ Newest last. One line per event worth telling: date, what happened, why it matte
 - 2026-12-28: Rewriting the Accessibility part found a bug in the reviewed Objective-C. A line with the comment "Lossy, because an app can send half
   a surrogate pair" erased the whole window title in exactly that case. The agent first suspected its own port, and then ran the original
   calls in a small program. (Measured by the agent. Whether a real app sends such titles is not known.)
+- 2026-12-28: The last Objective-C file is gone (commit 3c0db7d). 24 files with 5,184 lines, tests included, were replaced by Blood
+  in one day. All 1,077 tests of that commit pass. (Counted and run by the orchestrator.)
+- 2026-12-28: A review with planted mistakes showed what green tests are worth. 10 deliberate bugs in the macOS layer, such as a misspelled
+  notification name, left all 119 tests green. (Measured by the review agent.) They became a work order: a test must fail for each one.
+- 2026-12-28: The same review found the one real difference between old and new: `1` was sent to apps where they expect a true boolean.
+  It compiled and passed every test. (Type proven by the review agent; the effect on apps isn't known.)
+- 2026-12-28: The orchestrator's own reading of the watchdog code found a rare but nasty case: the app would have sent `kill -9` to the
+  number of a process that had already ended, and that number could belong to another program by then. (By reading, fixed in a16c11e.)
+- 2026-12-28: A test tool caused the failure it was looking for. The thread sanitizer waits one second when a program ends, and the test
+  gave the app one second to quit. (Measured by the agent; the cause is its reading.)

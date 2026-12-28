@@ -32,9 +32,11 @@ deliberate difference.
 |---|---|---|
 | `common` | geometry, enums, string helpers, command-line argument model and parsers, help text, client/server protocol | none |
 | `wm` | tree, layout, focus, monitors, normalisation, sessions, commands, shell, config, format, window heuristics; the `wm.Mac` service interface | only through services |
-| `mac` | `mac.Live`, the layer implementing `wm.Mac`, plus the Objective-C shim | FFI |
+| `mac` | `mac.Live`, the layer implementing `wm.Mac`; menu and windows; the host of the app and its watchdog. All in Blood since phase 6 | FFI |
 | `server` | event loop, Unix socket server, subscriptions, tray menu content, startup and shutdown. It doesn't depend on `mac` | Unix sockets, files |
-| `app` | the Objective-C host `main.m` and the exported core function that runs `server` on `mac.Live`. The only package that can reach the real macOS layer | FFI |
+| `app` | the program: `server` on `mac.Live`, and the watchdog. Only this and `app_test` may depend on `mac` | FFI |
+| `app_test` | the real host and watchdog around a fake core, to test how the app ends. Never bundled | FFI |
+| `login_item` | removes "Open at Login" when uninstalling | FFI |
 | `server_fake` | `server` on `wm.FakeMac`, for end-to-end tests, never bundled | Unix sockets, files |
 | `cli` | the `bloodspace` client | Unix sockets, stdio |
 
@@ -48,7 +50,7 @@ deliberate difference.
 3. **`wm.Mac` service.** Every macOS query or action goes through it, including process spawning.
    `mac.Live` is the real layer. `wm.FakeMac` (non-test code, `Shared<Mutex<..>>` state) is the fake,
    with several monitors, hung apps and empty AX reads available to tests.
-4. **Events in, calls out.** The shim queues events and never calls Blood. The core takes them in
+4. **Events in, calls out.** The macOS layer queues events and never calls the core. The core takes them in
    this order: quit, commands and hotkeys, mouse, refresh. AX moved/resized events coalesce to the
    latest per (kind, window), and `mouseMoved` to the latest only. Handlers read the live button state
    and mouse position, not the values from the event.
@@ -170,10 +172,9 @@ Tests compare the documented commands and config keys with the ones the parsers 
 
 ### Phase 6: no Objective-C
 
-Part of version one, because the user asked for it (`docs/QUESTIONS.md` Q17, Q20). Status: **critiqued and
-revised**, see the critique log. The goal: no `.m`, `.mm`, `.c` or `.h` file in the repo, no `clang` call of
+Part of version one, because the user asked for it (`docs/QUESTIONS.md` Q17, Q20). Status: **built**. The critique log has the changes to the design. The goal: no `.m`, `.mm`, `.c` or `.h` file in the repo, no `clang` call of
 our own, and the same tests pass, except where this section says otherwise. `wm.Mac` and everything
-above it stay as they are. Until a part is replaced and passes its tests, its Objective-C stays.
+above it stay as they are. Each part of the Objective-C stayed until its replacement passed the same tests.
 
 **What experiments showed** (pure Blood, on this Mac):
 
@@ -198,7 +199,7 @@ above it stay as they are. Until a part is replaced and passes its tests, its Ob
     thread and copy what they need out of the box first.
 - **No box or lock is held across a call that can call back or run a nested loop**, such as `runModal`, `terminate:`, opening
   a menu or most window calls. A busy box would make the callback lose its event.
-- Work for the main thread goes through `native.on_main`, which also runs while a menu or an alert is open.
+- Work for the main thread goes through `mac.on_main`, which also runs while a menu or an alert is open.
 - No bytes between Blood and Blood: the parts share values. `codec.blood` goes. The one exception is the pipe
   to the watchdog.
 - SIGPIPE gets a handler that does nothing, before anything else in `main`. Not `SIG_IGN`, because children inherit that.
@@ -270,7 +271,7 @@ with a pipe to its stdin.
 
 **Parts**
 
-| Part | Replaces | Files in `native/` |
+| Part | Replaces | Files in `mac/` |
 |---|---|---|
 | 6a foundation (orchestrator) | `shim_ax_queue.m`, `shim_ax_codec.m`, `live.blood` | `objc`, `foundation`, `hub`, `threads`, `main_thread`, `parts`, `live`, `package.blood` |
 | 6b Accessibility | `shim_ax_jobs.m`, `shim_ax_app.m`, the reads and writes of `shim_ax_sys.m` | `jobs*`, `ax*` |
@@ -278,13 +279,13 @@ with a pipe to its stdin.
 | 6d windows and menu | `shim_ui*.m` | `ui*` |
 | 6e host, after 6b and 6c | `app/main.m`, `tools/login-item.m`, the build script | `watchdog*`, the package `app`, a package for the login item |
 
-`native/parts.blood` has the services through which the parts use each other. `live.blood` builds `wm.Mac` from them. The
+`mac/parts.blood` has the services through which the parts use each other. `live.blood` builds `wm.Mac` from them. The
 login item helper stays a program of its own: an older app would ignore an unknown argument and start.
 
-The new code grows in a package `native`, so that `mac` keeps working. At the end `native` becomes `mac`. Each part
-brings the tests of the part it replaces, in Blood, also run with `--asan` and `--tsan`. `tools/done.sh` checks that no C or
-Objective-C file and no compiler call is left. The check that no test code is in the app has to look at the packages, because
-a program that Blood links has no symbol names.
+The new code grew in a package `native` next to the old `mac`, and took over that name at the end. Each part
+brought the tests of the part it replaces, in Blood, also run with `--asan` and `--tsan`. `tools/done.sh` checks that no C or
+Objective-C file and no compiler call is left. The check that no test code is in the app looks at function names,
+which the program has only when it is built with `--symbols`.
 
 ### The build loop
 

@@ -4,8 +4,25 @@ Evidence for and against, collected while Bloodspace was built with Blood 0.0.25
 proof. A point that is just as true of other typed languages says so. Measured on an Apple M5 Max,
 while other builds were running, so times are upper limits.
 
-Status: **collecting**. The conclusion follows once the app is built. The app hasn't run live yet, so
-nothing here says how it feels in daily use.
+The app hasn't run live yet, so nothing here says how it feels in daily use.
+
+## Conclusion
+
+**For this project's purpose, yes.** The goal was to find out whether a real Mac app can be written in Blood alone, and the risk was accepted
+on purpose. It can: window manager, menu, windows, hotkeys and Accessibility calls, without a line of Objective-C or C.
+
+**For a tool that must simply work for years, not today.** The language is at version 0.0.25 and promises to break. Few people can help. The layer
+to macOS had to be written from nothing, and there the compiler protects least: a wrong constant, a number instead of a boolean or a
+missing framework passes its check.
+
+**Where it fits best** is the part that decides: layout, focus, commands, config. The compiler guarantees that this part can't touch macOS, so
+the whole window manager runs in tests against a fake one, with hung apps and interruptions that nobody could arrange by hand.
+That is worth most in a program whose mistakes move every window on the screen.
+
+**Where it fits worst** is the edge to macOS and living with a crash. Neither is hopeless, as the code shows, but both took more work than the logic
+they serve.
+
+What would change this: the first weeks of real use, and how much work the next compiler version costs.
 
 ## Where Blood helped
 
@@ -22,14 +39,14 @@ nothing here says how it feels in daily use.
    sequence of commands keeps the tree whole"). They run with all other tests. We have no record of a
    bug that only they caught.
 4. **Quick feedback.** `blood check` over everything takes 2.5 s from nothing, and 0.03 s when nothing
-   changed. All 910 tests (at commit 3d36bec) take 15 s without cached
+   changed. All 1,077 tests (at commit 3c0db7d) take 15 s without cached
    results (compiled code may have been reused). After a check, the client builds in 1.9 s; it is 1.2 MB.
 5. **Branches that don't fit together fail at once.** Several agents worked in parallel, and twice two
    of them defined the same name. The check refused the merge with both places. Any compiled
    language would do this; it is quick enough here to run in a git hook.
 
 6. **The real and the fake server are the same code.** `server.run()` gets its surroundings as services.
-   `app/core.blood` gives it macOS and `server_fake` a scripted one, and `--read-only` is one
+   `app/main.blood` gives it macOS and `server_fake` a scripted one, and `--read-only` is one
    `provide { wm.ReadOnlyMac }` (`server/server.blood`). So `tools/e2e.sh` drives the real server and
    client in 71 checks without touching a window. Other languages do this with dependency injection; here a
    forgotten service is a compile error.
@@ -40,29 +57,30 @@ nothing here says how it feels in daily use.
    made the first event of a drag count as "not dragged", which moved the window back
    (`wm/mouse_tests.blood`, "a waiting command doesn't make a drag look like a change by an app").
 9. **What must be released can't be forgotten.** Tests of the file watch were refused, because its thread would have
-   kept running after a failed step: `linear value 'w' must be consumed before scope exit` (`native/watch_tests.blood`;
+   kept running after a failed step: `linear value 'w' must be consumed before scope exit` (`mac/watch_tests.blood`;
    reported by its author). Without this it would have been a leak that nobody notices.
 10. **AppKit without glue code.** macOS functions are declared with their types and called directly, also with structures passed by value
-   (`native/ui_kit.blood`). 44 pictures of the menu bar label, the displays and the message window are identical, pixel by pixel, to those of the
+   (`mac/ui_kit.blood`). 44 pictures of the menu bar label, the displays and the message window are identical, pixel by pixel, to those of the
    Objective-C version (compared by the agent that ported them).
 11. **A crash helper that is tested without a crash.** The watchdog's restoring runs in tests on fake windows, because one service (`Reach` in
-   `native/ax_restore.blood`) is replaced. The job layer and the threads below it are the real ones, also under the address and
+   `mac/ax_restore.blood`) is replaced. The job layer and the threads below it are the real ones, also under the address and
    thread sanitizers.
+
+12. **All of it is one language now, built by one command.** The app, its watchdog, the client and the login helper have no Objective-C or C file
+   (`tools/done.sh` checks that). `blood build app.main` takes 4.5 s and gives a program of 3.3 MB.
+13. **Function names in the program make it checkable.** With `--symbols`, the build script searches the finished app for test code
+   and refuses it (`tools/build-app.sh`; `tools/test-install.sh` plants a fake to prove it).
 
 ## Where Blood cost us
 
-1. **The macOS part is Objective-C.** Blood has no bindings for the Accessibility API, the menu bar,
-   hotkeys or event monitors (`docs/PLAN.md`, "Facts established by a spike"). 3,765 lines in 18
-   Objective-C files stand next to 12,847 lines of Blood, tests not counted. This is also the part with the most risk and the least protection: the
-   worst bug of the final review was there. A slow app stayed unmanaged, because its late answer was
-   dropped (`mac/shim_ax_jobs.m`). Both sides also need code to pack and unpack bytes.
-   Blood can call these interfaces itself, though. Spikes with a menu bar item, a class defined in Blood and 60 threads with run
-   loops worked, so version one replaces the Objective-C (`docs/PLAN.md`, "Phase 6"). Two things are in the way:
-   Blood's `objc` package can't be used from outside for this, because its class builder needs `std.Unsafe`
-   ("which an external dependency may never hold"), and Blood's own `ui` package has its Mac part in Objective-C, so there is no example to follow.
+1. **No example to follow for macOS.** Blood's `objc` package can't be used from outside for this, because its class builder needs
+   `std.Unsafe` ("which an external dependency may never hold"), and Blood's own `ui` package has its Mac part in Objective-C. So we wrote
+   our own layer: 6,264 lines in `mac/` and 154 for the app and its login helper, tests not counted. The first version had 3,825 lines of
+   Objective-C and 625 of Blood for this. The new one also has the watchdog and its restoring, about 1,000 lines. So the same work
+   takes about a fifth more lines here.
 2. **A trap skips cleanup.** After a bug such as an index out of bounds, no `defer` runs, so windows would
-   stay hidden off screen. The app therefore needs an Objective-C host that keeps its own copy of the
-   windows and restores them (`run_core` in `app/main.m`, `docs/QUESTIONS.md` Q10).
+   stay hidden off screen. The app therefore needs a second process that puts them back (`mac/watchdog.blood`, `docs/QUESTIONS.md` Q10). Every
+   window manager that hides windows has this problem with `kill -9`, but a language that unwinds could handle its own bugs without a helper.
 3. **An enum can't be changed in place.** `match n.kind { .Leaf { weight } => weight += 1 }` is refused with
    `cannot_mutate_immutable_borrow`. That is why `Node` in `wm/tree.blood` has flat fields, of which
    only some are meaningful for each kind. The compiler doesn't check that we use the right ones.
@@ -73,8 +91,6 @@ nothing here says how it feels in daily use.
    comes in (`World.sync_screens`, `World.parse_file`).
 6. **Gaps in a young compiler and library.**
    - A function called `with_timeout` can be defined, but calling it fails with "expected `)`, found `,`".
-   - A static library can't be built from a package that lists `frameworks`, so they are named in the `.m`
-     files (`mac/package.blood`). The error message says why.
    - `std.text.is_whitespace` doesn't count the zero width space U+200B, and nothing hints at
      this. The review found names that we accepted and AeroSpace refuses (`common/text.blood`, `has_whitespace`).
    - The regex package matches code points and not visible characters, and Unicode composition comes from macOS
@@ -91,13 +107,18 @@ nothing here says how it feels in daily use.
    - Mistakes in declarations of macOS functions show late. `blood check` was content while a framework was missing, and
      only linking failed (`Undefined symbols ... "_SessionGetInfo"`). Nothing compares them with Apple's headers.
    - `with_pool() { ... }` in a layer is refused when it returns text, with a message about storing closures, while the same call returning
-     a list compiles (`native/system.blood`, `os_version`; reported by its author, not reduced).
+     a list compiles (`mac/system.blood`, `os_version`; reported by its author, not reduced).
    - A block that frees its own state had to be laid out by hand after a private header of Apple, with flags that the compiler can't check
-     (`ui_make_block` in `native/ui_kit.blood`). Blood's `@objc_block` would do it, but it needs the `objc` package.
+     (`ui_make_block` in `mac/ui_kit.blood`). Blood's `@objc_block` would do it, but it needs the `objc` package.
    - A step of a layer refuses a nested call and wants the type of every `let`, so small extra functions are needed
-     (`ui_new_with_user_defaults` in `native/ui.blood`).
+     (`ui_new_with_user_defaults` in `mac/ui.blood`).
    - `priv` doesn't give a file its own names. Two files of one package each had a private `constant`, and the merge failed with
      `duplicate_definition: native.constant`. Parallel work in one package needs prefixes.
+   - Separators differ: a line break separates entries in `provide` and `needs`, but in a `bundle` it gives only "expected `}`, found `native`".
+     (Reported by the agent that wrote the host.)
+   - `blood build --symbols -o X` also writes a folder `X.dSYM` next to the program, which must not get into the app.
+   - Types say nothing about what macOS means. We sent `1` where apps expect a true boolean. It compiled, all tests passed, and only a review
+     that compared the two versions line by line found it.
    - There is no formatter: `blood fmt` says "formatting is not implemented yet".
 8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect
@@ -114,7 +135,7 @@ incremental checks and easy testing, which would help agents. What this project 
 - **Tests are less incremental than hoped.** One changed line in `wm/monitors.blood` ran all 789 tests of `wm` again,
   because nearly every test reaches it.
 - **A change can still touch many files.** Making one macOS call return a yes or no changed 7 code files
-  (d235d14), because the interface, the real layer, the fake and Objective-C each needed it.
+  (d235d14), because the interface, the real layer, the fake and, at that time, the Objective-C each needed it.
 - **Clear refusals keep parallel agents honest.** The compiler named both places when two branches clashed.
 
 A port of a finished app says little about changing one later, and every agent here had to read a language guide first.
