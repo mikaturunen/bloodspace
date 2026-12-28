@@ -1,0 +1,8 @@
+/// What this build is. The client and the server compare the text to notice a half-done update.
+namespace common
+
+// `tools/build-app.sh` replaces these two values in a copy of the sources.
+pub const VERSION: str = "0.0.0-SNAPSHOT"
+pub const GIT_HASH: str = "SNAPSHOT"
+
+pub fn version_and_hash() -> str { "$VERSION $GIT_HASH" }

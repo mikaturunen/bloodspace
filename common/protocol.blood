@@ -6,6 +6,9 @@ pub const PROTOCOL_VERSION: u32 = 1
 
 /// Variables that give a command its window or workspace, and that callbacks get. Each also exists
 /// under its AeroSpace name, see `legacy_env_name`.
+/// Overrides the socket's path, so that a test can run its own server. AeroSpace has no such
+/// variable.
+pub const ENV_SOCKET: str = "BLOODSPACE_SOCKET"
 pub const ENV_WINDOW_ID: str = "BLOODSPACE_WINDOW_ID"
 pub const ENV_WORKSPACE: str = "BLOODSPACE_WORKSPACE"
 pub const ENV_FOCUSED_WORKSPACE: str = "BLOODSPACE_FOCUSED_WORKSPACE"
@@ -21,6 +24,15 @@ pub fn env_value(name: str, lookup: str -> Option<str>) -> Option<str> {
 }
 
 pub fn socket_path(user: str) -> str { "/tmp/bloodspace-$user.sock" }
+
+/// The socket of this user. Client and server must agree on it. An empty variable counts as unset.
+pub fn socket_path_from_env() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(ENV_SOCKET) ?? socket_path(user_name())
+}
+
+pub fn user_name() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("USER") ?? std.sys.Env.var_non_empty("LOGNAME") ?? ""
+}
 
 /// What the client sends. `.None` for `window_id` or `workspace` means that the field is missing,
 /// and `.Some(.None)` that it is null.

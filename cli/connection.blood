@@ -1,0 +1,89 @@
+/// The socket to the server: connecting, the version handshake, and messages.
+namespace cli.client
+
+priv const MAX_READ: u64 = 262_144
+
+/// Why there is no usable connection. `Socket` holds an errno.
+@derive(Eq, Show)
+enum ConnectError { Socket(i32), Incompatible(str) }
+
+/// A failed read or write, as an errno.
+@derive(Copy, Eq, Show)
+struct SocketError { code: i32 }
+
+fn SocketError.from_io(e: std.sys.IoError) -> SocketError { SocketError { code: errno(e.kind) } }
+
+/// How Swift prints the error itself.
+fn SocketError.text(e: SocketError) -> str { "POSIXErrorCode(rawValue: ${e.code}): ${os_message(e.code)}" }
+
+/// How Swift describes an error that has no text of its own.
+fn describe_errno(code: i32) -> str {
+    "The operation couldn’t be completed. (Network.NWError error $code - ${os_message(code)})"
+}
+
+priv fn os_message(code: i32) -> str { (std.os.Errno { code }).message() }
+
+/// A connection that the server closed is always "not connected", as in AeroSpace. The system tells
+/// us in one of several ways, depending on the timing.
+priv fn errno(kind: std.sys.IoKind) -> i32 {
+    match kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .NotPermitted => std.os.EPERM
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .NotEmpty => std.os.ENOTEMPTY
+        .Invalid => std.os.EINVAL
+        .TimedOut => std.os.ETIMEDOUT
+        .WouldBlock => std.os.EAGAIN
+        .BrokenPipe | .UnexpectedEof => std.os.ENOTCONN
+        .Other(code) => if code == std.os.ECONNRESET { std.os.ENOTCONN } else { code }
+    }
+}
+
+/// Connects to the server and compares the protocol versions.
+fn open_connection() -> std.os.Fd needs { std.sys.Env, std.sys.Net, std.sys.Unix } fails { ConnectError } {
+    let fd = try { std.sys.Unix.connect(common.socket_path_from_env())? } catch {
+        e => fail ConnectError.Socket(errno(e.kind))
+    }
+    errdefer std.sys.Net.close_quiet(move fd)
+    let server = try {
+        send(fd, common.encode_u32(common.PROTOCOL_VERSION))?
+        receive_u32(fd)?
+    } catch {
+        SocketError { code } => fail ConnectError.Socket(code)
+    }
+    if common.check_server_version(server) is .Err(message) {
+        fail ConnectError.Incompatible(message.clone())
+    }
+    fd
+}
+
+fn send(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { SocketError } {
+    try { std.sys.Net.send(fd, bytes)? } catch { e => fail SocketError.from_io(e) }
+}
+
+/// Waits for the next message.
+fn receive_message(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { SocketError } {
+    let size = receive_u32(fd)?
+    receive(fd, size.to_u64())?
+}
+
+priv fn receive_u32(fd: std.os.Fd) -> u32 needs { std.sys.Net } fails { SocketError } {
+    std.bytes.load_u32_le(receive(fd, 4)?, 0)
+}
+
+/// Exactly `size` bytes. Memory grows with what arrives, not with the size that the server claims.
+priv fn receive(fd: std.os.Fd, size: u64) -> std.bytes.Bytes needs { std.sys.Net } fails { SocketError } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < size {
+        let n = try {
+            std.sys.Net.recv_upto(fd, mut out, std.num.min(size - out.len(), MAX_READ))?
+        } catch {
+            e => fail SocketError.from_io(e)
+        }
+        if n == 0 { fail SocketError { code: std.os.ENOTCONN } }
+    }
+    out
+}

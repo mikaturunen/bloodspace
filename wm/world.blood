@@ -50,6 +50,16 @@ pub enum Cause {
     FocusFollowsMouse
 }
 
+@derive(Copy, Eq, Show)
+pub enum DebugState { NotRecording, Recording, Aborted }
+
+/// What `debug-windows` recorded: the window, its native window id, and the text.
+@derive(Eq, Show)
+pub struct DebugWindows {
+    pub state: DebugState = .NotRecording
+    pub log: Vec<(common.WindowId, u32, str)> = []
+}
+
 pub struct World {
     pub tree: Tree
     /// The connected screens, never empty. `World.sync_screens` copies them from macOS.
@@ -64,6 +74,15 @@ pub struct World {
     pub config: Config = Config {}
     /// `.None` is the built-in default config.
     pub config_path: Option<str> = .None
+    /// Where the config is looked for. The server sets these before the first `World.load_config`.
+    pub home: str = ""
+    pub xdg_config_home: Option<str> = .None
+    pub forced_config_path: Option<str> = .None
+    /// The environment that started programs inherit.
+    pub process_env: Map<str, str> = Map.new()
+    pub config_has_warnings: bool = false
+    /// `experimental-native-tabs` when the server started. `.None` before the first config is loaded.
+    pub native_tabs_at_start: Option<bool> = .None
     pub focus: Focus
     pub last_known_focus: Focus
     pub prev_focus: Option<Focus> = .None
@@ -86,6 +105,9 @@ pub struct World {
     pub last_native_focus_of_app: Map<i32, common.WindowId> = Map.new()
     /// How many windows each app had in the last refresh.
     pub window_counts: Map<i32, u64> = Map.new()
+    /// The mouse is being watched for focus-follows-mouse.
+    pub watching_mouse: bool = false
+    pub debug_windows: DebugWindows = DebugWindows {}
 }
 
 /// A command, a hotkey or quit interrupted a `Cancellable` read. The session has to stop.

@@ -20,6 +20,13 @@ git config core.hooksPath .githooks
 | `.githooks/pre-merge-commit` | The same in a merge, such as two branches that define the same name | Merges with conflicts; `pre-commit` runs when you commit those |
 | `tools/done.sh` | An unfinished build: stubs, missing packages or documents, a `LICENSE` without both copyright lines, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
 
+## Tests that `blood test` doesn't run
+
+| Script | Tests |
+|---|---|
+| `mac/test_ui/run.sh` | Menu, windows and alerts without showing them, and how the host ends after a quit, a signal or a trap; also with sanitizers |
+| `cli/test/run.sh` | The built client against a scripted server on a temporary socket |
+
 ## Adding a check
 
 1. Pick the earliest and cheapest place that can catch the issue: a `blood lint` rule or a
