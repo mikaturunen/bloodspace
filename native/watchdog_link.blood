@@ -88,7 +88,7 @@ priv fn write_to_watchdogs(move link: Link) needs { CrashSys, LinkSys, Threads, 
             return
         }
         // It may only have closed its pipe. Two of them would both move the windows.
-        let _ = LinkSys.kill(watchdog.pid, SIGKILL)
+        if !link.outbox.has_ended(watchdog.pid) { let _ = LinkSys.kill(watchdog.pid, SIGKILL) }
         let _ = LinkSys.close(watchdog.pipe)
         std.sys.Stdio.eprintln("The watchdog has ended")
     }

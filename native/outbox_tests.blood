@@ -70,7 +70,9 @@ test "the end of a watchdog ends only the wait of its own writer" {
     let o = Outbox.new()
     defer Outbox.release(move o)
     o.post(.Clean)
+    assert !o.has_ended(7)
     o.watchdog_ended(7)
+    assert o.has_ended(7) && !o.has_ended(8)
     assert o.take_for(7) == .None
     assert o.take_for(8) == .Some([.Clean])
 }

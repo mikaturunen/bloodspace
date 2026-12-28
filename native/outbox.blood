@@ -108,6 +108,9 @@ pub fn Outbox.watchdog_ended(o: Outbox, pid: i32) {
     o.wakes.with { w => w.release(1) }
 }
 
+/// Whether this watchdog is gone. Its process id can belong to another program then.
+pub fn Outbox.has_ended(o: Outbox, pid: i32) -> bool { o.state.with_mutex { mut s => s.ended == .Some(pid) } }
+
 /// There is no watchdog anymore, so nobody waits for one and further notes are dropped.
 pub fn Outbox.close(o: Outbox) {
     o.state.with_mutex { mut s =>
