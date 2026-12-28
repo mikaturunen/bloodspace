@@ -1,0 +1,107 @@
+/// The volume of the default output device.
+namespace native
+
+pub shareable extern service VolumeCalls {
+    priv fn get_u32(device: u32, at: AudioAddress, extra_size: u32, extra: u64, mut size: u32, mut out: u32) -> i32 = "AudioObjectGetPropertyData"
+    priv fn get_f32(device: u32, at: AudioAddress, extra_size: u32, extra: u64, mut size: u32, mut out: f32) -> i32 = "AudioObjectGetPropertyData"
+    priv fn has(device: u32, at: AudioAddress) -> u8 = "AudioObjectHasProperty"
+    priv fn is_settable(device: u32, at: AudioAddress, mut out: u8) -> i32 = "AudioObjectIsPropertySettable"
+    priv fn set_u32(device: u32, at: AudioAddress, extra_size: u32, extra: u64, size: u32, mut value: u32) -> i32 = "AudioObjectSetPropertyData"
+    priv fn set_f32(device: u32, at: AudioAddress, extra_size: u32, extra: u64, size: u32, mut value: f32) -> i32 = "AudioObjectSetPropertyData"
+}
+
+/// `AudioObjectPropertyAddress`. Element 0 is the main one.
+@repr(C) @derive(Copy)
+priv struct AudioAddress { selector: u32, scope: u32, element: u32 = 0 }
+
+priv const SYSTEM_OBJECT: u32 = 1
+priv const UNKNOWN_DEVICE: u32 = 0
+// 'glob', 'outp', 'dOut', 'vmvc' and 'mute'
+priv const SCOPE_GLOBAL: u32 = 0x676c6f62
+priv const SCOPE_OUTPUT: u32 = 0x6f757470
+priv const DEFAULT_OUTPUT: u32 = 0x644f7574
+priv const VIRTUAL_MAIN_VOLUME: u32 = 0x766d7663
+priv const MUTE: u32 = 0x6d757465
+
+priv const ONE_KEY_PRESS: f64 = 0.0625
+
+@derive(Copy, Eq, Show)
+priv enum VolumeWrite { Level(f32), Muted(bool) }
+
+priv fn level_writes(level: f64) -> Vec<VolumeWrite> {
+    let clamped = std.num.clamp(level, 0.0, 1.0).to_f32()
+    [.Level(clamped), .Muted(clamped == 0.0)]
+}
+
+priv fn step_writes(level: Option<f64>, by: f64) -> Vec<VolumeWrite> {
+    match level { .Some(l) => level_writes(l + by), .None => [] }
+}
+
+/// What `change` writes, in order. `level` is `.None` if the output has no volume.
+priv fn volume_writes(change: wm.AudioChange, level: Option<f64>, muted: bool) -> Vec<VolumeWrite> {
+    match change {
+        .Up => step_writes(level, ONE_KEY_PRESS),
+        .Down => step_writes(level, -ONE_KEY_PRESS),
+        .MuteToggle => [.Muted(!muted)],
+        .MuteOn => [.Muted(true)],
+        .MuteOff => [.Muted(false)],
+        .Set(percent) => level_writes(percent.to_f64() / 100.0),
+    }
+}
+
+priv fn output_device() -> Option<u32> needs { VolumeCalls } {
+    let at = AudioAddress { selector: DEFAULT_OUTPUT, scope: SCOPE_GLOBAL }
+    let device: u32 = UNKNOWN_DEVICE
+    let size: u32 = 4
+    let e = VolumeCalls.get_u32(SYSTEM_OBJECT, at, 0, 0, mut size, mut device)
+    if e == 0 && device != UNKNOWN_DEVICE { .Some(device) } else { .None }
+}
+
+priv fn output_property(selector: u32) -> AudioAddress { AudioAddress { selector, scope: SCOPE_OUTPUT } }
+
+/// The output device, if it has the property `at`.
+priv fn output_with(at: AudioAddress) -> Option<u32> needs { VolumeCalls } {
+    let device = output_device()?
+    if VolumeCalls.has(device, at) != 0 { .Some(device) } else { .None }
+}
+
+priv fn writable_output(at: AudioAddress) -> Option<u32> needs { VolumeCalls } {
+    let device = output_with(at)?
+    let settable: u8 = 0
+    if VolumeCalls.is_settable(device, at, mut settable) == 0 && settable != 0 { .Some(device) } else { .None }
+}
+
+priv fn read_volume_level() -> Option<f64> needs { VolumeCalls } {
+    let at = output_property(VIRTUAL_MAIN_VOLUME)
+    let device = output_with(at)?
+    let level: f32 = 0.0
+    let size: u32 = 4
+    if VolumeCalls.get_f32(device, at, 0, 0, mut size, mut level) == 0 { .Some(level.to_f64()) } else { .None }
+}
+
+priv fn read_volume_muted() -> bool needs { VolumeCalls } {
+    let at = output_property(MUTE)
+    let .Some(device) = output_with(at) else { return false }
+    let muted: u32 = 0
+    let size: u32 = 4
+    VolumeCalls.get_u32(device, at, 0, 0, mut size, mut muted) == 0 && muted != 0
+}
+
+priv fn write_volume(w: VolumeWrite) needs { VolumeCalls } {
+    match w {
+        .Level(level) => {
+            let at = output_property(VIRTUAL_MAIN_VOLUME)
+            let value = level
+            if writable_output(at) is .Some(device) { let _ = VolumeCalls.set_f32(device, at, 0, 0, 4, mut value) }
+        },
+        .Muted(on) => {
+            let at = output_property(MUTE)
+            let value: u32 = if on { 1 } else { 0 }
+            if writable_output(at) is .Some(device) { let _ = VolumeCalls.set_u32(device, at, 0, 0, 4, mut value) }
+        },
+    }
+}
+
+priv fn apply_volume(change: wm.AudioChange) needs { VolumeCalls } {
+    for w in volume_writes(change, read_volume_level(), read_volume_muted()) { write_volume(w) }
+}

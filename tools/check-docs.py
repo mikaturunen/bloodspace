@@ -8,7 +8,7 @@ It reads the text in backticks, code blocks and links:
 - a name such as `World.refresh`, `bs_post` or `run_core` has to be defined in the sources
 - a name followed by "in" or a parenthesis and a path has to be defined in that file. The same holds
   for the names and paths in one table row or one line of a code block
-- a link needs its file and its heading
+- a link needs its file and its heading. This one holds for every document in docs/
 
 docs/BEHAVIOR.md also needs one row for each deliberate difference in docs/CONFORMANCE.md. They are
 matched by the number of rows that name the same file of ours, without line numbers.
@@ -223,10 +223,22 @@ def check_text(src, document, text):
             start = start if paragraph else number
             paragraph = f"{paragraph} {line.strip()}" if paragraph else line.strip()
         if not in_code_block:
-            for target in LINK.findall(line):
-                problem = problem_with_link(document, target)
-                if problem:
-                    yield number, problem
+            for problem in check_links(document, line):
+                yield number, problem
+
+
+def check_links(document, line):
+    problems = (problem_with_link(document, target) for target in LINK.findall(line))
+    return [p for p in problems if p]
+
+
+def check_only_links(document, text):
+    in_code_block = False
+    for number, line in enumerate(text.split("\n"), 1):
+        if line.lstrip().startswith("```"):
+            in_code_block = not in_code_block
+        elif not in_code_block:
+            yield from ((number, p) for p in check_links(document, line))
 
 
 def rows(text):
@@ -274,6 +286,9 @@ def self_test(src):
         if not good:
             print(f"check-docs: self-test '{name}' gave {found}")
             failed += 1
+    if len(list(check_only_links("docs/x.md", "[x](NO.md)\n```\n[y](NO.md)\n```\n`no_name`"))) != 1:
+        print("check-docs: self-test 'only links' failed")
+        failed += 1
     if not list(missing_differences(row, section)) or list(missing_differences(row, section + "| x | `wm/tree.blood` |")):
         print("check-docs: self-test 'a missing difference' failed")
         failed += 1
@@ -296,12 +311,18 @@ def main(args):
         for number, problem in check_text(src, document, (ROOT / document).read_text()):
             print(f"{document}:{number}: {problem}")
             count += 1
+    # The names in the other documents belong to users or to AeroSpace.
+    others = [] if args else sorted({f"docs/{p.name}" for p in (ROOT / "docs").glob("*.md")} - set(documents))
+    for document in others:
+        for number, problem in check_only_links(document, (ROOT / document).read_text()):
+            print(f"{document}:{number}: {problem}")
+            count += 1
     if "docs/BEHAVIOR.md" in documents and (ROOT / "docs/BEHAVIOR.md").is_file():
         texts = [(ROOT / "docs" / f).read_text() for f in ("CONFORMANCE.md", "BEHAVIOR.md")]
         for problem in missing_differences(*texts):
             print(problem)
             count += 1
-    print(f"check-docs: {count} problems" if count else f"check-docs: ok, {len(documents)} documents")
+    print(f"check-docs: {count} problems" if count else f"check-docs: ok, {len(documents)} documents, and the links of {len(others)} others")
     return 1 if count else 0
 
 

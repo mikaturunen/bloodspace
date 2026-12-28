@@ -151,6 +151,7 @@ Tests compare the documented commands and config keys with the ones the parsers 
 | `docs/DESIGN.md` | Design decisions and their reasons, taken from this plan | 5b |
 | `docs/BEHAVIOR.md` | Observable behaviour and every deliberate difference from AeroSpace | 5b, from `docs/CONFORMANCE.md` |
 | `docs/BLOOD_REVIEW.md` | Where Blood helped this project and where it cost us, each with proof | orchestrator, from the workers' reports |
+| `docs/LIVE_RUN.md` | What a person has to check on a real desktop | orchestrator |
 | `docs/BUILD_NOTES.md` | Notes and a log of the build, for a write-up | orchestrator and main session |
 | `README.md` | What Bloodspace is, its status, AeroSpace and the MIT license, links to the documents | 5b |
 
@@ -309,7 +310,7 @@ Each parallel task works in its own git worktree and owns a fixed set of files.
   while an app hangs; a refresh interrupted at every abort point keeps the tree invariants; a flood of
   drag events; restore on quit, SIGTERM and trap; a stalled subscriber; the lock-screen scenario;
   monitor unplug, replug and main-display change.
-- The shim is tested against a small AppKit app of our own, and a written checklist covers the live run.
+- The shim is tested against a small AppKit app of our own, and `docs/LIVE_RUN.md` lists what only the live run can show.
 - A live run needs the Accessibility permission and rearranges real windows, so the user does it.
 
 ## Risks

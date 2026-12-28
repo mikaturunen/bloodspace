@@ -1,0 +1,87 @@
+namespace native
+
+extern service WorkspaceProbe {
+    @objc_class("NSDictionary") fn ns_dictionary() -> Class
+    @objc("dictionaryWithObject:forKey:") fn dictionary(c: Class, value: Obj, key: Obj) -> Obj
+    @objc("currentApplication") fn current(c: Class) -> Obj
+    @objc("runningApplicationsWithBundleIdentifier:") fn apps_named(c: Class, id: Obj) -> Obj
+    @objc("postNotificationName:object:userInfo:")
+    fn post(center: Obj, name: Obj, sender: Option<Obj>, info: Option<Obj>)
+}
+
+/// Tells only the observers in this process.
+priv fn report(name: std.ffi.Ptr<u8>, app: Option<Obj>) needs { WorkspaceCalls, WorkspaceProbe } {
+    let info: Option<Obj> = match app {
+        .Some(a) => .Some(WorkspaceProbe.dictionary(WorkspaceProbe.ns_dictionary(), a, constant(WorkspaceCalls.application_key()))),
+        .None => .None,
+    }
+    WorkspaceProbe.post(WorkspaceCalls.center(workspace()), constant(name), .None, info)
+}
+
+priv fn events(h: Hub) -> Vec<wm.MacEvent> needs { std.sys.Clock } {
+    let out: Vec<wm.MacEvent> = []
+    while h.next(.Some(0)) is .Some(e) { out.push(e) }
+    out
+}
+
+test "workspace notifications become events" {
+    provide { std.sys.Host, Rt, Foundation, ScreenCalls, WorkspaceCalls, WorkspaceProbe, SystemCalls } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_system_state(Hub.new(), Outbox.new())
+        defer release_system_state(move s)
+        let o = make_system_object(s)
+        observe_workspace(o)
+        let app = WorkspaceProbe.current(WorkspaceCalls.ns_running_application())
+        let me: Option<Obj> = .Some(app)
+        report(WorkspaceCalls.did_activate(), me)
+        assert events(s.hub) == [.AppActivated]
+        report(WorkspaceCalls.did_hide(), me)
+        assert events(s.hub) == [.AppHidden]
+        for name in [WorkspaceCalls.did_launch(), WorkspaceCalls.did_unhide(), WorkspaceCalls.did_terminate()] {
+            report(name, me)
+            assert events(s.hub) == [.Notification(constant_text(name))]
+        }
+        assert s.hub.take_ended_apps() == [WorkspaceCalls.pid(app)]
+        report(WorkspaceCalls.space_changed(), .None)
+        assert events(s.hub) == [.Notification("NSWorkspaceActiveSpaceDidChangeNotification")]
+
+        for lock in elements(WorkspaceProbe.apps_named(WorkspaceCalls.ns_running_application(), text(LOCK_SCREEN))) {
+            for name in [WorkspaceCalls.did_activate(), WorkspaceCalls.did_terminate()] { report(name, .Some(lock)) }
+            assert events(s.hub) == []
+            assert s.hub.take_ended_apps() == [WorkspaceCalls.pid(lock)]
+        }
+
+        let own = WorkspaceCalls.default_center(WorkspaceCalls.ns_notification_center())
+        WorkspaceProbe.post(own, constant(WorkspaceCalls.screens_changed()), .None, .None)
+        s.outbox.post(.Clean)
+        let notes = s.outbox.take()
+        let screens = s.data.with_mutex { mut d => d.screens.screens.clone() }
+        if !screens.is_empty() { assert notes == [.Areas(areas_of(screens)), .Clean] }
+
+        retire_system_object(o)
+        report(WorkspaceCalls.did_activate(), me)
+        assert events(s.hub) == []
+    }
+}
+
+test "running apps have no lock screen and not this process" {
+    provide { Rt, Foundation, WorkspaceCalls } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let apps = list_apps()
+        assert !apps.any({ a => a.pid == WorkspaceCalls.own_pid() || a.bundle_id == .Some(LOCK_SCREEN) })
+        for a in apps { assert a.pid != 0 }
+        assert [activation_policy(n) for n in 0..3i64] == [.Regular, .Accessory, .Prohibited]
+        assert app_of(-5) == .None
+    }
+}
+
+// The app part of "versions of macOS and of apps"
+test "launchd isn't an app and has no version" {
+    provide { Rt, Foundation, WorkspaceCalls } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        assert version_of(1) == wm.AppVersion {}
+    }
+}

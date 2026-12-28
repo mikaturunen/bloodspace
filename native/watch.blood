@@ -1,0 +1,189 @@
+/// Watches the config file. Many editors write a new file and rename it over the old one, so the watch
+/// moves on to whatever file has the path now. One thread waits for the file, the next deadline or a
+/// new path, whichever comes first.
+namespace native
+
+pub shareable extern service WatchCalls {
+    priv fn queue() -> i32 = "kqueue"
+    priv fn change(queue: i32, event: FileEvent, count: i32, out: u64, out_count: i32, limit: u64) -> i32 = "kevent"
+    priv fn wait(queue: i32, changes: u64, count: i32, mut out: FileEvent, out_count: i32, limit: WaitLimit) -> i32 = "kevent"
+    priv fn wait_forever(queue: i32, changes: u64, count: i32, mut out: FileEvent, out_count: i32, limit: u64) -> i32 = "kevent"
+    priv fn open(path: std.ffi.CStr, how: i32) -> i32 = "open"
+    priv fn close(fd: i32) -> i32 = "close"
+    @c_symbol("bs_watch_thread") priv fn thread() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+/// `struct kevent`
+@repr(C) @derive(Copy)
+priv struct FileEvent { ident: u64, filter: i16, flags: u16, what: u32 = 0, data: i64 = 0, info: u64 = 0 }
+/// `struct timespec`
+@repr(C) @derive(Copy)
+priv struct WaitLimit { seconds: i64, nanos: i64 }
+
+priv const VNODE: i16 = -4
+priv const USER: i16 = -10
+priv const ADD_AND_CLEAR: u16 = 0x21
+priv const TRIGGER: u32 = 0x0100_0000
+priv const WRITTEN: u32 = 2
+/// Written, deleted, renamed or revoked
+priv const ANY_CHANGE: u32 = 0x63
+/// O_EVTONLY and O_CLOEXEC
+priv const ONLY_EVENTS: i32 = 0x0100_8000
+
+priv const QUIET: u64 = 200_000_000
+priv const RETRY: u64 = 500_000_000
+
+/// What the thread is asked for.
+priv struct WatchOrder { path: Option<str> = .None, is_new: bool = false, ends: bool = false }
+
+priv struct FileWatch { order: Shared<Mutex<WatchOrder>>, queue: i32 }
+
+/// Belongs to the thread.
+priv struct WatchThread { hub: Hub, watch: FileWatch }
+
+priv struct Watched {
+    path: Option<str> = .None
+    /// -1 while there is no file.
+    fd: i32 = -1
+    notify_at: Option<u64> = .None
+    retry_at: Option<u64> = .None
+}
+
+priv fn FileWatch.share(w: FileWatch) -> FileWatch { FileWatch { order: w.order.share(), queue: w.queue } }
+
+/// Starts the thread, which posts `FileChanged` to `hub`.
+priv fn start_file_watch(hub: Hub) -> FileWatch needs { WatchCalls, Threads } {
+    let queue = WatchCalls.queue()
+    assert queue >= 0
+    let wake = FileEvent { ident: 0, filter: USER, flags: ADD_AND_CLEAR }
+    assert WatchCalls.change(queue, wake, 1, 0, 0, 0) == 0
+    let watch = FileWatch { order: Shared.new_mutex<WatchOrder>(WatchOrder {}), queue }
+    let handle: u64 = match std.hot.try_box_new_shared<WatchThread>(WatchThread { hub: hub.share(), watch: watch.share() }) {
+        .Ok(h) => h,
+        .Err(back) => {
+            WatchThread.release(move back)
+            0
+        },
+    }
+    assert start_thread(WatchCalls.thread(), handle)
+    watch
+}
+
+priv fn FileWatch.tell(w: FileWatch, order: WatchOrder) needs { WatchCalls } {
+    w.order.with_mutex { mut o => o = order.clone() }
+    let wake = FileEvent { ident: 0, filter: USER, flags: 0, what: TRIGGER }
+    let _ = WatchCalls.change(w.queue, wake, 1, 0, 0, 0)
+}
+
+/// Watches `path` instead of the last one.
+priv fn watch_path(w: FileWatch, path: Option<str>) needs { WatchCalls } {
+    w.tell(WatchOrder { path: path.clone(), is_new: true })
+}
+
+/// Ends the thread, which closes the queue. So `tell` must not be called anymore.
+priv fn stop_file_watch(move w: FileWatch) needs { WatchCalls } {
+    w.tell(WatchOrder { ends: true })
+    let FileWatch { order, .. } = w
+    Shared.release_mutex(move order)
+}
+
+priv fn WatchThread.release(move t: WatchThread) {
+    let WatchThread { hub, watch } = t
+    let FileWatch { order, .. } = watch
+    Shared.release_mutex(move order)
+    Hub.release(move hub)
+}
+
+@export("bs_watch_thread")
+fn on_watch_thread(handle: u64) -> u64 {
+    let .Some(t) = std.hot.try_box_into_inner<WatchThread>(handle) else { return 0 }
+    provide { WatchCalls, std.sys.Host } { watch_until_stopped(t.hub, t.watch) }
+    WatchThread.release(move t)
+    0
+}
+
+priv fn watch_until_stopped(hub: Hub, watch: FileWatch) needs { WatchCalls, std.sys.Clock } {
+    let w = Watched {}
+    while true {
+        let event = next_file_event(watch.queue, next_deadline(w))
+        if event.filter == VNODE { w.note(watch.queue, event.what) }
+        if event.filter == USER {
+            let order = watch.order.with_mutex { mut o => std.mem.replace(mut o, WatchOrder {}) }
+            if order.ends { break }
+            if order.is_new { w.follow(watch.queue, order.path) }
+        }
+        w.meet_deadlines(watch.queue, hub)
+    }
+    w.close()
+    let _ = WatchCalls.close(watch.queue)
+}
+
+/// The filter is 0 if the deadline came first.
+priv fn next_file_event(queue: i32, deadline: Option<u64>) -> FileEvent needs { WatchCalls, std.sys.Clock } {
+    let event = FileEvent { ident: 0, filter: 0, flags: 0 }
+    let _ = match deadline {
+        .None => WatchCalls.wait_forever(queue, 0, 0, mut event, 1, 0),
+        .Some(at) => {
+            let now = std.sys.Clock.now()
+            let left = if at > now { (at - now).to_i64() } else { 0i64 }
+            let limit = WaitLimit { seconds: left / 1_000_000_000, nanos: left % 1_000_000_000 }
+            WatchCalls.wait(queue, 0, 0, mut event, 1, limit)
+        },
+    }
+    event
+}
+
+priv fn next_deadline(w: Watched) -> Option<u64> {
+    let notify = w.notify_at ?? { return w.retry_at }
+    .Some(std.num.min(notify, w.retry_at ?? notify))
+}
+
+priv fn Watched.follow(mut w: Watched, queue: i32, path: Option<str>) needs { WatchCalls, std.sys.Clock } {
+    w.close()
+    w.notify_at = .None
+    w.retry_at = .None
+    w.path = path.clone()
+    if path.is_some() { w.open_or_retry(queue) }
+}
+
+priv fn Watched.close(mut w: Watched) needs { WatchCalls } {
+    if w.fd >= 0 { let _ = WatchCalls.close(w.fd) }
+    w.fd = -1
+}
+
+/// Some editors delete the file and write it again. Until then there is nothing to watch.
+priv fn Watched.open_or_retry(mut w: Watched, queue: i32) needs { WatchCalls, std.sys.Clock } {
+    if !w.open(queue) { w.retry_at = .Some(std.sys.Clock.now() + RETRY) }
+}
+
+priv fn Watched.open(mut w: Watched, queue: i32) -> bool needs { WatchCalls } {
+    let path = w.path.clone() ?? ""
+    let fd = provide { std.mem.Arena } {
+        match (try std.ffi.CStr.from_str(path)) { .Ok(p) => WatchCalls.open(p, ONLY_EVENTS), .Err(_) => -1 }
+    }
+    if fd < 0 { return false }
+    w.fd = fd
+    let changes = FileEvent { ident: fd.to_u64(), filter: VNODE, flags: ADD_AND_CLEAR, what: ANY_CHANGE }
+    let _ = WatchCalls.change(queue, changes, 1, 0, 0, 0)
+    true
+}
+
+priv fn Watched.note(mut w: Watched, queue: i32, what: u32) needs { WatchCalls, std.sys.Clock } {
+    w.notify_at = .Some(std.sys.Clock.now() + QUIET)
+    if what == WRITTEN { return }
+    w.close()
+    w.open_or_retry(queue)
+}
+
+priv fn Watched.meet_deadlines(mut w: Watched, queue: i32, hub: Hub) needs { WatchCalls, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if w.notify_at is .Some(at) && now >= at {
+        w.notify_at = .None
+        hub.post(.FileChanged)
+    }
+    if w.retry_at is .Some(at) && now >= at {
+        w.retry_at = .None
+        w.open_or_retry(queue)
+        if w.fd >= 0 { w.notify_at = .Some(now + QUIET) }
+    }
+}
