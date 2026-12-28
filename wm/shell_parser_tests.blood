@@ -142,7 +142,7 @@ priv const PIECES: [str; 20] = [
     "é", "$$",
 ]
 
-priv fn draw_text(mut t: std.Tape) -> str {
+priv fn draw_shell_text(mut t: std.Tape) -> str {
     let out = ""
     for _ in 0..t.pick(24) { out.push(PIECES[t.pick(PIECES.len())]) }
     out
@@ -150,7 +150,7 @@ priv fn draw_text(mut t: std.Tape) -> str {
 
 test "the shell lexer and parser accept or refuse any text without a trap" {
     verify.property(seed: 11, trials: 3000) { mut t =>
-        let text = draw_text(mut t)
+        let text = draw_shell_text(mut t)
         let tokens = lex(text)
         let shell = parse(text)
         let ends = if tokens is .Ok(ts) { ts[ts.len() - 1].lexeme is .End } else { true }
@@ -169,7 +169,7 @@ test "the shell lexer and parser accept or refuse any bytes without a trap" {
 
 test "a described expression parses back to the same commands" {
     verify.property(seed: 13, trials: 2000) { mut t =>
-        let text = draw_text(mut t)
+        let text = draw_shell_text(mut t)
         match parse(text) {
             .Err(_) => true,
             .Ok(sh) => {
