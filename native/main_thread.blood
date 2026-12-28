@@ -1,0 +1,24 @@
+/// Work for the main thread. Most of AppKit and Carbon may only be used there.
+///
+/// The main thread never waits for the core. So the core may wait for it, except while it quits.
+namespace native
+
+pub shareable extern service MainThread {
+    @c_symbol("_dispatch_main_q") priv fn main_queue() -> std.ffi.Ptr<u8>
+    priv fn dispatch(queue: std.ffi.Ptr<u8>, handle: u64, job: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    priv fn dispatch_and_wait(queue: std.ffi.Ptr<u8>, handle: u64, job: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_sync_f"
+    priv fn is_main() -> i32 = "pthread_main_np"
+}
+
+/// Runs the exported function `job` on the main thread soon, with `handle`.
+pub fn on_main(job: std.ffi.CFn<fn(u64) -> ()>, handle: u64) needs { MainThread } {
+    MainThread.dispatch(MainThread.main_queue(), handle, job)
+}
+
+pub fn is_main_thread() -> bool needs { MainThread } { MainThread.is_main() != 0 }
+
+/// The same, and waits until it has run. Not from the main thread.
+pub fn on_main_and_wait(job: std.ffi.CFn<fn(u64) -> ()>, handle: u64) needs { MainThread } {
+    assert !is_main_thread()
+    MainThread.dispatch_and_wait(MainThread.main_queue(), handle, job)
+}

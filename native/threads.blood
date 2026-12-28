@@ -1,0 +1,35 @@
+/// Threads outside of Blood's pool, for work that blocks or needs a run loop of its own.
+namespace native
+
+pub shareable extern service Threads {
+    priv fn attr_init(mut attr: ThreadAttr) -> i32 = "pthread_attr_init"
+    priv fn attr_destroy(mut attr: ThreadAttr) -> i32 = "pthread_attr_destroy"
+    priv fn set_stack(mut attr: ThreadAttr, size: u64) -> i32 = "pthread_attr_setstacksize"
+    priv fn set_detached(mut attr: ThreadAttr, state: i32) -> i32 = "pthread_attr_setdetachstate"
+    priv fn set_qos(mut attr: ThreadAttr, class: u32, priority: i32) -> i32 = "pthread_attr_set_qos_class_np"
+    priv fn create(mut thread: u64, mut attr: ThreadAttr, start: std.ffi.CFn<fn(u64) -> u64>, arg: u64) -> i32 = "pthread_create"
+    fn set_name(name: std.ffi.CStr) -> i32 = "pthread_setname_np"
+}
+
+/// `pthread_attr_t`: 64 bytes.
+@repr(C) @derive(Copy)
+priv struct ThreadAttr { a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, f: u64 = 0, g: u64 = 0, h: u64 = 0 }
+
+priv const DETACHED: i32 = 2
+priv const QOS_USER_INITIATED: u32 = 0x19
+/// Deep window trees recurse, and macOS gives a thread only 512 KB.
+priv const STACK: u64 = 8 << 20
+
+/// Runs the exported function `start` on a thread of its own, with `arg`, usually a `std.hot` handle.
+/// False if there are no threads left.
+pub fn start_thread(start: std.ffi.CFn<fn(u64) -> u64>, arg: u64) -> bool needs { Threads } {
+    let attr = ThreadAttr {}
+    if Threads.attr_init(mut attr) != 0 { return false }
+    let _ = Threads.set_stack(mut attr, STACK)
+    let _ = Threads.set_detached(mut attr, DETACHED)
+    let _ = Threads.set_qos(mut attr, QOS_USER_INITIATED, 0)
+    let thread: u64 = 0
+    let status = Threads.create(mut thread, mut attr, start, arg)
+    let _ = Threads.attr_destroy(mut attr)
+    status == 0
+}
