@@ -10,7 +10,7 @@ export TSAN_OPTIONS=atexit_sleep_ms=0
 program=$out/app_test log=$out/log world=$out/world lock=$out/socket.restoring
 failed=0
 : >"$log"
-fail() { echo "FAILED: $case: $*" >&2; sed 's/^/  | /' "$log" >&2; failed=1; }
+fail() { echo "FAILED: $case: $*" >&2; tail -40 "$log" | sed 's/^/  | /' >&2; failed=1; }
 
 blood build app_test.main "$@" -o "$program" >"$out/build.log" 2>&1 || { cat "$out/build.log" >&2; exit 1; }
 
@@ -34,10 +34,10 @@ start() {
   shift 2
   rm -f "$world"
   : >"$log"
-  env "$@" "$program" "$mode" "$world" "$out/socket" >>"$log" 2>>"$log" &
+  env "$@" "$program" "$mode" "$world" "$out/socket" >>"$log" 2>>"${stderr:-$log}" 5>&- &
   app=$!
   # So that a hanging app ends the test.
-  (sleep 30; kill -KILL "$app") >/dev/null 2>&1 &
+  (sleep 30; kill -KILL "$app") >/dev/null 2>&1 5>&- &
   limit=$!
 }
 # finish STATUS: waits for the end of the app.
@@ -67,6 +67,7 @@ start "exit 0" exit-0; finish 0; clean
 start "exit 2" exit-2; finish 2; clean; expect "core: can't start"
 start "trap" trap; finish 101; crashed
 expect "report: ##### Bloodspace Runtime Error ##### |  | Message: blood trap: bounds_check" "restorer: gone 7/1"
+refuse "a started program gets the log"
 start "trap in a task" trap-in-task; finish 101; crashed; expect "Message: blood trap: bounds_check"
 
 for signal in TERM INT HUP; do
@@ -131,7 +132,7 @@ expect "Bloodspace runs without its watchdog"
 kill -0 "$app" || fail "the app ended with its watchdog"
 kill -TERM "$app"
 finish 0; clean
-[ "$(grep -c "^watchdog: pid" "$log")" = 4 ] || fail "not 1 watchdog and 3 restarts"
+[ "$(grep "^watchdog: pid" "$log" | sort -u | wc -l)" -eq 4 ] || fail "not 1 watchdog and 3 restarts"
 start "a second watchdog" wait
 eventually watchdogs 1
 kill -KILL "$(sed -n 's/^watchdog: pid //p' "$log")"
@@ -142,6 +143,98 @@ start "a watchdog that can't run" wait APP_TEST_WATCHDOG_DIES=1
 expect "core: waiting" "Bloodspace runs without its watchdog"
 kill -TERM "$app"
 finish 0; clean
+
+dog() { sed -n 's/^watchdog: pid //p' "$log" | tail -1; }
+start "a stopped watchdog" flood
+expect "core: waiting" "restorer: gone 7/1"
+stopped=$(dog)
+kill -STOP "$stopped"
+kill -TERM "$app"
+finish 0
+# If it still lives, it takes the end of the app for a crash.
+kill -CONT "$stopped" 2>/dev/null
+eventually unlocked || fail "the watchdog keeps its lock"
+clean
+start "a stopped watchdog and a core that hangs" flood-hang
+expect "core: waiting" "restorer: gone 7/1"
+stopped=$(dog)
+kill -STOP "$stopped"
+kill -TERM "$app"
+finish 0
+kill -CONT "$stopped"
+restored
+start "a layout that is too large" big-file
+expect "core: waiting"
+kill -TERM "$app"
+finish 0; clean
+expect "The layout is too large for the watchdog"
+start "no file for stderr" trap TMPDIR=/nonexistent
+finish 101; crashed
+expect "There won't be a report after a crash" "blood trap: bounds_check"
+refuse "report:"
+
+# An update replaces the program while it runs.
+kept=$program program=$out/replaced
+cp "$kept" "$program"
+start "the program is gone" wait
+expect "core: waiting" "restorer: gone 7/1"
+rm "$program"
+kill -KILL "$app"
+finish 137; crashed
+program=$kept
+
+# Nobody reads this pipe, so the watchdog can't get rid of the log.
+mkfifo "$out/pipe"
+exec 5<>"$out/pipe"
+stderr=$out/pipe
+start "a thread of the restorer that goes on" big-log APP_TEST_SLOW_RESTORE=1 APP_TEST_MOVES="$out/moves"
+stderr=''
+expect "core: waiting"
+kill -KILL "$app"
+finish 137
+eventually [ -s "$out/moves" ] || fail "nothing is restored"
+eventually unlocked || fail "a full pipe keeps the lock"
+moves=$(cat "$out/moves")
+sleep 0.3
+[ "$(cat "$out/moves")" = "$moves" ] || fail "the old watchdog still moves windows when a new app may start"
+exec 5>&-
+
+case="stderr is a pipe that doesn't block"
+: >"$log"
+/usr/bin/python3 -I - "$program" "$world" "$out/socket" >"$log" 2>&1 <<'END'
+import os, signal, subprocess, sys, time
+read, write = os.pipe()
+os.set_blocking(write, False)
+app = subprocess.Popen([sys.argv[1], "big-log", *sys.argv[2:]], stdout=subprocess.PIPE, stderr=write)
+os.close(write)
+app.stdout.readline()
+app.send_signal(signal.SIGTERM)
+print("status", app.wait())
+time.sleep(0.5)
+text = os.fdopen(read, "rb").read()
+print("lines", text.count(b" of a long log"))
+END
+expect "status 0" "lines 5000"
+
+case="kill -9 in a terminal"
+: >"$log"
+/usr/bin/python3 -I - "$program" "$world" "$out/socket" >"$log" 2>&1 <<'END'
+import os, pty, select, signal, subprocess, sys, time
+main, terminal = pty.openpty()
+app = subprocess.Popen([sys.argv[1], "wait", *sys.argv[2:]], stdin=terminal, stdout=terminal, stderr=terminal)
+text, end = b"", time.time() + 10
+while time.time() < end:
+    if select.select([main], [], [], 0.1)[0]:
+        text += os.read(main, 65536)
+    if app.poll() is None and b"core: waiting" in text and b"gone 7/1" in text:
+        app.kill()
+        app.wait()
+        # Long enough for a report.
+        end = time.time() + 1.5
+print(text.decode())
+END
+restored
+refuse "report:"
 
 # watch BYTES: a watchdog whose app sends only so much and dies.
 watch() {

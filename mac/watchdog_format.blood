@@ -54,13 +54,14 @@ priv fn note_of(message: Message) -> Note {
     }
 }
 
-/// Appends the message for `note` to `out`. A crash file that is too large is left out.
-pub fn write_note(note: Note, mut out: std.bytes.Bytes) {
+/// Appends the message for `note` to `out`. False if it is too large and left out, which only happens to a crash file.
+pub fn write_note(note: Note, mut out: std.bytes.Bytes) -> bool {
     let body: Vec<u8> = []
     message_of(note).pack(mut body.items)
-    if body.len() > MAX_MESSAGE { return }
+    if body.len() > MAX_MESSAGE { return false }
     out.push_u32_le(body.len().to_u32())
     out.push_bytes(body)
+    true
 }
 
 /// The bytes aren't what `write_note` writes.

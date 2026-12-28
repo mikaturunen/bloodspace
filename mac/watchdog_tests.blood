@@ -1,11 +1,14 @@
 namespace mac
 
 test "only the private argument makes a watchdog" {
-    for has_log in [false, true] {
-        let args = WatchdogArgs { lock_path: "/tmp/a b.restoring", has_log }
+    let all: Vec<WatchdogArgs> = [
+        .Watch { lock_path: "/tmp/a b.restoring", has_log: false }, .Watch { lock_path: "/tmp/a b.restoring", has_log: true },
+        .ShowLog { report: false }, .ShowLog { report: true },
+    ]
+    for args in all {
         let words = watchdog_command_line("/x/Bloodspace", args)
         assert words[0] == "/x/Bloodspace"
-        assert watchdog_args(words.view_of()[1..]) == .Some(args)
+        assert watchdog_args(words.view_of()[1..]) == .Some(args.clone())
     }
     let others: Vec<Vec<str>> = [[], ["--read-only"], ["--config-path", WATCHDOG_MARK.clone()], [WATCHDOG_MARK.clone()]]
     for words in others { assert watchdog_args(words) == .None }

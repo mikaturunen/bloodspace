@@ -7,27 +7,43 @@ namespace mac
 /// The first argument of a watchdog. Nobody types this by accident.
 priv const WATCHDOG_MARK: str = "--internal-bloodspace-watchdog"
 priv const WITH_LOG: str = "with-log"
+/// The first argument after the watchdog has become a process that only shows the app's stderr.
+priv const LOG_MARK: str = "--internal-bloodspace-log"
+priv const WITH_REPORT: str = "with-report"
 /// Where the watchdog has the file with the app's stderr. 0 to 2 are the pipe, nothing and the original stderr.
 priv const LOG_FD: i32 = 3
 priv const RESTORE_LIMIT_MS: u64 = 3000
 
 @derive(Eq, Show)
-pub struct WatchdogArgs {
-    /// Locked until the windows are back. A new app waits for that.
-    lock_path: str
-    has_log: bool
+pub enum WatchdogArgs {
+    /// `lock_path` is locked until the windows are back. A new app waits for that.
+    Watch { lock_path: str, has_log: bool }
+    ShowLog { report: bool }
 }
 
 /// `args` doesn't include the program. `.None` in every process but a watchdog.
 pub fn watchdog_args(args: [str]) -> Option<WatchdogArgs> {
+    if args.len() > 0 && args[0] == LOG_MARK {
+        return .Some(.ShowLog { report: args.len() > 1 && args[1] == WITH_REPORT })
+    }
     if args.len() < 2 || args[0] != WATCHDOG_MARK { return .None }
-    .Some(WatchdogArgs { lock_path: args[1].clone(), has_log: args.len() > 2 && args[2] == WITH_LOG })
+    .Some(.Watch { lock_path: args[1].clone(), has_log: args.len() > 2 && args[2] == WITH_LOG })
 }
 
 /// The reverse of `watchdog_args`.
 fn watchdog_command_line(program: str, args: WatchdogArgs) -> Vec<str> {
-    let words: Vec<str> = [program.clone(), WATCHDOG_MARK.clone(), args.lock_path.clone()]
-    if args.has_log { words.push(WITH_LOG.clone()) }
+    let words: Vec<str> = [program.clone()]
+    match args {
+        .Watch { lock_path, has_log } => {
+            words.push(WATCHDOG_MARK.clone())
+            words.push(lock_path.clone())
+            if has_log { words.push(WITH_LOG.clone()) }
+        }
+        .ShowLog { report } => {
+            words.push(LOG_MARK.clone())
+            if report { words.push(WITH_REPORT.clone()) }
+        }
+    }
     words
 }
 
@@ -48,14 +64,32 @@ priv struct Watch {
     end: AppEnd = .Died
 }
 
-/// Runs until the app has ended, and returns the exit status.
+/// Runs until the app has ended and its windows are back, and returns the exit status.
 pub fn run_watchdog(args: WatchdogArgs) -> u8 needs {
-    CrashReport, CrashSys, HostSys, Restorer, Rt, SystemCalls, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    CrashReport, CrashSys, HostSys, Restorer, Rt, SystemCalls, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
 } {
     // Only the app decides when this ends, and the system must not end it first at logout.
     for signal in [SIGTERM, SIGINT, SIGHUP, SIGPIPE] { do_nothing_on(signal) }
-    // From the start, so that no new app can slip in between the end of the app and the restoring.
-    let lock = lock_restoring(args.lock_path)
+    match args {
+        .Watch { lock_path, has_log } => {
+            if has_log { set_inherited(LOG_FD, false) }
+            watch_app(lock_path, has_log)
+        },
+        .ShowLog { report } => {
+            set_inherited(LOG_FD, false)
+            show_log(report)
+            0
+        },
+    }
+}
+
+priv fn watch_app(lock_path: str, has_log: bool) -> u8 needs {
+    CrashReport, CrashSys, Restorer, Rt, SystemCalls, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} {
+    // From the start, so that no new app can slip in between the end of the app and the restoring. Nothing here gives it
+    // back: the end of this process does, and that also ends the threads of the `Restorer`. One that waits for an app that
+    // hangs could otherwise move its windows when a new Bloodspace manages them already.
+    let lock = lock_restoring(lock_path)
     let watch = Watch {}
     try { follow_app(mut watch)? } catch {
         BadMessage {} => {
@@ -64,15 +98,36 @@ pub fn run_watchdog(args: WatchdogArgs) -> u8 needs {
         }
     }
     if watch.end != .Clean {
-        if lock is .None { lock = lock_restoring(args.lock_path) }
+        if lock is .None { let _ = lock_restoring(lock_path) }
         Restorer.restore(watch.areas, RESTORE_LIMIT_MS)
     }
-    if watch.end is .Died { save_crash_file(watch) }
-    if lock is .Some(raw) { std.sys.Fs.close_quiet(std.os.from_raw(raw)) }
-    if watch.end is .Died { report_trap(args.has_log) }
-    // Last, because this waits as long as a full pipe takes.
-    if args.has_log { copy_log(LOG_FD) }
+    let died = watch.end is .Died
+    if died { save_crash_file(watch) }
+    if has_log {
+        become_log_process(died)
+        // The program can be gone after an update. A new app then waits longer.
+        show_log(died)
+    }
     0
+}
+
+/// Goes on as a process without the threads and the lock of this one. Returns only if that fails.
+priv fn become_log_process(report: bool) needs { CrashSys, std.sys.Process } {
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return }
+    set_inherited(LOG_FD, true)
+    provide { std.mem.Arena } {
+        let words = [std.ffi.CStr.from_str(w) ?? c"" for w in watchdog_command_line(program, .ShowLog { report })]
+        let args = [w.as_ptr() for w in words]
+        args.push(0)
+        let _ = CrashSys.execv(words[0], args)
+    }
+    set_inherited(LOG_FD, false)
+}
+
+/// Takes as long as a full pipe takes.
+priv fn show_log(report: bool) needs { CrashReport, CrashSys, Rt, SystemCalls, std.sys.Clock, std.sys.Fs } {
+    if report { report_trap() }
+    copy_log(LOG_FD)
 }
 
 /// Reads messages until the app has ended. Nothing starts before that, because until then the app itself could
@@ -117,12 +172,8 @@ priv fn save_crash_file(watch: Watch) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 /// Without a trap message, the app was killed on purpose, and there is nothing to report.
-priv fn report_trap(has_log: bool) needs { CrashReport, Rt, SystemCalls, std.sys.Clock, std.sys.Fs } {
-    let message = if has_log {
-        trap_message_in(LOG_FD) ?? { return }
-    } else {
-        "If there is one, it is in the terminal where Bloodspace ran."
-    }
+priv fn report_trap() needs { CrashReport, Rt, SystemCalls, std.sys.Clock, std.sys.Fs } {
+    let message = trap_message_in(LOG_FD) ?? { return }
     let date = std.time.format_rfc3339(std.sys.Clock.wall())
     let pool = Rt.pool_push()
     defer Rt.pool_pop(pool)

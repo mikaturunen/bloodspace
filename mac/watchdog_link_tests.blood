@@ -1,0 +1,21 @@
+namespace mac
+
+test "a watchdog counts as ended while its process id is still its own" {
+    provide { std.sys.Host, CrashSys, LinkSys } {
+        let o = Outbox.new()
+        defer Outbox.release(move o)
+        let args: WatchdogArgs = .ShowLog { report: false }
+        let link = Link { outbox: o.share(), program: "/usr/bin/true", args, original_stderr: STDERR, log: .None }
+        let watchdog = spawn_watchdog(link)
+        release_link(move link)
+        assert watchdog is .Some(_)
+        let w = watchdog ?? { return }
+        assert o.watchdog_started(w.pid)
+        tell_of_end(o, w.pid)
+        assert o.take_for(w.pid) == .None
+        // Nobody has collected it yet.
+        let status: i32 = 0
+        assert LinkSys.waitpid(w.pid, mut status, 0)? == w.pid
+        let _ = LinkSys.close(w.pipe)
+    }
+}

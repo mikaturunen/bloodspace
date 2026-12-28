@@ -33,9 +33,16 @@ pub shareable extern service CrashSys {
     priv fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"
     priv fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
     priv fn write(fd: i32, bytes: [u8]) -> i64 fails { std.os.Errno } = "write"
+    priv fn poll(mut file: PolledFile, count: u32, limit_ms: i32) -> i32 = "poll"
+    priv fn execv(path: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execv"
 }
 
+/// `struct pollfd`.
+@repr(C) @derive(Copy)
+priv struct PolledFile { fd: i32, events: i16, found: i16 }
+
 priv const STDERR: i32 = 2
+priv const F_SETFD: i32 = 2
 priv const F_DUPFD_CLOEXEC: i32 = 67
 /// Above everything that the watchdog gets, so that no descriptor replaces another one on the way.
 priv const FIRST_PRIVATE_FD: i32 = 10
@@ -45,12 +52,17 @@ fn private_fd(fd: i32) -> i32 needs { CrashSys } fails { std.os.Errno } {
     CrashSys.fcntl(fd, F_DUPFD_CLOEXEC, FIRST_PRIVATE_FD)?
 }
 
+/// Whether programs that this process starts, or becomes, get the descriptor.
+fn set_inherited(fd: i32, on: bool) needs { CrashSys } {
+    let _ = (try CrashSys.fcntl(fd, F_SETFD, if on { 0 } else { 1 })).is_ok()
+}
+
 /// A second descriptor for stderr, for the watchdog and for started programs. Make it first of all, because stderr
 /// itself goes to a file later.
 pub fn save_stderr() -> i32 needs { CrashSys } { private_fd(STDERR) ?? STDERR }
 
 /// Sends stderr to a deleted file in `temp_dir` and returns its descriptor. `.None` if stderr is a terminal, where the user sees
-/// everything anyway, or if it fails.
+/// everything anyway, or if it fails. Then there won't be a crash report.
 fn move_stderr_to_file(temp_dir: str) -> Option<i32> needs {
     CrashSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
 } {
@@ -64,8 +76,19 @@ fn move_stderr_to_file(temp_dir: str) -> Option<i32> needs {
         let _ = CrashSys.dup2(file, STDERR)?
         .Some(file)
     } catch {
-        std.sys.IoError { .. } | std.os.Errno { .. } => .None,
+        std.sys.IoError { path, .. } => {
+            warn_of_no_report("no file at $path")
+            .None
+        }
+        std.os.Errno { code } => {
+            warn_of_no_report("error $code")
+            .None
+        }
     }
+}
+
+priv fn warn_of_no_report(reason: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("There won't be a report after a crash, because stderr can't go to a file: $reason")
 }
 
 /// Undoes `move_stderr_to_file` and writes what came meanwhile to the original stderr.
@@ -95,13 +118,22 @@ priv fn read_log(file: i32, at: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
     chunk
 }
 
+/// Waits until `fd` takes bytes again. It can be non-blocking, because whoever started the app shares it.
+priv fn wait_to_write(fd: i32) needs { CrashSys } {
+    let file = PolledFile { fd, events: std.os.POLLOUT, found: 0 }
+    if CrashSys.poll(mut file, 1, -1) < 1 || (file.found & std.os.POLLOUT) == 0 {
+        // Not every device can be polled. The next `write` says whether it is broken.
+        let _ = CrashSys.poll(mut file, 0, 10)
+    }
+}
+
 /// Writes all bytes, however long that takes. False if nobody reads them anymore.
 fn write_fd(fd: i32, bytes: [u8]) -> bool needs { CrashSys } {
     let at: u64 = 0
     while at < bytes.len() {
         match try CrashSys.write(fd, bytes[at..]) {
             .Ok(n) => at += n.to_u64(),
-            .Err(e) => if e.code != std.os.EINTR { return false },
+            .Err(e) => if e.code == std.os.EAGAIN { wait_to_write(fd) } else if e.code != std.os.EINTR { return false },
         }
     }
     true

@@ -57,6 +57,9 @@ priv const TERMINATE_LATER: u64 = 2
 priv const TERMINATING: u64 = 1
 priv const QUEUE_USER_INITIATED: i64 = 0x19
 
+/// The exit status as long as the core runs.
+priv const CORE_RUNS: i32 = -1
+
 /// What the methods of the delegate use. Only the main thread touches it.
 priv struct HostState { hub: Hub, outbox: Outbox, status: Shared<Atomic<i32>>, limit_s: f64, quitting: bool }
 
@@ -78,7 +81,7 @@ pub fn run_host(
     HostKit.set_menu(app, make_menu())
     // It lives as long as the process.
     let host = Rt.make(define_delegate() ?? { return })
-    let status = Shared.new_atomic<i32>(0)
+    let status = Shared.new_atomic<i32>(CORE_RUNS)
     let start = CoreStart { hub: hub.share(), outbox: outbox.share(), host, status: status.share() }
     let state = HostState { hub: hub.share(), outbox: outbox.share(), status: move status, limit_s, quitting: false }
     set_handle(host, box_state(move state))
@@ -131,10 +134,10 @@ priv fn release_start(move start: CoreStart) {
 }
 
 /// Ends the app with the exit status of the core. The windows are where they belong.
-pub fn CoreStart.finish(move start: CoreStart, status: i32) needs { Rt, MainThread, std.sys.Clock } {
-    start.outbox.post(.Clean)
-    let _ = start.outbox.flush(FAREWELL_LIMIT_MS)
+pub fn CoreStart.finish(move start: CoreStart, status: i32) needs { Rt, LinkSys, MainThread, std.sys.Clock } {
+    // Before the farewell, which can go on when the limit for the core is reached.
     start.status.with { s => s.store(status, .Release) }
+    say_goodbye(start.outbox, FAREWELL_LIMIT_MS)
     let host = start.host
     release_start(move start)
     on_main(host, "coreReturned:")
@@ -199,10 +202,13 @@ fn on_should_terminate(this: Obj, _cmd: Sel, _app: u64) -> u64 {
 @export("bs_host_limit")
 fn on_limit(this: Obj, _cmd: Sel, _timer: u64) {
     provide { Rt, HostKit, std.sys.Host } {
+        let status = std.hot.try_with_box<HostState, i32>(handle_of(this)) { s => s.status.with { a => a.load(.Acquire) } }
+        if status is .Some(s) && s != CORE_RUNS { return }
         std.sys.Stdio.eprintln("The core didn't quit in time")
         let outbox = std.hot.try_with_box<HostState, Outbox>(handle_of(this)) { s => s.outbox.share() }
         if move outbox is .Some(o) {
             o.post(.Restore)
+            // If it is late, the watchdog still learns from the end of this process that it has to restore.
             let _ = o.flush(FAREWELL_LIMIT_MS)
             Outbox.release(move o)
         }

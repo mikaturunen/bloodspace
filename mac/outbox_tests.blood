@@ -70,9 +70,31 @@ test "the end of a watchdog ends only the wait of its own writer" {
     let o = Outbox.new()
     defer Outbox.release(move o)
     o.post(.Clean)
-    assert !o.has_ended(7)
+    assert o.watchdog_started(7)
+    assert o.watchdog_started(8)
     o.watchdog_ended(7)
-    assert o.has_ended(7) && !o.has_ended(8)
     assert o.take_for(7) == .None
     assert o.take_for(8) == .Some([.Clean])
+}
+
+priv fn see_watchdog(o: Outbox, seen: Shared<Mutex<Vec<i32>>>) {
+    o.with_watchdog { pid => seen.with_mutex { mut all => all.push(pid) } }
+}
+
+test "nobody gets the process id of a watchdog that has ended" {
+    let o = Outbox.new()
+    defer Outbox.release(move o)
+    let seen: Shared<Mutex<Vec<i32>>> = Shared.new_mutex<Vec<i32>>([])
+    defer Shared.release_mutex(move seen)
+    see_watchdog(o, seen)
+    assert o.watchdog_started(7)
+    see_watchdog(o, seen)
+    o.watchdog_ended(7)
+    see_watchdog(o, seen)
+    // The same id again is another process.
+    assert o.watchdog_started(7)
+    see_watchdog(o, seen)
+    assert seen.with_mutex({ mut all => all.clone() }) == [7, 7]
+    o.close()
+    assert !o.watchdog_started(8)
 }
