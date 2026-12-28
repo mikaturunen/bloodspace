@@ -1,0 +1,101 @@
+/// A server for `cli/test/run.sh`: it gives every client the same scripted answer. It is never part
+/// of the app.
+namespace cli.fake_server
+
+/// Longer than any socket or pipe buffer.
+priv const LONG_LINES: u64 = 100_000
+
+/// Arguments: the socket's path and the name of a script. Runs until it's killed.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("USAGE: fake_server <socket> <script>")
+        return 2
+    }
+    try { serve(args[0], args[1])? } catch {
+        e => {
+            std.sys.Stdio.eprintln("fake_server: $e")
+            1
+        }
+    }
+}
+
+priv fn serve(path: str, script: str) -> u8 needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    // The path appears only once the socket accepts connections, so callers can wait for it.
+    let listener = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
+    defer std.sys.Net.close_quiet(move listener)
+    loop {
+        let client = std.sys.Unix.accept(listener)?
+        // A client that leaves early is one of the cases to test.
+        let served = try play(client, script)
+        std.sys.Net.close_quiet(move client)
+        if served is .Err(e) && !is_gone(e.kind) { fail e }
+    }
+}
+
+/// Which of the two a write to a closed connection gives depends on the timing.
+priv fn is_gone(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .BrokenPipe => true
+        .Other(code) => code == std.os.ENOTCONN
+        _ => false
+    }
+}
+
+priv fn play(client: std.os.Fd, script: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let version = if script == "protocol" { 7 } else { common.PROTOCOL_VERSION }
+    receive(client, 4)?
+    std.sys.Net.send(client, common.encode_u32(version))?
+    let size = common.decode_u32(receive(client, 4)?) ?? 0
+    let request = receive(client, size.to_u64())?
+    match script {
+        "ok" => answer(client, 0, "hello", "warning")?
+        "fail" => answer(client, 3, "", "bad")?
+        "long" => answer(client, 0, std.text.repeat("0123456789\n", LONG_LINES), "")?
+        "other-version" => send_answer(client, common.ServerAnswer {
+            exit_code: 2
+            server_version_and_hash: "9.9 abc"
+        })?
+        "request" => answer(client, 0, request.to_str() ?? "", "")?
+        "midway" => {
+            let whole = common.frame("{\"exitCode\":0}")
+            std.sys.Net.send(client, whole.view_of()[0..8])?
+        }
+        "events" => {
+            for i in 0..3 { std.sys.Net.send(client, common.frame("{\"_event\":\"$i\"}"))? }
+        }
+        // Until the client leaves.
+        "endless-events" => { loop { std.sys.Net.send(client, common.frame("{}"))? } }
+        _ => {}
+    }
+}
+
+priv fn answer(
+    client: std.os.Fd,
+    exit_code: i32,
+    stdout: str,
+    stderr: str,
+) needs { std.sys.Net } fails { std.sys.IoError } {
+    send_answer(client, common.ServerAnswer {
+        exit_code
+        stdout: stdout.clone()
+        stderr: stderr.clone()
+        server_version_and_hash: cli.client.client_version_and_hash()
+    })?
+}
+
+priv fn send_answer(
+    client: std.os.Fd,
+    a: common.ServerAnswer,
+) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(client, common.frame(a.encode()))?
+}
+
+/// Exactly `size` bytes, or fewer if the client leaves.
+priv fn receive(client: std.os.Fd, size: u64) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < size {
+        if std.sys.Net.recv_upto(client, mut out, size - out.len())? == 0 { break }
+    }
+    out
+}
