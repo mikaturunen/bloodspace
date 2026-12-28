@@ -1,0 +1,439 @@
+/// The parts of AppKit and its neighbours that the menu, the windows and the alerts use.
+namespace native
+
+/// What a function needs that talks to AppKit.
+pub bundle UiMac = { Rt, Foundation, MainThread, UiKit }
+
+// `CGSize`, `CGPoint`, `CGRect`, `NSRange`, `NSEdgeInsets` and `NSOperatingSystemVersion`.
+@repr(C) @derive(Copy, Eq, Show)
+priv struct UiSize { width: f64 = 0.0, height: f64 = 0.0 }
+@repr(C) @derive(Copy, Eq, Show)
+priv struct UiPoint { x: f64 = 0.0, y: f64 = 0.0 }
+@repr(C) @derive(Copy, Eq, Show)
+priv struct UiRect { x: f64 = 0.0, y: f64 = 0.0, width: f64 = 0.0, height: f64 = 0.0 }
+@repr(C) @derive(Copy, Eq, Show)
+priv struct UiRange { at: u64, len: u64 }
+@repr(C) @derive(Copy)
+priv struct UiInsets { top: f64, left: f64, bottom: f64, right: f64 }
+@repr(C) @derive(Copy)
+priv struct UiVersion { major: i64, minor: i64, patch: i64 }
+
+/// `NSNotFound`.
+priv const UI_NOT_FOUND: u64 = 0x7fff_ffff_ffff_ffff
+
+pub shareable extern service UiKit {
+    priv fn load_object(mut to: Obj, from_: std.ffi.Ptr<u8>, size: u64) -> u64 = "memcpy"
+    priv fn load_number(mut to: f64, from_: std.ffi.Ptr<u8>, size: u64) -> u64 = "memcpy"
+    priv fn autorelease(o: Obj) -> Obj = "objc_autorelease"
+    priv fn sel_name(s: Sel) -> Option<str> = "sel_getName"
+    priv fn getpid() -> i32 = "getpid"
+    priv fn isatty(fd: i32) -> i32 = "isatty"
+
+    // Constants
+    @c_symbol("NSFontAttributeName") priv fn font_key() -> std.ffi.Ptr<u8>
+    @c_symbol("NSForegroundColorAttributeName") priv fn color_key() -> std.ffi.Ptr<u8>
+    @c_symbol("NSParagraphStyleAttributeName") priv fn paragraph_key() -> std.ffi.Ptr<u8>
+    @c_symbol("NSFontTextStyleLargeTitle") priv fn large_title_style() -> std.ffi.Ptr<u8>
+    @c_symbol("NSFontTextStyleBody") priv fn body_style() -> std.ffi.Ptr<u8>
+    @c_symbol("NSFontTextStyleTitle3") priv fn title3_style() -> std.ffi.Ptr<u8>
+    @c_symbol("NSFontWeightRegular") priv fn regular_weight() -> std.ffi.Ptr<u8>
+    @c_symbol("NSFontWeightBold") priv fn bold_weight() -> std.ffi.Ptr<u8>
+    @c_symbol("NSAppearanceNameAqua") priv fn aqua_name() -> std.ffi.Ptr<u8>
+    @c_symbol("NSAppearanceNameDarkAqua") priv fn dark_aqua_name() -> std.ffi.Ptr<u8>
+    @c_symbol("NSPasteboardTypeString") priv fn pasteboard_text() -> std.ffi.Ptr<u8>
+    @c_symbol("NSRunLoopCommonModes") priv fn common_modes() -> std.ffi.Ptr<u8>
+    @c_symbol("kAXTrustedCheckOptionPrompt") priv fn prompt_option() -> std.ffi.Ptr<u8>
+
+    // Blocks and callbacks
+    @c_symbol("_NSConcreteMallocBlock") priv fn heap_block() -> std.ffi.Ptr<u8>
+    priv fn calloc(count: u64, size: u64) -> u64 = "calloc"
+    priv fn store_block(to: u64, value: UiHeapBlock, size: u64) -> u64 = "memcpy"
+    priv fn release_block(b: Block) = "_Block_release"
+    @c_symbol("bl_ui_block_copied") priv fn on_block_copied() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("bl_ui_label_disposed") priv fn on_label_disposed() -> std.ffi.CFn<fn(Block) -> ()>
+    @c_symbol("bl_ui_draw_label") priv fn on_draw_label() -> std.ffi.CFn<fn(Block) -> bool>
+    @c_symbol("bl_ui_action") priv fn on_action() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("bl_ui_draw_volume") priv fn on_draw_volume() -> std.ffi.CFn<fn(Obj, Sel) -> ()>
+    @c_symbol("bl_ui_draw_badge") priv fn on_draw_badge() -> std.ffi.CFn<fn(Obj, Sel) -> ()>
+    @c_symbol("bl_ui_click_badge") priv fn on_click_badge() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("bl_ui_accept_first_click") priv fn on_first_click() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> bool>
+    @c_symbol("bl_ui_key_down") priv fn on_key_down() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>
+
+    // Text
+    @objc_class("NSString") priv fn ns_string() -> Class
+    @objc("initWithBytes:length:encoding:") priv fn init_text(o: Obj, bytes: [u8], encoding: u64) -> Option<Obj>
+    @objc("isEqualToString:") priv fn same_text(s: Obj, other: Obj) -> bool
+    @objc("length") priv fn length(s: Obj) -> u64
+    @objc("rangeOfString:options:") priv fn find(s: Obj, part: Obj, options: u64) -> UiRange
+    @objc("rangeOfString:options:range:") priv fn find_in(s: Obj, part: Obj, options: u64, move range: UiRange) -> UiRange
+    @objc("sizeWithAttributes:") priv fn text_size(s: Obj, attributes: Obj) -> UiSize
+    @objc("drawAtPoint:withAttributes:") priv fn draw_text(s: Obj, move at: UiPoint, attributes: Obj)
+    @objc_class("NSDictionary") priv fn ns_dictionary() -> Class
+    @objc("dictionaryWithObjects:forKeys:") priv fn make_dictionary(c: Class, values: Obj, keys: Obj) -> Obj
+    @objc_class("NSAttributedString") priv fn ns_attributed_string() -> Class
+    @objc_class("NSMutableAttributedString") priv fn ns_mutable_attributed_string() -> Class
+    @objc("initWithString:attributes:") priv fn init_attributed(o: Obj, s: Obj, attributes: Obj) -> Obj
+    @objc("addAttribute:value:range:") priv fn add_attribute(o: Obj, key: Obj, value: Obj, move range: UiRange)
+    @objc("size") priv fn size(o: Obj) -> UiSize
+    @objc("drawInRect:") priv fn draw_in(o: Obj, move r: UiRect)
+    @objc_class("NSMutableParagraphStyle") priv fn ns_paragraph_style() -> Class
+    @objc("setLineBreakMode:") priv fn set_line_break(o: Obj, mode: u64)
+
+    // Fonts and colours
+    @objc_class("NSFont") priv fn ns_font() -> Class
+    @objc("preferredFontForTextStyle:options:") priv fn preferred_font(c: Class, style: Obj, options: Obj) -> Obj
+    @objc("pointSize") priv fn point_size(font: Obj) -> f64
+    @objc("systemFontOfSize:weight:") priv fn system_font(c: Class, size: f64, weight: f64) -> Obj
+    @objc("systemFontOfSize:") priv fn plain_system_font(c: Class, size: f64) -> Obj
+    @objc("boldSystemFontOfSize:") priv fn bold_system_font(c: Class, size: f64) -> Obj
+    @objc("monospacedSystemFontOfSize:weight:") priv fn monospaced_font(c: Class, size: f64, weight: f64) -> Obj
+    @objc_class("NSColor") priv fn ns_color() -> Class
+    @objc("blackColor") priv fn black(c: Class) -> Obj
+    @objc("whiteColor") priv fn white(c: Class) -> Obj
+    @objc("clearColor") priv fn clear(c: Class) -> Obj
+    @objc("textColor") priv fn text_color(c: Class) -> Obj
+    @objc("secondaryLabelColor") priv fn secondary_color(c: Class) -> Obj
+    @objc("systemYellowColor") priv fn yellow(c: Class) -> Obj
+    @objc("systemGrayColor") priv fn gray(c: Class) -> Obj
+    @objc("controlBackgroundColor") priv fn control_background(c: Class) -> Obj
+    @objc("colorWithAlphaComponent:") priv fn with_alpha(color: Obj, alpha: f64) -> Obj
+    @objc("set") priv fn set_color(color: Obj)
+
+    // Drawing
+    @objc_class("NSImage") priv fn ns_image() -> Class
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") priv fn symbol(c: Class, name: Obj, description: Option<Obj>) -> Option<Obj>
+    @objc("imageWithSymbolConfiguration:") priv fn configured(image: Obj, configuration: Obj) -> Option<Obj>
+    @objc("imageWithSize:flipped:drawingHandler:") priv fn image_with_block(c: Class, move size: UiSize, flipped: bool, draw: Block) -> Obj
+    @objc("setTemplate:") priv fn set_template(image: Obj, on: bool)
+    @objc("setAccessibilityDescription:") priv fn set_description(image: Obj, s: Obj)
+    @objc("drawAtPoint:fromRect:operation:fraction:")
+    priv fn draw_image_at(image: Obj, move at: UiPoint, move from_: UiRect, operation: u64, fraction: f64)
+    @objc_class("NSImageSymbolConfiguration") priv fn ns_symbol_configuration() -> Class
+    @objc("configurationWithPointSize:weight:") priv fn symbol_configuration(c: Class, size: f64, weight: f64) -> Obj
+    @objc_class("NSBezierPath") priv fn ns_bezier_path() -> Class
+    @objc("bezierPathWithRoundedRect:xRadius:yRadius:") priv fn rounded_rect(c: Class, move r: UiRect, x: f64, y: f64) -> Obj
+    @objc("fill") priv fn fill(path: Obj)
+    @objc("stroke") priv fn stroke(path: Obj)
+    @objc("addClip") priv fn add_clip(path: Obj)
+    @objc("setLineWidth:") priv fn set_line_width(path: Obj, width: f64)
+    @objc("setLineCapStyle:") priv fn set_line_cap(path: Obj, style: u64)
+    @objc("setLineDash:count:phase:") priv fn set_line_dash(path: Obj, @ptr pattern: [f64], count: i64, phase: f64)
+    @objc_class("NSGraphicsContext") priv fn ns_graphics_context() -> Class
+    @objc("currentContext") priv fn current_context(c: Class) -> Option<Obj>
+    @objc("CGContext") priv fn cg_context(context: Obj) -> Obj
+    @objc("saveGraphicsState") priv fn save_graphics(c: Class)
+    @objc("restoreGraphicsState") priv fn restore_graphics(c: Class)
+    priv fn fill_rect(move r: UiRect) = "NSRectFill"
+    priv fn fill_rect_using(move r: UiRect, operation: u64) = "NSRectFillUsingOperation"
+    priv fn set_blend_mode(cg: Obj, mode: i32) = "CGContextSetBlendMode"
+    priv fn set_alpha(cg: Obj, alpha: f64) = "CGContextSetAlpha"
+    priv fn begin_layer(cg: Obj, options: Option<Obj>) = "CGContextBeginTransparencyLayer"
+    priv fn end_layer(cg: Obj) = "CGContextEndTransparencyLayer"
+    priv fn scale(cg: Obj, x: f64, y: f64) = "CGContextScaleCTM"
+    @objc_class("NSAppearance") priv fn ns_appearance() -> Class
+    @objc("currentDrawingAppearance") priv fn drawing_appearance(c: Class) -> Obj
+    @objc("effectiveAppearance") priv fn effective_appearance(view: Obj) -> Obj
+    @objc("bestMatchFromAppearancesWithNames:") priv fn best_match(appearance: Obj, names: Obj) -> Option<Obj>
+
+    // The app and its menu
+    @objc_class("NSApplication") priv fn ns_application() -> Class
+    @objc("sharedApplication") priv fn shared_application(c: Class) -> Obj
+    @objc("activate") priv fn activate(app: Obj)
+    @objc("terminate:") priv fn terminate(app: Obj, sender: Option<Obj>)
+    @objc_class("NSStatusBar") priv fn ns_status_bar() -> Class
+    @objc("systemStatusBar") priv fn system_status_bar(c: Class) -> Obj
+    @objc("statusItemWithLength:") priv fn add_status_item(bar: Obj, length: f64) -> Obj
+    @objc("button") priv fn button_of(item: Obj) -> Option<Obj>
+    @objc("setMenu:") priv fn set_menu(item: Obj, menu: Obj)
+    @objc("setDelegate:") priv fn set_delegate(o: Obj, delegate: Obj)
+    @objc_class("NSMenu") priv fn ns_menu() -> Class
+    @objc("initWithTitle:") priv fn init_titled(o: Obj, title: Obj) -> Obj
+    @objc("removeAllItems") priv fn remove_all_items(menu: Obj)
+    @objc("setAutoenablesItems:") priv fn set_autoenables(menu: Obj, on: bool)
+    @objc("addItemWithTitle:action:keyEquivalent:") priv fn add_menu_item(menu: Obj, title: Obj, action: Option<Sel>, key: Obj) -> Obj
+    @objc("addItem:") priv fn add_made_item(menu: Obj, item: Obj)
+    @objc_class("NSMenuItem") priv fn ns_menu_item() -> Class
+    @objc("separatorItem") priv fn separator(c: Class) -> Obj
+    @objc("setTarget:") priv fn set_target(item: Obj, target: Option<Obj>)
+    @objc("setEnabled:") priv fn set_enabled(item: Obj, on: bool)
+    @objc("setState:") priv fn set_state(item: Obj, state: i64)
+    @objc("setImage:") priv fn set_image(o: Obj, image: Option<Obj>)
+    @objc("setTitle:") priv fn set_title(o: Obj, title: Obj)
+    @objc("title") priv fn title(o: Obj) -> Obj
+    @objc("setAttributedTitle:") priv fn set_attributed_title(item: Obj, title: Obj)
+    @objc("setSubmenu:") priv fn set_submenu(item: Obj, menu: Obj)
+    @objc("setRepresentedObject:") priv fn set_represented(item: Obj, o: Obj)
+    @objc("representedObject") priv fn represented(item: Obj) -> Option<Obj>
+    @objc_class("NSPasteboard") priv fn ns_pasteboard() -> Class
+    @objc("generalPasteboard") priv fn general_pasteboard(c: Class) -> Obj
+    @objc("clearContents") priv fn clear_pasteboard(board: Obj) -> i64
+    @objc("setString:forType:") priv fn put_text(board: Obj, s: Obj, kind: Obj) -> bool
+    @objc_class("NSUserDefaults") priv fn ns_user_defaults() -> Class
+    @objc("standardUserDefaults") priv fn standard_defaults(c: Class) -> Obj
+    @objc("setObject:forKey:") priv fn set_value(o: Obj, value: Obj, key: Obj)
+
+    // Windows and alerts
+    @objc_class("NSAlert") priv fn ns_alert() -> Class
+    @objc("setMessageText:") priv fn set_message_text(alert: Obj, s: Obj)
+    @objc("setInformativeText:") priv fn set_informative_text(alert: Obj, s: Obj)
+    @objc("addButtonWithTitle:") priv fn add_alert_button(alert: Obj, title: Obj) -> Obj
+    @objc("runModal") priv fn run_modal(alert: Obj) -> i64
+    @objc_class("NSPanel") priv fn ns_panel() -> Class
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    priv fn init_window(o: Obj, move r: UiRect, style: u64, backing: u64, later: bool) -> Obj
+    @objc("setReleasedWhenClosed:") priv fn set_released_when_closed(w: Obj, on: bool)
+    @objc("setLevel:") priv fn set_level(w: Obj, level: i64)
+    @objc("setContentMinSize:") priv fn set_min_size(w: Obj, move size: UiSize)
+    @objc("setContentMaxSize:") priv fn set_max_size(w: Obj, move size: UiSize)
+    @objc("setContentView:") priv fn set_content_view(o: Obj, view: Obj)
+    @objc("contentView") priv fn content_view(o: Obj) -> Obj
+    @objc("setInitialFirstResponder:") priv fn set_first_responder(w: Obj, view: Obj)
+    @objc("makeFirstResponder:") priv fn focus(w: Obj, view: Obj) -> bool
+    @objc("makeKeyAndOrderFront:") priv fn show_window(w: Obj, sender: Option<Obj>)
+    @objc("orderFrontRegardless") priv fn show_panel(w: Obj)
+    @objc("isVisible") priv fn is_visible(w: Obj) -> bool
+    @objc("center") priv fn center(w: Obj)
+    @objc("close") priv fn close(w: Obj)
+    @objc("setFrame:display:") priv fn set_window_frame(w: Obj, move r: UiRect, display: bool)
+    @objc("setCollectionBehavior:") priv fn set_collection_behavior(w: Obj, behavior: u64)
+    @objc("setHidesOnDeactivate:") priv fn set_hides(w: Obj, on: bool)
+    @objc("setHasShadow:") priv fn set_shadow(w: Obj, on: bool)
+    @objc("setBackgroundColor:") priv fn set_background(o: Obj, color: Obj)
+    @objc_class("NSScreen") priv fn ns_screen() -> Class
+    @objc("screens") priv fn screens(c: Class) -> Obj
+    @objc("frame") priv fn frame(o: Obj) -> UiRect
+    @objc_class("NSTimer") priv fn ns_timer() -> Class
+    @objc("timerWithTimeInterval:target:selector:userInfo:repeats:")
+    priv fn make_timer(c: Class, seconds: f64, target: Obj, method: Sel, info: Option<Obj>, repeats: bool) -> Obj
+    @objc("invalidate") priv fn stop_timer(timer: Obj)
+    @objc_class("NSRunLoop") priv fn ns_run_loop() -> Class
+    @objc("mainRunLoop") priv fn main_run_loop(c: Class) -> Obj
+    @objc("addTimer:forMode:") priv fn add_timer(run_loop: Obj, timer: Obj, mode: Obj)
+
+    // Views
+    @objc("initWithFrame:") priv fn init_view(o: Obj, move r: UiRect) -> Obj
+    @objc("bounds") priv fn bounds(view: Obj) -> UiRect
+    @objc("window") priv fn window_of(view: Obj) -> Option<Obj>
+    @objc("setNeedsDisplay:") priv fn set_needs_display(view: Obj, on: bool)
+    @objc("setHidden:") priv fn set_hidden(view: Obj, on: bool)
+    @objc("addSubview:") priv fn add_subview(view: Obj, child: Obj)
+    @objc("setTranslatesAutoresizingMaskIntoConstraints:") priv fn set_uses_autoresizing(view: Obj, on: bool)
+    @objc("setAutoresizingMask:") priv fn set_autoresizing(view: Obj, mask: u64)
+    @objc("setContentHuggingPriority:forOrientation:") priv fn set_hugging(view: Obj, priority: f32, orientation: i64)
+    @objc("leadingAnchor") priv fn leading(view: Obj) -> Obj
+    @objc("trailingAnchor") priv fn trailing(view: Obj) -> Obj
+    @objc("topAnchor") priv fn top(view: Obj) -> Obj
+    @objc("bottomAnchor") priv fn bottom(view: Obj) -> Obj
+    @objc("constraintEqualToAnchor:constant:") priv fn equal_to(anchor: Obj, other: Obj, distance: f64) -> Obj
+    @objc("setActive:") priv fn set_active(constraint: Obj, on: bool)
+    @objc_class("NSStackView") priv fn ns_stack_view() -> Class
+    @objc("stackViewWithViews:") priv fn make_stack(c: Class, views: Obj) -> Obj
+    @objc("addView:inGravity:") priv fn add_to_stack(stack: Obj, view: Obj, gravity: i64)
+    @objc("setOrientation:") priv fn set_orientation(stack: Obj, orientation: i64)
+    @objc("setAlignment:") priv fn set_alignment(stack: Obj, alignment: i64)
+    @objc("setSpacing:") priv fn set_spacing(stack: Obj, spacing: f64)
+    @objc("setEdgeInsets:") priv fn set_insets(stack: Obj, move insets: UiInsets)
+    @objc_class("NSBox") priv fn ns_box() -> Class
+    @objc("setTitlePosition:") priv fn set_title_position(view: Obj, position: u64)
+    @objc_class("NSButton") priv fn ns_button() -> Class
+    @objc("buttonWithTitle:target:action:") priv fn make_button(c: Class, title: Obj, target: Obj, action: Sel) -> Obj
+    @objc("setKeyEquivalent:") priv fn set_key(button: Obj, key: Obj)
+    @objc("setKeyEquivalentModifierMask:") priv fn set_key_modifiers(button: Obj, mask: u64)
+    @objc_class("NSTextField") priv fn ns_text_field() -> Class
+    @objc("labelWithString:") priv fn make_label(c: Class, s: Obj) -> Obj
+    @objc("wrappingLabelWithString:") priv fn make_wrapping_label(c: Class, s: Obj) -> Obj
+    @objc("setStringValue:") priv fn set_string_value(field: Obj, s: Obj)
+    @objc("stringValue") priv fn string_value(field: Obj) -> Obj
+    @objc("setSelectable:") priv fn set_selectable(view: Obj, on: bool)
+    @objc("setEditable:") priv fn set_editable(view: Obj, on: bool)
+    @objc("setTextColor:") priv fn set_text_color(view: Obj, color: Obj)
+    @objc_class("NSImageView") priv fn ns_image_view() -> Class
+    @objc("imageViewWithImage:") priv fn make_image_view(c: Class, image: Obj) -> Obj
+    @objc("setSymbolConfiguration:") priv fn set_symbol_configuration(view: Obj, configuration: Obj)
+    @objc("setContentTintColor:") priv fn set_tint(view: Obj, color: Obj)
+    @objc_class("NSScrollView") priv fn ns_scroll_view() -> Class
+    @objc("setDocumentView:") priv fn set_document(scroll: Obj, view: Obj)
+    @objc("setHasVerticalScroller:") priv fn set_scroller(scroll: Obj, on: bool)
+    @objc("setWantsLayer:") priv fn set_wants_layer(view: Obj, on: bool)
+    @objc("layer") priv fn layer_of(view: Obj) -> Option<Obj>
+    @objc("setCornerRadius:") priv fn set_corner_radius(l: Obj, radius: f64)
+    @objc("setFont:") priv fn set_font(view: Obj, font: Obj)
+    @objc("setDrawsBackground:") priv fn set_draws_background(view: Obj, on: bool)
+    @objc("setTextContainerInset:") priv fn set_text_inset(view: Obj, move size: UiSize)
+    @objc("setString:") priv fn set_string(view: Obj, s: Obj)
+    @objc("string") priv fn string_of(view: Obj) -> Obj
+    @objc("charactersIgnoringModifiers") priv fn characters(event: Obj) -> Option<Obj>
+    @objc_super("keyDown:") priv fn super_key_down(view: Obj, current: Class, event: Obj)
+
+    // Bundles, processes and files
+    @objc_class("NSBundle") priv fn ns_bundle() -> Class
+    @objc("mainBundle") priv fn main_bundle(c: Class) -> Obj
+    @objc("objectForInfoDictionaryKey:") priv fn info(bundle: Obj, key: Obj) -> Option<Obj>
+    @objc("bundleURL") priv fn bundle_url(bundle: Obj) -> Obj
+    @objc("bundlePath") priv fn bundle_path(bundle: Obj) -> Obj
+    @objc("pathExtension") priv fn path_extension(url: Obj) -> Option<Obj>
+    @objc("lastPathComponent") priv fn last_path_component(url: Obj) -> Option<Obj>
+    @objc_class("NSURL") priv fn ns_url() -> Class
+    @objc("fileURLWithPath:") priv fn file_url(c: Class, path: Obj) -> Obj
+    @objc("URLWithString:") priv fn url(c: Class, s: Obj) -> Option<Obj>
+    @objc_class("NSTask") priv fn ns_task() -> Class
+    @objc("launchedTaskWithExecutableURL:arguments:error:terminationHandler:")
+    priv fn launch(c: Class, program: Obj, arguments: Obj, error: u64, handler: u64) -> Option<Obj>
+    @objc("waitUntilExit") priv fn wait_until_exit(task: Obj)
+    @objc_class("NSRunningApplication") priv fn ns_running_application() -> Class
+    @objc("runningApplicationsWithBundleIdentifier:") priv fn running_with_id(c: Class, id: Obj) -> Obj
+    @objc("runningApplicationWithProcessIdentifier:") priv fn running_with_pid(c: Class, pid: i32) -> Option<Obj>
+    @objc("processIdentifier") priv fn pid_of(app: Obj) -> i32
+    @objc("isTerminated") priv fn is_terminated(app: Obj) -> bool
+    @objc("localizedName") priv fn localized_name(app: Obj) -> Option<Obj>
+    @objc_class("NSWorkspace") priv fn ns_workspace() -> Class
+    @objc("sharedWorkspace") priv fn shared_workspace(c: Class) -> Obj
+    @objc("openURL:") priv fn open_url(workspace: Obj, url: Obj) -> bool
+    @objc("URLForApplicationToOpenURL:") priv fn app_for_url(workspace: Obj, url: Obj) -> Option<Obj>
+    @objc("URLForApplicationToOpenContentType:") priv fn app_for_type(workspace: Obj, kind: Obj) -> Option<Obj>
+    @objc("openURLs:withApplicationAtURL:configuration:completionHandler:")
+    priv fn open_urls(workspace: Obj, urls: Obj, app: Obj, configuration: Obj, handler: u64)
+    @objc_class("NSWorkspaceOpenConfiguration") priv fn ns_open_configuration() -> Class
+    @objc("configuration") priv fn open_configuration(c: Class) -> Obj
+    @objc_class("UTType") priv fn ut_type() -> Class
+    @objc("typeWithFilenameExtension:") priv fn type_for_extension(c: Class, s: Obj) -> Option<Obj>
+    @objc_class("SMAppService") priv fn sm_app_service() -> Class
+    @objc("mainAppService") priv fn main_app_service(c: Class) -> Obj
+    @objc("registerAndReturnError:") priv fn register(service_: Obj, error: u64) -> bool
+    @objc("unregisterAndReturnError:") priv fn unregister(service_: Obj, error: u64) -> bool
+    /// `message` must have no `%`.
+    priv fn log(message: Obj) = "NSLog"
+
+    // Permission and secure input
+    @objc_class("NSProcessInfo") priv fn ns_process_info() -> Class
+    @objc("processInfo") priv fn process_info(c: Class) -> Obj
+    @objc("isOperatingSystemAtLeastVersion:") priv fn is_at_least(info: Obj, move version: UiVersion) -> bool
+    priv fn is_trusted(options: Obj) -> bool = "AXIsProcessTrustedWithOptions"
+    priv fn bundle_with_id(id: Obj) -> Option<Obj> = "CFBundleGetBundleWithIdentifier"
+    priv fn bundle_constant(bundle: Obj, name: Obj) -> Option<std.ffi.Ptr<u8>> = "CFBundleGetDataPointerForName"
+    priv fn secure_input_on() -> bool = "IsSecureEventInputEnabled"
+    priv fn registry_root(port: u32) -> u32 = "IORegistryGetRootEntry"
+    priv fn registry_value(entry: u32, key: Obj, allocator: u64, options: u32) -> Option<Obj> = "IORegistryEntryCreateCFProperty"
+    priv fn release_entry(entry: u32) -> i32 = "IOObjectRelease"
+    priv fn proc_name(pid: i32, mut name: [u8]) -> i32 = "proc_name"
+}
+
+/// The object that a constant of macOS holds.
+priv fn ui_constant(address: std.ffi.Ptr<u8>) -> Obj needs { UiKit } {
+    let o = Obj { raw: 0 }
+    let _ = UiKit.load_object(mut o, address, 8)
+    o
+}
+
+priv fn ui_number_constant(address: std.ffi.Ptr<u8>) -> f64 needs { UiKit } {
+    let n: f64 = 0.0
+    let _ = UiKit.load_number(mut n, address, 8)
+    n
+}
+
+/// Lives until the pool ends. Keeps a NUL, unlike `text`.
+priv fn ui_whole_text(s: str) -> Obj needs { UiMac } {
+    let utf8: u64 = 4
+    match UiKit.init_text(Rt.alloc(UiKit.ns_string()), s, utf8) {
+        .Some(o) => UiKit.autorelease(o),
+        .None => text(""),
+    }
+}
+
+priv fn ui_dictionary(entries: [(Obj, Obj)]) -> Obj needs { UiMac } {
+    let keys = array([e.0 for e in entries])
+    UiKit.make_dictionary(UiKit.ns_dictionary(), array([e.1 for e in entries]), keys)
+}
+
+priv fn ui_attributes(font: Obj, color: Obj) -> Obj needs { UiMac } {
+    ui_dictionary([(ui_constant(UiKit.font_key()), font), (ui_constant(UiKit.color_key()), color)])
+}
+
+/// The size of the font that the user chose for a text style, such as `UiKit.body_style()`.
+priv fn ui_point_size(style: std.ffi.Ptr<u8>) -> f64 needs { UiMac } {
+    UiKit.point_size(UiKit.preferred_font(UiKit.ns_font(), ui_constant(style), ui_dictionary([])))
+}
+
+priv fn ui_regular() -> f64 needs { UiKit } { ui_number_constant(UiKit.regular_weight()) }
+priv fn ui_bold() -> f64 needs { UiKit } { ui_number_constant(UiKit.bold_weight()) }
+
+priv fn ui_symbol(name: str) -> Option<Obj> needs { UiMac } {
+    UiKit.symbol(UiKit.ns_image(), text(name), .None)
+}
+
+/// `.None` if the system has no such symbol.
+priv fn ui_symbol_of_size(name: str, size: f64) -> Option<Obj> needs { UiMac } {
+    UiKit.configured(ui_symbol(name)?, ui_symbol_configuration(size))
+}
+
+priv fn ui_symbol_configuration(size: f64) -> Obj needs { UiMac } {
+    UiKit.symbol_configuration(UiKit.ns_symbol_configuration(), size, ui_regular())
+}
+
+priv fn ui_is_dark(appearance: Obj) -> bool needs { UiMac } {
+    let dark = ui_constant(UiKit.dark_aqua_name())
+    let names = array([ui_constant(UiKit.aqua_name()), dark])
+    let .Some(best) = UiKit.best_match(appearance, names) else { return false }
+    UiKit.same_text(best, dark)
+}
+
+/// Where macOS draws now. `.None` outside of a drawing callback.
+priv fn ui_cg_context() -> Option<Obj> needs { UiKit } {
+    .Some(UiKit.cg_context(UiKit.current_context(UiKit.ns_graphics_context())?))
+}
+
+priv fn ui_app() -> Obj needs { UiKit } { UiKit.shared_application(UiKit.ns_application()) }
+
+priv fn ui_rect_at(x: f64, y: f64, s: UiSize) -> UiRect { UiRect { x, y, width: s.width, height: s.height } }
+
+priv fn ui_inset(r: UiRect, by: f64) -> UiRect {
+    UiRect { x: r.x + by, y: r.y + by, width: r.width - by * 2.0, height: r.height - by * 2.0 }
+}
+
+/// A rectangle of the size `s` with the same middle as `r`.
+priv fn ui_centered(r: UiRect, s: UiSize) -> UiRect {
+    ui_rect_at(r.x + r.width / 2.0 - s.width / 2.0, r.y + r.height / 2.0 - s.height / 2.0, s)
+}
+
+priv fn ui_origin(r: UiRect) -> UiPoint { UiPoint { x: r.x, y: r.y } }
+
+priv fn ui_rounded(r: UiRect, radius: f64) -> Obj needs { UiKit } {
+    UiKit.rounded_rect(UiKit.ns_bezier_path(), r, radius, radius)
+}
+
+// `NSCompositingOperation`.
+priv const UI_SOURCE_OVER: u64 = 2
+priv const UI_SOURCE_IN: u64 = 3
+
+// ---- A block that frees its state ----
+
+/// A block as the runtime keeps it on the heap (`Block_layout` in its `Block_private.h`). Its
+/// descriptor lies behind it, so that both go away together.
+@repr(C)
+priv struct UiHeapBlock {
+    isa: u64, flags: u32, reserved: u32, invoke: u64, descriptor: u64, handle: u64
+    unused: u64, size: u64, copied: u64, dispose: u64
+}
+
+priv const UI_BLOCK_SIZE: u64 = 72
+priv const UI_DESCRIPTOR_OFFSET: u64 = 40
+/// Freed by macOS, has functions for copying and disposing, and one owner.
+priv const UI_BLOCK_FLAGS: u32 = (1 << 24) | (1 << 25) | 2
+
+/// Works with `handle_of_block`. The caller releases it with `UiKit.release_block`. macOS calls
+/// `dispose` with the block after the last release, on any thread, and there the handle is freed.
+priv fn ui_make_block(invoke: u64, dispose: u64, handle: u64) -> Block needs { UiKit } {
+    let raw = UiKit.calloc(1, UI_BLOCK_SIZE)
+    assert raw != 0
+    let block = UiHeapBlock {
+        isa: UiKit.heap_block().raw(), flags: UI_BLOCK_FLAGS, reserved: 0, invoke
+        descriptor: raw + UI_DESCRIPTOR_OFFSET, handle, unused: 0, size: UI_BLOCK_SIZE
+        copied: UiKit.on_block_copied().raw(), dispose
+    }
+    let _ = UiKit.store_block(raw, block, UI_BLOCK_SIZE)
+    Block { raw }
+}
+
+/// macOS never copies a block that is on the heap already, but it wants this function.
+@export("bl_ui_block_copied")
+fn ui_block_copied(_to: u64, _from: u64) {}

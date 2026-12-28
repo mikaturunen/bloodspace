@@ -1,0 +1,494 @@
+/// The message window, the volume display and the secure input badge.
+namespace native
+
+// ---- Message window ----
+
+@derive(Copy)
+priv struct UiMessageWindow { window: Obj, heading: Obj, body: Obj, reload_group: Obj }
+
+// Constants of AppKit that the headers spell out as numbers.
+priv const UI_FLOATING: i64 = 3
+priv const UI_BUFFERED: u64 = 2
+priv const UI_VERTICAL: i64 = 1
+priv const UI_COMMAND: u64 = 1 << 20
+
+/// Enter closes the window, although the text has the keyboard focus.
+@export("bl_ui_key_down")
+fn ui_key_down(this: Obj, _cmd: Sel, event: Obj) {
+    provide { UiMac } {
+        with_pool() {
+            let keys = match UiKit.characters(event) {
+                .Some(s) => to_str(s),
+                .None => "",
+            }
+            if keys == "\r" || keys == "\u{3}" {
+                if UiKit.window_of(this) is .Some(window) { UiKit.close(window) }
+            } else {
+                UiKit.super_key_down(this, ui_message_text_class(), event)
+            }
+        }
+    }
+}
+
+priv fn ui_message_text_class() -> Class needs { UiMac } {
+    let key_down = Method { sel: c"keyDown:", imp: UiKit.on_key_down().raw(), types: c"v@:@" }
+    ui_define(c"NSTextView", c"BSMessageText", [key_down])
+}
+
+priv fn ui_make_button(title: str, target: Obj, action: str, key: str, modifiers: u64) -> Obj needs { UiMac } {
+    let b = UiKit.make_button(UiKit.ns_button(), text(title), target, sel(action))
+    UiKit.set_key(b, text(key))
+    UiKit.set_key_modifiers(b, modifiers)
+    b
+}
+
+priv fn ui_stack(views: [Obj], spacing: f64, inset: f64) -> Obj needs { UiMac } {
+    let stack = UiKit.make_stack(UiKit.ns_stack_view(), array(views))
+    UiKit.set_spacing(stack, spacing)
+    UiKit.set_insets(stack, UiInsets { top: inset, left: inset, bottom: inset, right: inset })
+    stack
+}
+
+/// A button in a box, with its shortcut above it.
+priv fn ui_shortcut_group(hint: Obj, b: Obj) -> Obj needs { UiMac } {
+    let align_trailing: i64 = 6
+    let no_title: u64 = 0
+    let stack = ui_stack([hint, b], 6.0, 6.0)
+    UiKit.set_orientation(stack, UI_VERTICAL)
+    UiKit.set_alignment(stack, align_trailing)
+    let group = UiKit.autorelease(Rt.make(UiKit.ns_box()))
+    UiKit.set_title_position(group, no_title)
+    UiKit.set_uses_autoresizing(stack, false)
+    UiKit.add_subview(UiKit.content_view(group), stack)
+    // A box doesn't take the size of its content by itself.
+    UiKit.set_active(UiKit.equal_to(UiKit.leading(stack), UiKit.leading(group), 0.0), true)
+    UiKit.set_active(UiKit.equal_to(UiKit.trailing(stack), UiKit.trailing(group), 0.0), true)
+    UiKit.set_active(UiKit.equal_to(UiKit.top(stack), UiKit.top(group), 0.0), true)
+    UiKit.set_active(UiKit.equal_to(UiKit.bottom(stack), UiKit.bottom(group), 0.0), true)
+    group
+}
+
+priv fn ui_hint(s: str) -> Obj needs { UiMac } {
+    let label = UiKit.make_label(UiKit.ns_text_field(), text(s))
+    UiKit.set_text_color(label, UiKit.secondary_color(UiKit.ns_color()))
+    label
+}
+
+priv fn ui_symbol_view(name: str, size: f64, color: Obj) -> Obj needs { UiMac } {
+    let image = ui_symbol(name) ?? UiKit.autorelease(Rt.make(UiKit.ns_image()))
+    let view = UiKit.make_image_view(UiKit.ns_image_view(), image)
+    UiKit.set_symbol_configuration(view, ui_symbol_configuration(size))
+    UiKit.set_tint(view, color)
+    view
+}
+
+priv fn ui_make_message_text() -> Obj needs { UiMac } {
+    let width_sizable: u64 = 2
+    let frame = UiRect { width: 680.0, height: 200.0 }
+    let view = UiKit.autorelease(UiKit.init_view(Rt.alloc(ui_message_text_class()), frame))
+    UiKit.set_editable(view, false)
+    UiKit.set_selectable(view, true)
+    UiKit.set_font(view, UiKit.monospaced_font(UiKit.ns_font(), 12.0, ui_regular()))
+    UiKit.set_text_color(view, UiKit.text_color(UiKit.ns_color()))
+    UiKit.set_draws_background(view, false)
+    UiKit.set_text_inset(view, UiSize { width: 12.0, height: 12.0 })
+    UiKit.set_autoresizing(view, width_sizable)
+    view
+}
+
+priv fn ui_make_scroll(body: Obj) -> Obj needs { UiMac } {
+    let scroll = UiKit.autorelease(Rt.make(UiKit.ns_scroll_view()))
+    UiKit.set_document(scroll, body)
+    UiKit.set_scroller(scroll, true)
+    UiKit.set_background(scroll, UiKit.control_background(UiKit.ns_color()))
+    UiKit.set_wants_layer(scroll, true)
+    if UiKit.layer_of(scroll) is .Some(l) { UiKit.set_corner_radius(l, 8.0) }
+    UiKit.set_hugging(scroll, 1.0, UI_VERTICAL)
+    scroll
+}
+
+/// The buttons, and the group of the first one, which can be hidden.
+priv fn ui_make_buttons(ui: UiParts, window: Obj) -> (Obj, Obj) needs { UiMac } {
+    let trailing: i64 = 3
+    let reload = ui_make_button("Reload config", ui.me, "reloadShownConfig:", "r", UI_COMMAND)
+    let open = ui_make_button("Open config in '${ui_config_editor()}'", ui.me, "openConfig:", ",", UI_COMMAND)
+    let close = ui_make_button("Close", window, "close", "\r", 0)
+    let enter = ui_symbol_view("return.left", 13.0, UiKit.secondary_color(UiKit.ns_color()))
+    let reload_group = ui_shortcut_group(ui_hint("\u{2318} R"), reload)
+    let buttons = UiKit.autorelease(Rt.make(UiKit.ns_stack_view()))
+    for group in [reload_group, ui_shortcut_group(ui_hint("\u{2318} ,"), open), ui_shortcut_group(enter, close)] {
+        UiKit.add_to_stack(buttons, group, trailing)
+    }
+    (buttons, reload_group)
+}
+
+priv fn ui_make_heading() -> Obj needs { UiMac } {
+    let heading = UiKit.make_wrapping_label(UiKit.ns_text_field(), text(""))
+    UiKit.set_selectable(heading, true)
+    heading
+}
+
+priv fn ui_make_header(heading: Obj) -> Obj needs { UiMac } {
+    let sign = ui_symbol_view(UI_WARNING, 48.0, UiKit.yellow(UiKit.ns_color()))
+    let header = UiKit.make_stack(UiKit.ns_stack_view(), array([sign, heading]))
+    UiKit.set_spacing(header, 16.0)
+    header
+}
+
+priv fn ui_make_content(header: Obj, scroll: Obj, buttons: Obj) -> Obj needs { UiMac } {
+    let align_leading: i64 = 5
+    let content = ui_stack([header, scroll, buttons], 16.0, 16.0)
+    UiKit.set_orientation(content, UI_VERTICAL)
+    UiKit.set_alignment(content, align_leading)
+    for view in [scroll, buttons] {
+        UiKit.set_active(UiKit.equal_to(UiKit.trailing(view), UiKit.trailing(content), -16.0), true)
+    }
+    content
+}
+
+/// An empty window. It is retained.
+priv fn ui_make_message_window(ui: UiParts) -> UiMessageWindow needs { UiMac } {
+    let titled_closable_resizable: u64 = 1 | 2 | 8
+    let class = ui_define(c"NSWindow", c"BSMessageWindow", [])
+    let frame = UiRect { width: 720.0, height: 400.0 }
+    let window = UiKit.init_window(Rt.alloc(class), frame, titled_closable_resizable, UI_BUFFERED, true)
+    UiKit.set_released_when_closed(window, false)
+    UiKit.set_title(window, text(UI_NAME))
+    UiKit.set_level(window, UI_FLOATING)
+    UiKit.set_min_size(window, UiSize { width: 480.0, height: 200.0 })
+    UiKit.set_max_size(window, UiSize { width: 960.0, height: std.f64.MAX })
+    let heading = ui_make_heading()
+    let body = ui_make_message_text()
+    let (buttons, reload_group) = ui_make_buttons(ui, window)
+    UiKit.set_content_view(window, ui_make_content(ui_make_header(heading), ui_make_scroll(body), buttons))
+    UiKit.set_first_responder(window, body)
+    UiMessageWindow { window, heading, body, reload_group }
+}
+
+/// Creates or updates the message window without showing it.
+priv fn ui_message_window(ui: UiParts, title: str, body: str, has_warnings: bool) -> UiMessageWindow needs { UiMac } {
+    let m = ui_objects(ui).message ?? ui_make_message_window(ui)
+    ui.state.with_mutex { mut s =>
+        s.objects.message = .Some(m)
+        s.message_has_warnings = has_warnings
+    }
+    UiKit.set_string_value(m.heading, ui_whole_text(title))
+    UiKit.set_string(m.body, ui_whole_text(body))
+    ui_update_message_buttons(ui)
+    m
+}
+
+priv fn ui_update_message_buttons(ui: UiParts) needs { UiMac } {
+    if ui_objects(ui).message is .Some(m) { UiKit.set_hidden(m.reload_group, !ui_model(ui).tray.enabled) }
+}
+
+priv fn ui_message_is_shown(m: UiMessageWindow, title: str, body: str) -> bool needs { UiMac } {
+    UiKit.is_visible(m.window)
+        && UiKit.same_text(UiKit.string_value(m.heading), ui_whole_text(title))
+        && UiKit.same_text(UiKit.string_of(m.body), ui_whole_text(body))
+}
+
+/// An empty `body` closes the window.
+priv fn ui_show_message(ui: UiParts, title: str, body: str, has_warnings: bool) needs { UiMac } {
+    if ui_objects(ui).message is .Some(old) {
+        if body == "" { return UiKit.close(old.window) }
+        if ui_message_is_shown(old, title, body) { return }
+    }
+    if body == "" { return }
+    let m = ui_message_window(ui, title, body, has_warnings)
+    if !UiKit.is_visible(m.window) { UiKit.center(m.window) }
+    UiKit.activate(ui_app())
+    UiKit.show_window(m.window, .None)
+    let _ = UiKit.focus(m.window, m.body)
+}
+
+// ---- Floating displays ----
+
+/// It is retained.
+priv fn ui_floating_panel() -> Obj needs { UiMac } {
+    let nonactivating_hud_utility: u64 = (1 << 7) | (1 << 13) | (1 << 4)
+    let on_all_spaces_and_fullscreen: u64 = 1 | (1 << 8)
+    let panel = UiKit.init_window(Rt.alloc(UiKit.ns_panel()), UiRect {}, nonactivating_hud_utility, UI_BUFFERED, false)
+    UiKit.set_level(panel, UI_FLOATING)
+    UiKit.set_collection_behavior(panel, on_all_spaces_and_fullscreen)
+    UiKit.set_released_when_closed(panel, false)
+    UiKit.set_hides(panel, false)
+    UiKit.set_shadow(panel, true)
+    UiKit.set_background(panel, UiKit.clear(UiKit.ns_color()))
+    panel
+}
+
+/// The size of the screen at the origin, else of the first one.
+priv fn ui_main_screen_size() -> UiSize needs { UiMac } {
+    let frames = [UiKit.frame(s) for s in elements(UiKit.screens(UiKit.ns_screen()))]
+    let at = frames.find_index({ f => f.x == 0.0 && f.y == 0.0 }) ?? 0
+    match frames.get_cloned(at) {
+        .Some(f) => UiSize { width: f.width, height: f.height },
+        .None => UiSize { width: 1920.0, height: 1080.0 },
+    }
+}
+
+/// A view of a class that is defined here, with the size `s`. Lives until the pool ends.
+priv fn ui_make_view(c: Class, s: UiSize, handle: u64) -> Obj needs { UiMac } {
+    let view = UiKit.autorelease(UiKit.init_view(Rt.alloc(c), ui_rect_at(0.0, 0.0, s)))
+    set_handle(view, handle)
+    view
+}
+
+priv fn ui_draw_centered_symbol(name: str, size: f64, color: Obj, r: UiRect) needs { UiMac } {
+    let .Some(cg) = ui_cg_context() else { return }
+    let .Some(image) = ui_symbol_of_size(name, size) else { return }
+    // The layer limits the colouring to the symbol.
+    UiKit.begin_layer(cg, .None)
+    UiKit.draw_image_at(image, ui_origin(ui_centered(r, UiKit.size(image))), UiRect {}, UI_SOURCE_OVER, 1.0)
+    UiKit.set_color(color)
+    UiKit.fill_rect_using(r, UI_SOURCE_IN)
+    UiKit.end_layer(cg)
+}
+
+/// Black or white, whichever is readable on the panels.
+priv fn ui_panel_ink(view: Obj) -> Obj needs { UiMac } {
+    if ui_is_dark(UiKit.effective_appearance(view)) { UiKit.black(UiKit.ns_color()) } else { UiKit.white(UiKit.ns_color()) }
+}
+
+priv fn ui_set_gray(alpha: f64) needs { UiKit } {
+    UiKit.set_color(UiKit.with_alpha(UiKit.gray(UiKit.ns_color()), alpha))
+}
+
+// ---- Volume ----
+
+priv fn ui_volume_symbol(level: f64) -> str {
+    if level >= 0.0 && level < 0.01 { return "speaker.slash.fill" }
+    if level >= 0.01 && level < 0.25 { return "speaker.fill" }
+    if level >= 0.25 && level < 0.5 { return "speaker.1.fill" }
+    if level >= 0.5 && level < 0.75 { return "speaker.2.fill" }
+    "speaker.3.fill"
+}
+
+priv const UI_VOLUME_BAR: UiSize = UiSize { width: 44.0, height: 200.0 }
+priv const UI_VOLUME_PANEL: UiSize = UiSize { width: 50.0, height: 206.0 }
+priv const UI_PANEL_MARGIN: f64 = 20.0
+
+/// The rectangle that has to be redrawn comes last, and nobody needs it.
+@export("bl_ui_draw_volume")
+fn ui_draw_volume(this: Obj, _cmd: Sel) {
+    provide { UiMac } { with_pool() { ui_draw_volume_bar(this, std.f64.from_bits(handle_of(this))) } }
+}
+
+priv fn ui_draw_volume_bar(view: Obj, level: f64) needs { UiMac } {
+    let ink = ui_panel_ink(view)
+    let bar = if ui_is_dark(UiKit.effective_appearance(view)) {
+        UiKit.white(UiKit.ns_color())
+    } else {
+        UiKit.black(UiKit.ns_color())
+    }
+    let r = ui_centered(UiKit.bounds(view), UI_VOLUME_BAR)
+    UiKit.add_clip(ui_rounded(r, 12.0))
+    ui_set_gray(0.8)
+    UiKit.fill_rect_using(r, UI_SOURCE_OVER)
+    UiKit.set_color(bar)
+    UiKit.fill_rect(UiRect { height: r.height * level, ..r })
+    let icon = UiRect { x: r.x, y: r.y + 10.0, width: r.width, height: 30.0 }
+    ui_draw_centered_symbol(ui_volume_symbol(level), 13.0, ink, icon)
+    let label = text("${(level * 100.0).to_i64()}%")
+    let style = ui_attributes(UiKit.system_font(UiKit.ns_font(), 12.0, ui_bold()), ink)
+    let above = ui_centered(UiRect { y: icon.y + 30.0, ..icon }, UiKit.text_size(label, style))
+    UiKit.draw_text(label, ui_origin(above), style)
+}
+
+/// The view keeps the level itself as its handle.
+priv fn ui_volume_view(level: f64) -> Obj needs { UiMac } {
+    let draw = Method { sel: c"drawRect:", imp: UiKit.on_draw_volume().raw(), types: UI_DRAW_TYPES }
+    ui_make_view(ui_define(c"NSView", c"BSVolumeView", [draw]), UI_VOLUME_PANEL, level.to_bits())
+}
+
+priv const UI_DRAW_TYPES: std.ffi.CStr = c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
+
+priv fn ui_show_volume(ui: UiParts, level: f64) needs { UiMac } {
+    let old = ui_objects(ui)
+    if old.volume_timer is .Some(timer) {
+        UiKit.stop_timer(timer)
+        Rt.release(timer)
+    }
+    let panel = old.volume_panel ?? ui_floating_panel()
+    let timer = Rt.retain(UiKit.make_timer(UiKit.ns_timer(), 2.0, ui.me, sel("volumeTimeout:"), .None, false))
+    ui.state.with_mutex { mut s =>
+        s.objects.volume_panel = .Some(panel)
+        s.objects.volume_timer = .Some(timer)
+    }
+    UiKit.set_content_view(panel, ui_volume_view(level))
+    let screen = ui_main_screen_size()
+    let x = screen.width - UI_VOLUME_PANEL.width - UI_PANEL_MARGIN
+    let y = (screen.height - UI_VOLUME_PANEL.height) / 2.0
+    UiKit.set_window_frame(panel, ui_rect_at(x, y, UI_VOLUME_PANEL), true)
+    UiKit.show_panel(panel)
+    UiKit.add_timer(UiKit.main_run_loop(UiKit.ns_run_loop()), timer, ui_constant(UiKit.common_modes()))
+}
+
+// ---- Secure input ----
+
+/// The process that holds secure input, or `.None`. `sessions` is the value of `IOConsoleUsers` in the
+/// I/O registry.
+priv fn ui_secure_input_owner(sessions: Obj) -> Option<i64> needs { UiMac } {
+    for session in elements(sessions) {
+        if !is_a(session, c"NSDictionary") { continue }
+        let .Some(on_console) = lookup(session, text("kCGSSessionOnConsoleKey")) else { continue }
+        if as_int(on_console) != .Some(1) { continue }
+        let pid = as_int(lookup(session, text("kCGSSessionSecureInputPID"))?)?
+        return if pid > 0 && pid <= 0x7fff_ffff { .Some(pid) } else { .None }
+    }
+    .None
+}
+
+/// An `NSArray`. Lives until the pool ends.
+priv fn ui_console_sessions() -> Obj needs { UiMac } {
+    let root = UiKit.registry_root(0)
+    if root == 0 { return array([]) }
+    let value = UiKit.registry_value(root, text("IOConsoleUsers"), 0, 0)
+    let _ = UiKit.release_entry(root)
+    let .Some(raw) = value else { return array([]) }
+    let sessions = UiKit.autorelease(raw)
+    if is_a(sessions, c"NSArray") { sessions } else { array([]) }
+}
+
+priv fn ui_process_name(pid: i32) -> Option<str> needs { UiMac } {
+    if UiKit.running_with_pid(UiKit.ns_running_application(), pid) is .Some(app) {
+        if UiKit.localized_name(app) is .Some(name) { return .Some(to_str(name)) }
+    }
+    let buffer: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let len = UiKit.proc_name(pid, mut buffer)
+    if len <= 0 { return .None }
+    .Some(std.text.from_utf8_lossy(buffer.view_of()[0..len.to_u64()]))
+}
+
+priv fn ui_secure_input_owner_text() -> str needs { UiMac } {
+    let .Some(pid) = ui_secure_input_owner(ui_console_sessions()) else { return "Unknown app" }
+    match ui_process_name(pid.to_i32()) {
+        .Some(name) => "$name, PID: $pid",
+        .None => "PID: $pid",
+    }
+}
+
+priv const UI_BADGE: UiSize = UiSize { width: 50.0, height: 50.0 }
+priv const UI_EXPLANATION: UiSize = UiSize { width: 440.0, height: 145.0 }
+
+priv fn ui_place_secure_panel(panel: Obj, s: UiSize) needs { UiMac } {
+    let x = ui_main_screen_size().width - s.width - UI_PANEL_MARGIN
+    UiKit.set_window_frame(panel, ui_rect_at(x, UI_PANEL_MARGIN, s), true)
+}
+
+priv fn ui_secure_owner(ui: UiParts) -> Option<str> { ui.state.with_mutex { mut s => s.secure_owner.clone() } }
+
+/// A click must work although the panel never gets the focus.
+@export("bl_ui_accept_first_click")
+fn ui_accept_first_click(_this: Obj, _cmd: Sel, _event: Option<Obj>) -> bool { true }
+
+@export("bl_ui_click_badge")
+fn ui_click_badge(this: Obj, _cmd: Sel, _event: Option<Obj>) {
+    provide { UiMac } {
+        with_pool() {
+            if ui_of(this) is .Some(ui) {
+                ui_toggle_explanation(ui, this)
+                ui_release(move ui)
+            }
+        }
+    }
+}
+
+priv fn ui_toggle_explanation(ui: UiParts, view: Obj) needs { UiMac } {
+    let window = UiKit.window_of(view)
+    let explained = ui_secure_owner(ui) is .Some(_)
+    if explained && !UiKit.secure_input_on() {
+        if window is .Some(w) { UiKit.close(w) }
+        return
+    }
+    let owner: Option<str> = if explained { .None } else { .Some(ui_secure_input_owner_text()) }
+    ui.state.with_mutex { mut s => s.secure_owner = owner.clone() }
+    if window is .Some(w) { ui_place_secure_panel(w, if explained { UI_BADGE } else { UI_EXPLANATION }) }
+    UiKit.set_needs_display(view, true)
+}
+
+@export("bl_ui_draw_badge")
+fn ui_draw_badge(this: Obj, _cmd: Sel) {
+    provide { UiMac } {
+        with_pool() {
+            if ui_of(this) is .Some(ui) {
+                ui_draw_badge_with(this, ui_secure_owner(ui))
+                ui_release(move ui)
+            }
+        }
+    }
+}
+
+priv fn ui_draw_badge_with(view: Obj, owner: Option<str>) needs { UiMac } {
+    let ink = ui_panel_ink(view)
+    let bounds = UiKit.bounds(view)
+    ui_set_gray(if owner is .Some(_) { 1.0 } else { 0.8 })
+    UiKit.fill(ui_rounded(bounds, 12.0))
+    match owner {
+        .Some(name) => ui_draw_explanation(name, ink, bounds),
+        .None => ui_draw_centered_symbol("lock.shield.fill", 30.0, ink, bounds),
+    }
+}
+
+/// `NSMutableAttributedString`. Lives until the pool ends.
+priv fn ui_with_bold_name(plain: str, ink: Obj) -> Obj needs { UiMac } {
+    let size = ui_point_size(UiKit.title3_style())
+    let whole = text(plain)
+    let style = ui_attributes(UiKit.plain_system_font(UiKit.ns_font(), size), ink)
+    let styled = UiKit.autorelease(UiKit.init_attributed(Rt.alloc(UiKit.ns_mutable_attributed_string()), whole, style))
+    let bold = UiKit.bold_system_font(UiKit.ns_font(), size)
+    let len = UiKit.length(whole)
+    let from_: u64 = 0
+    while from_ <= len {
+        let found = UiKit.find_in(whole, text("Secure Input"), 0, UiRange { at: from_, len: len - from_ })
+        if found.at == UI_NOT_FOUND { break }
+        UiKit.add_attribute(styled, ui_constant(UiKit.font_key()), bold, found)
+        from_ = found.at + found.len
+    }
+    styled
+}
+
+priv fn ui_draw_explanation(owner: str, ink: Obj, bounds: UiRect) needs { UiMac } {
+    let truncating_middle: u64 = 5
+    let why = ui_with_bold_name("$UI_NAME cannot respond to keyboard shortcuts while Secure Input is active. Secure Input is a macOS security feature that prevents applications from reading keyboard events.", ink)
+    let line = "Secure Input is activated by: $owner"
+    let who = ui_with_bold_name(line, ink)
+    let one_line = UiKit.autorelease(Rt.make(UiKit.ns_paragraph_style()))
+    UiKit.set_line_break(one_line, truncating_middle)
+    let all = UiRange { at: 0, len: UiKit.length(text(line)) }
+    UiKit.add_attribute(who, ui_constant(UiKit.paragraph_key()), one_line, all)
+    let r = ui_inset(bounds, 10.0)
+    let height = UiKit.size(who).height.ceil()
+    UiKit.draw_in(who, UiRect { height, ..r })
+    UiKit.draw_in(why, UiRect { y: r.y + height + 6.0, height: r.height - height - 6.0, ..r })
+}
+
+/// Shares the box of `ui.me`. A new view starts as the small badge.
+priv fn ui_secure_input_view(ui: UiParts) -> Obj needs { UiMac } {
+    let c = ui_define(c"NSView", c"BSSecureInputView", [
+        Method { sel: c"drawRect:", imp: UiKit.on_draw_badge().raw(), types: UI_DRAW_TYPES }
+        Method { sel: c"mouseDown:", imp: UiKit.on_click_badge().raw(), types: c"v@:@" }
+        Method { sel: c"acceptsFirstMouse:", imp: UiKit.on_first_click().raw(), types: c"B@:@" }
+    ])
+    ui.state.with_mutex { mut s => s.secure_owner = .None }
+    ui_make_view(c, UI_BADGE, handle_of(ui.me))
+}
+
+priv fn ui_show_secure_input(ui: UiParts, on: bool) needs { UiMac } {
+    let old = ui_objects(ui).secure_panel
+    let shown = match old {
+        .Some(panel) => UiKit.is_visible(panel),
+        .None => false,
+    }
+    if on == shown { return }
+    if !on {
+        if old is .Some(panel) { UiKit.close(panel) }
+        return
+    }
+    let panel = old ?? ui_floating_panel()
+    ui.state.with_mutex { mut s => s.objects.secure_panel = .Some(panel) }
+    UiKit.set_content_view(panel, ui_secure_input_view(ui))
+    ui_place_secure_panel(panel, UI_BADGE)
+    UiKit.show_panel(panel)
+}

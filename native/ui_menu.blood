@@ -1,0 +1,190 @@
+/// The menu bar item and its menu.
+namespace native
+
+priv const UI_WARNING: str = "exclamationmark.triangle.fill"
+
+priv fn ui_bundle_value(key: str, fallback: str) -> str needs { UiMac } {
+    let .Some(value) = UiKit.info(ui_main_bundle(), text(key)) else { return fallback.clone() }
+    as_str(value) ?? fallback.clone()
+}
+
+priv fn ui_identification(whole_hash: bool) -> str needs { UiMac } {
+    let hash = ui_bundle_value("BloodspaceGitHash", "SNAPSHOT")
+    let end = if whole_hash { hash.len() } else { hash.floor_char_boundary(std.num.min(hash.len(), 7)) }
+    let version = ui_bundle_value("CFBundleShortVersionString", "0.0.0-SNAPSHOT")
+    "$UI_NAME v$version ${hash[0..end]}"
+}
+
+priv fn ui_copy_version() needs { UiMac } {
+    let board = UiKit.general_pasteboard(UiKit.ns_pasteboard())
+    let _ = UiKit.clear_pasteboard(board)
+    let _ = UiKit.put_text(board, text(ui_identification(true)), ui_constant(UiKit.pasteboard_text()))
+}
+
+// ---- The menu bar item ----
+
+priv fn ui_show_status_item(ui: UiParts) needs { UiMac } {
+    if ui_objects(ui).status_item is .Some(_) { return }
+    let variable_length: f64 = -1.0
+    let bar = UiKit.system_status_bar(UiKit.ns_status_bar())
+    let item = Rt.retain(UiKit.add_status_item(bar, variable_length))
+    let menu = ui_new_menu("")
+    UiKit.set_delegate(menu, ui.me)
+    UiKit.set_menu(item, menu)
+    ui.state.with_mutex { mut s => s.objects.status_item = .Some(item) }
+    ui_update_status_item(ui)
+}
+
+priv fn ui_status_image(model: UiModel, style: UiStyle) -> Option<Obj> needs { UiMac } {
+    if !model.granted { return ui_symbol(UI_WARNING) }
+    if !model.tray.enabled { return ui_symbol("pause.circle.fill") }
+    ui_label(model, style)
+}
+
+priv fn ui_update_status_item(ui: UiParts) needs { UiMac } {
+    let .Some(item) = ui_objects(ui).status_item else { return }
+    let .Some(button) = UiKit.button_of(item) else { return }
+    let model = ui_model(ui)
+    let image = ui_status_image(model, ui_current_style(ui))
+    UiKit.set_image(button, image)
+    UiKit.set_title(button, text(if image is .Some(_) { "" } else { model.tray.text.clone() }))
+}
+
+// ---- The style ----
+
+priv const UI_STYLE_KEY: str = "displayStyle"
+
+priv fn ui_current_style(ui: UiParts) -> UiStyle needs { UiMac } {
+    let .Some(stored) = lookup(ui_objects(ui).defaults, text(UI_STYLE_KEY)) else { return .MonospacedText }
+    let name = as_str(stored) ?? ""
+    for style in UI_STYLES {
+        if ui_style_name(style) == name { return style }
+    }
+    .MonospacedText
+}
+
+priv fn ui_choose_style(ui: UiParts, item: Obj) needs { UiMac } {
+    let .Some(name) = UiKit.represented(item) else { return }
+    UiKit.set_value(ui_objects(ui).defaults, name, text(UI_STYLE_KEY))
+    ui_update_status_item(ui)
+}
+
+// ---- The menu ----
+
+priv fn ui_new_menu(title: str) -> Obj needs { UiMac } {
+    UiKit.autorelease(UiKit.init_titled(Rt.alloc(UiKit.ns_menu()), text(title)))
+}
+
+/// A line of text that can't be clicked.
+priv fn ui_add_text(menu: Obj, title: str) -> Obj needs { UiMac } {
+    let item = UiKit.add_menu_item(menu, text(title), .None, text(""))
+    UiKit.set_enabled(item, false)
+    item
+}
+
+/// Without a `target` the action goes to whatever has the keyboard focus.
+priv fn ui_add_item(menu: Obj, title: str, action: str, target: Option<Obj>, key: str) -> Obj needs { UiMac } {
+    let item = UiKit.add_menu_item(menu, text(title), .Some(sel(action)), text(key))
+    UiKit.set_target(item, target)
+    UiKit.set_enabled(item, true)
+    item
+}
+
+priv fn ui_add_separator(menu: Obj) needs { UiKit } {
+    UiKit.add_made_item(menu, UiKit.separator(UiKit.ns_menu_item()))
+}
+
+priv fn ui_add_quit(menu: Obj) needs { UiMac } {
+    let _ = ui_add_item(menu, "Quit $UI_NAME", "terminate:", .Some(ui_app()), "q")
+}
+
+priv fn ui_check(item: Obj, on: bool) needs { UiKit } { UiKit.set_state(item, if on { 1 } else { 0 }) }
+
+priv fn ui_style_menu(ui: UiParts, model: UiModel) -> Obj needs { UiMac } {
+    let menu = ui_new_menu("")
+    UiKit.set_autoenables(menu, false)
+    let _ = ui_add_text(menu, "Menu bar style (macOS 14 or later):")
+    let current = ui_current_style(ui)
+    for style in UI_STYLES {
+        let item = ui_add_item(menu, " -  ${ui_style_title(style)}", "chooseStyle:", .Some(ui.me), "")
+        UiKit.set_represented(item, text(ui_style_name(style)))
+        UiKit.set_image(item, ui_label(model, style))
+        ui_check(item, style == current)
+    }
+    menu
+}
+
+priv fn ui_add_workspaces(ui: UiParts, menu: Obj, workspaces: [wm.TrayWorkspace]) needs { UiMac } {
+    let font = UiKit.monospaced_font(UiKit.ns_font(), ui_point_size(UiKit.body_style()), ui_regular())
+    let attributes = ui_dictionary([(ui_constant(UiKit.font_key()), font)])
+    let _ = ui_add_text(menu, "Workspaces:")
+    for w in workspaces {
+        let title = "${w.name}${w.suffix}"
+        let item = ui_add_item(menu, title, "focusWorkspace:", .Some(ui.me), "")
+        let styled = UiKit.init_attributed(Rt.alloc(UiKit.ns_attributed_string()), text(title), attributes)
+        UiKit.set_attributed_title(item, UiKit.autorelease(styled))
+        UiKit.set_represented(item, text(w.name))
+        ui_check(item, w.focused)
+    }
+}
+
+/// A line with a warning sign, and a separator below it.
+priv fn ui_add_warning(ui: UiParts, menu: Obj, title: str, action: str) needs { UiMac } {
+    UiKit.set_image(ui_add_item(menu, title, action, .Some(ui.me), ""), ui_symbol(UI_WARNING))
+    ui_add_separator(menu)
+}
+
+priv fn ui_add_controls(ui: UiParts, menu: Obj, model: UiModel) needs { UiMac } {
+    let enabled = model.tray.enabled
+    if model.accessibility_lost {
+        let title = "$UI_NAME lost macOS accessibility permission, likely due to an update. Restart..."
+        ui_add_warning(ui, menu, title, "restart:")
+    }
+    if enabled && model.tray.config_has_warnings {
+        ui_add_warning(ui, menu, "Config contains warnings...", "showConfigWarnings:")
+    }
+    if enabled {
+        ui_add_workspaces(ui, menu, model.tray.workspaces)
+        ui_add_separator(menu)
+    }
+    let _ = ui_add_item(menu, if enabled { "Disable" } else { "Enable" }, "toggleEnabled:", .Some(ui.me), "e")
+    let settings = ui_add_text(menu, "Experimental UI Settings (No stability guarantees)")
+    UiKit.set_submenu(settings, ui_style_menu(ui, model))
+    UiKit.set_enabled(settings, true)
+    let _ = ui_add_item(menu, "Open config in '${ui_config_editor()}'", "openConfig:", .Some(ui.me), ",")
+    if enabled { let _ = ui_add_item(menu, "Reload config", "reloadConfig:", .Some(ui.me), "r") }
+}
+
+priv fn ui_fill_menu(ui: UiParts, menu: Obj) needs { UiMac } {
+    let model = ui_model(ui)
+    UiKit.remove_all_items(menu)
+    UiKit.set_autoenables(menu, false)
+    let _ = ui_add_text(menu, ui_identification(false))
+    let _ = ui_add_item(menu, "Copy to clipboard", "copyVersion:", .Some(ui.me), "c")
+    ui_add_separator(menu)
+    if model.granted {
+        ui_add_controls(ui, menu, model)
+    } else {
+        let title = "$UI_NAME needs macOS permission to move windows"
+        let _ = ui_add_item(menu, title, "askForPermission:", .Some(ui.me), "")
+        ui_add_separator(menu)
+    }
+    ui_add_quit(menu)
+}
+
+/// For `setMainMenu:`, on the main thread. Never visible, because the app has no menu bar. It gives the
+/// message window its shortcuts. Lives until the pool ends, unless it is retained.
+pub fn ui_main_menu() -> Obj needs { UiMac } {
+    let app = ui_new_menu("")
+    let edit = ui_new_menu("Edit")
+    let window = ui_new_menu("Window")
+    ui_add_quit(app)
+    let _ = ui_add_item(edit, "Copy", "copy:", .None, "c")
+    let _ = ui_add_item(edit, "Select All", "selectAll:", .None, "a")
+    let _ = ui_add_item(window, "Close", "performClose:", .None, "w")
+    let main = ui_new_menu("")
+    for menu in [app, edit, window] {
+        UiKit.set_submenu(UiKit.add_menu_item(main, UiKit.title(menu), .None, text("")), menu)
+    }
+    main
+}

@@ -1,0 +1,263 @@
+/// Bloodspace's own menu bar item, menu, windows and alerts. The menu only posts events; the core
+/// decides what they do.
+///
+/// All of AppKit runs on the main thread. The core puts its wishes into a queue and `on_main` calls
+/// `uiWork:` once for each. The lock of the state is only held to read or change it, never across a call
+/// to AppKit, because that can call back or run a loop of its own.
+namespace native
+
+priv const UI_NAME: str = "Bloodspace"
+priv const UI_ID: str = "bloodspace"
+
+/// What the menu bar item and its menu show.
+@derive(Eq, Show)
+priv struct UiModel {
+    tray: wm.Tray = wm.Tray {}
+    /// Whether the core has the Accessibility permission. Until then the menu asks for it.
+    granted: bool = false
+    /// macOS took the permission away again.
+    accessibility_lost: bool = false
+}
+
+priv struct UiQuestion { message: str, details: str, first: str, second: Option<str> = .None }
+
+priv enum UiWork {
+    ShowStatusItem
+    PermissionGranted
+    Tray(wm.Tray)
+    Message { title: str, body: str, has_warnings: bool }
+    SecureInput(bool)
+    Volume(f64)
+    StartAtLogin(bool)
+    OpenInEditor(str)
+    OpenSettings
+    Ask(UiQuestion)
+}
+
+/// Retained, and used only on the main thread. All but `defaults` appear when they are needed.
+priv struct UiObjects {
+    /// `NSUserDefaults`. Only gets `objectForKey:` and `setObject:forKey:`.
+    defaults: Obj
+    status_item: Option<Obj> = .None
+    message: Option<UiMessageWindow> = .None
+    volume_panel: Option<Obj> = .None
+    volume_timer: Option<Obj> = .None
+    secure_panel: Option<Obj> = .None
+}
+
+priv struct UiState {
+    model: UiModel = UiModel {}
+    objects: UiObjects
+    message_has_warnings: bool = false
+    /// The app that holds secure input, while the badge explains it.
+    secure_owner: Option<str> = .None
+    work: Vec<UiWork> = []
+    answer: Option<bool> = .None
+    prompt_requested: bool = false
+}
+
+/// `me` is the object that gets every message from macOS: clicks, timers and `on_main`. Its box holds a
+/// share of all this for as long as the process lives, because macOS may call it at any time.
+priv struct UiParts { state: Shared<Mutex<UiState>>, hub: Hub, me: Obj }
+
+priv fn ui_share(ui: UiParts) -> UiParts {
+    UiParts { state: ui.state.share(), hub: ui.hub.share(), me: ui.me }
+}
+
+priv fn ui_release(move ui: UiParts) {
+    let UiParts { state, hub, me: _ } = ui
+    Shared.release_mutex(move state)
+    Hub.release(move hub)
+}
+
+priv fn ui_objects(ui: UiParts) -> UiObjects { ui.state.with_mutex { mut s => s.objects.clone() } }
+priv fn ui_model(ui: UiParts) -> UiModel { ui.state.with_mutex { mut s => s.model.clone() } }
+
+/// `defaults` is where the style of the menu bar item is kept.
+priv fn ui_new(move hub: Hub, defaults: Obj) -> UiParts needs { UiMac } {
+    let me = Rt.make(ui_class())
+    let objects = UiObjects { defaults: Rt.retain(defaults) }
+    let ui = UiParts { state: Shared.new_mutex<UiState>(UiState { objects }), hub: move hub, me }
+    // Not `box_new`: the core makes it, and the main thread opens it.
+    match move std.hot.try_box_new_shared<UiParts>(ui_share(ui)) {
+        .Ok(handle) => set_handle(me, handle),
+        .Err(back) => ui_release(move back),
+    }
+    ui.hub.observe_permission(me)
+    ui
+}
+
+priv fn ui_new_with_user_defaults(move hub: Hub) -> UiParts needs { UiMac } {
+    ui_new(move hub, UiKit.standard_defaults(UiKit.ns_user_defaults()))
+}
+
+/// The class, which must exist, because its superclass does.
+priv fn ui_define(superclass: std.ffi.CStr, name: std.ffi.CStr, methods: [Method]) -> Class needs { Rt } {
+    let made = define_class(superclass, name, methods)
+    assert made is .Some(_)
+    made ?? Class { raw: 0 }
+}
+
+priv fn ui_class() -> Class needs { UiMac } {
+    let imp = UiKit.on_action().raw()
+    ui_define(c"NSObject", c"BSUi", [Method { sel: name, imp, types: c"v@:@" } for name in [
+        c"uiWork:", c"permissionLost:", c"volumeTimeout:", c"menuNeedsUpdate:", c"copyVersion:", c"restart:",
+        c"showConfigWarnings:", c"focusWorkspace:", c"toggleEnabled:", c"chooseStyle:", c"openConfig:",
+        c"reloadConfig:", c"askForPermission:", c"reloadShownConfig:",
+    ]])
+}
+
+/// Every message to an object of the class `BSUi`. The name of the method says what to do.
+@export("bl_ui_action")
+fn ui_action(this: Obj, cmd: Sel, sender: Option<Obj>) {
+    provide { UiMac } {
+        with_pool() {
+            if ui_of(this) is .Some(ui) {
+                ui_handle(ui, UiKit.sel_name(cmd) ?? "", sender)
+                ui_release(move ui)
+            }
+        }
+    }
+}
+
+/// Only the main thread opens the box, and only here, so it is never busy.
+priv fn ui_of(this: Obj) -> Option<UiParts> needs { Rt } {
+    std.hot.try_with_box<UiParts, UiParts>(handle_of(this), { ui => ui_share(ui) })
+}
+
+priv fn ui_handle(ui: UiParts, method: str, sender: Option<Obj>) needs { UiMac } {
+    match method {
+        "uiWork:" => ui_do_next(ui),
+        "permissionLost:" => {
+            ui.state.with_mutex { mut s => s.model.accessibility_lost = true }
+            ui_model_changed(ui)
+        }
+        "volumeTimeout:" => {
+            if ui_objects(ui).volume_panel is .Some(panel) { UiKit.close(panel) }
+        }
+        "menuNeedsUpdate:" => {
+            if sender is .Some(menu) { ui_fill_menu(ui, menu) }
+        }
+        "copyVersion:" => ui_copy_version(),
+        "restart:" => ui_restart(),
+        "chooseStyle:" => {
+            if sender is .Some(item) { ui_choose_style(ui, item) }
+        }
+        "askForPermission:" => {
+            ui.state.with_mutex { mut s => s.prompt_requested = true }
+            ui.hub.wake()
+        }
+        _ => {
+            if ui_menu_action(ui, method, sender) is .Some(action) { ui.hub.post(.Menu(action)) }
+        }
+    }
+}
+
+/// What the core has to do after a click.
+priv fn ui_menu_action(ui: UiParts, method: str, sender: Option<Obj>) -> Option<wm.MenuAction> needs { UiMac } {
+    match method {
+        "showConfigWarnings:" => .Some(.ReloadConfig { warnings_as_errors: true }),
+        "reloadConfig:" => .Some(.ReloadConfig { warnings_as_errors: false }),
+        "reloadShownConfig:" => {
+            let had = ui.state.with_mutex { mut s => s.message_has_warnings }
+            .Some(.ReloadConfig { warnings_as_errors: had })
+        }
+        "toggleEnabled:" => .Some(.ToggleEnabled),
+        "openConfig:" => .Some(.OpenConfig),
+        "focusWorkspace:" => .Some(.FocusWorkspace(as_str(UiKit.represented(sender?)?)?)),
+        _ => .None,
+    }
+}
+
+// ---- Work for the main thread ----
+
+/// Callable from any thread. Returns at once.
+priv fn ui_later(ui: UiParts, move work: UiWork) needs { UiMac } {
+    ui.state.with_mutex { mut s => s.work.push(move work) }
+    on_main(ui.me, "uiWork:")
+}
+
+/// Only one, because an alert that it opens runs a loop, in which the next call goes on with the rest.
+priv fn ui_do_next(ui: UiParts) needs { UiMac } {
+    let .Some(work) = ui.state.with_mutex({ mut s => s.work.try_remove(0) }) else { return }
+    match work {
+        .ShowStatusItem => ui_show_status_item(ui),
+        .PermissionGranted => {
+            ui.state.with_mutex { mut s => s.model.granted = true }
+            ui_model_changed(ui)
+        }
+        .Tray(tray) => {
+            ui.state.with_mutex { mut s => s.model.tray = tray.clone() }
+            ui_model_changed(ui)
+        }
+        .Message { title, body, has_warnings } => ui_show_message(ui, title, body, has_warnings),
+        .SecureInput(on) => ui_show_secure_input(ui, on),
+        .Volume(level) => ui_show_volume(ui, level),
+        .StartAtLogin(on) => ui_set_start_at_login(on),
+        .OpenInEditor(path) => ui_open_in_editor(path),
+        .OpenSettings => ui_open_settings(),
+        .Ask(question) => ui_run_alert(ui, question),
+    }
+}
+
+priv fn ui_model_changed(ui: UiParts) needs { UiMac } {
+    ui_update_status_item(ui)
+    ui_update_message_buttons(ui)
+}
+
+// ---- Questions of the core ----
+
+/// Shows an alert and waits until the user picks its first button (true) or another one. False as soon
+/// as the app quits, whatever the answer. The core asks one question after the other.
+priv fn ui_ask(ui: UiParts, move question: UiQuestion) -> bool needs { UiMac, std.sys.Clock } {
+    ui.state.with_mutex { mut s => s.answer = .None }
+    ui_later(ui, .Ask(move question))
+    while !ui.hub.is_quitting() {
+        if ui.state.with_mutex({ mut s => s.answer }) is .Some(yes) { return yes }
+        let _ = ui.hub.sleep(.None)
+    }
+    false
+}
+
+priv fn ui_run_alert(ui: UiParts, question: UiQuestion) needs { UiMac } {
+    if ui.hub.is_quitting() { return }
+    UiKit.activate(ui_app())
+    let first_button: i64 = 1000
+    ui_answer(ui, UiKit.run_modal(ui_make_alert(question)) == first_button)
+}
+
+priv fn ui_answer(ui: UiParts, yes: bool) {
+    ui.state.with_mutex { mut s => s.answer = .Some(yes) }
+    ui.hub.wake()
+}
+
+priv fn ui_make_alert(q: UiQuestion) -> Obj needs { UiMac } {
+    let alert = UiKit.autorelease(Rt.make(UiKit.ns_alert()))
+    UiKit.set_message_text(alert, text(q.message))
+    UiKit.set_informative_text(alert, ui_whole_text(q.details))
+    let _ = UiKit.add_alert_button(alert, text(q.first))
+    if q.second is .Some(title) { let _ = UiKit.add_alert_button(alert, text(title)) }
+    alert
+}
+
+pub layer Ui.Live(move hub: Hub): Ui needs { UiMac, std.sys.Clock } {
+    let ui: UiParts = ui_new_with_user_defaults(move hub)
+    defer ui_release(move ui)
+
+    fn set_tray(tray: wm.Tray) { with_pool() { ui_later(ui, .Tray(tray.clone())) } }
+    fn show_message(title: str, body: str, has_warnings: bool) {
+        with_pool() { ui_later(ui, .Message { title: title.clone(), body: body.clone(), has_warnings }) }
+    }
+    fn show_secure_input(on: bool) { with_pool() { ui_later(ui, .SecureInput(on)) } }
+    fn show_volume(level: f64, muted: bool) {
+        with_pool() { ui_later(ui, .Volume(if muted { 0.0 } else { level })) }
+    }
+    fn set_start_at_login(on: bool) { with_pool() { ui_later(ui, .StartAtLogin(on)) } }
+    fn open_in_editor(path: str) {
+        if path != "" { with_pool() { ui_later(ui, .OpenInEditor(path.clone())) } }
+    }
+    fn ask_to_restore() -> bool { with_pool() { ui_ask_to_restore(ui) } }
+    fn wait_for_accessibility() -> bool { ui_wait_for_accessibility(ui) }
+    fn is_running(bundle_id: str) -> bool { with_pool() { ui_is_running(bundle_id) } }
+    fn show_error(text: str) { with_pool() { ui_show_error(ui, text) } }
+}

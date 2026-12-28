@@ -1,0 +1,222 @@
+namespace native
+
+/// Posts work of its own, then does what an open alert does. The first event says whether that work
+/// was done inside.
+@export("bl_test_ui_nested")
+fn ui_nested(this: Obj, _cmd: Sel, _sender: Option<Obj>) {
+    provide { UiTest } {
+        if ui_of(this) is .Some(ui) {
+            ui_later(ui, .Tray(wm.Tray { text: "inner" }))
+            let _ = UiProbe.run_loop(ui_constant(UiProbe.modal_mode()), 0.05, false)
+            if ui_model(ui).tray.text == "inner" { ui.hub.post(.Request) }
+            ui_release(move ui)
+        }
+    }
+}
+
+test "main thread blocks" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        let nested = Method { sel: c"nested:", imp: UiProbe.on_nested().raw(), types: c"v@:@" }
+        let o = Rt.make(ui_define(c"NSObject", c"BSTestNested", [nested]))
+        set_handle(o, handle_of(ui.me))
+        on_main(o, "nested:")
+        ui_test_spin()
+        assert ui_test_events(ui) == [.Request]
+    }
+}
+
+test "set tray" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        for t in ["first", "hi"] { ui_later(ui, .Tray(wm.Tray { text: t.clone(), enabled: false })) }
+        assert ui_model(ui).tray.text == ""
+        ui_test_spin()
+        assert ui_model(ui).tray == wm.Tray { text: "hi", enabled: false }
+        ui.hub.permission_lost()
+        ui_test_spin()
+        assert ui_model(ui).accessibility_lost
+        ui_later(ui, .PermissionGranted)
+        // Closing what isn't open does nothing.
+        ui_later(ui, .Message { title: "", body: "", has_warnings: false })
+        ui_later(ui, .SecureInput(false))
+        ui_test_spin()
+        assert ui_model(ui).granted
+        assert ui.state.with_mutex { mut s => s.work.len() } == 0
+        for w in elements(UiProbe.windows(ui_app())) { assert !UiKit.is_visible(w) }
+    }
+}
+
+/// What a core does that makes the layer on its own thread. The main thread has to do the work.
+@export("bl_test_ui_core")
+fn ui_core_thread(handle: u64) -> u64 {
+    if std.hot.try_box_into_inner<Hub>(handle) is .Some(hub) {
+        provide { UiTest, std.sys.Host } {
+            let pool = Rt.pool_push()
+            defer Rt.pool_pop(pool)
+            let ui = ui_new(move hub, Rt.make(UiProbe.ns_mutable_dictionary()))
+            ui_later(ui, .Tray(wm.Tray { text: "hi" }))
+            for _ in 0..1000 {
+                if ui_model(ui).tray.text == "hi" { break }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            ui.hub.post(if ui_model(ui).tray.text == "hi" { .Request } else { .AppHidden })
+            ui_release(move ui)
+        }
+    }
+    0
+}
+
+test "a core on another thread gives work to the main thread" {
+    provide { UiTest, Threads, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        let hub = Hub.new()
+        defer Hub.release(move hub)
+        let handle: u64 = match move std.hot.try_box_new_shared<Hub>(hub.share()) {
+            .Ok(raw) => raw,
+            .Err(back) => {
+                Hub.release(move back)
+                0
+            }
+        }
+        assert start_thread(UiProbe.on_core(), handle)
+        let seen: Option<wm.MacEvent> = .None
+        for _ in 0..200 {
+            ui_test_spin()
+            seen = hub.next(.Some(0))
+            if seen is .Some(_) { break }
+        }
+        assert seen == .Some(.Request)
+    }
+}
+
+/// Waits until the core has asked, and takes the question away, so that no alert opens.
+priv fn ui_take_question(ui: UiParts) needs { std.sys.Clock } {
+    while ui.state.with_mutex({ mut s => s.work.try_remove(0) }) is .None { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
+test "a question waits for its own answer" {
+    provide { UiTest, std.sys.Host, std.tasks.PoolTasks } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        for want in [true, false, true] {
+            scope {
+                let core = fork { ui_ask_to_restore(ui) }
+                let kick = fork { () }
+                ui_take_question(ui)
+                ui_answer(ui, want)
+                kick.join_ok()
+                assert core.join_ok() == want
+            }
+        }
+    }
+}
+
+test "quitting ends a question that is open" {
+    provide { UiTest, std.sys.Host, std.tasks.PoolTasks } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        scope {
+            let core = fork { ui_ask_to_restore(ui) }
+            let kick = fork { () }
+            ui_take_question(ui)
+            ui.hub.quit()
+            kick.join_ok()
+            assert !core.join_ok()
+        }
+        assert ui_test_events(ui) == [.Quit]
+    }
+}
+
+// The main thread is busy here, so the alert can't open, and later it doesn't, because the app quits.
+test "cancelled question" {
+    provide { UiMac, std.sys.Host } {
+        let hub = Hub.new()
+        defer Hub.release(move hub)
+        hub.quit()
+        provide { Ui.Live(hub.share()) } {
+            assert !Ui.ask_to_restore()
+            assert !Ui.wait_for_accessibility()
+            Ui.show_error("text")
+        }
+        assert hub.is_quitting()
+    }
+}
+
+test "waiting for the prompt ends with a click, a quit or after a second" {
+    provide { UiTest, std.sys.Host, std.tasks.PoolTasks } {
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        let done = Hub.new()
+        defer Hub.release(move done)
+        let start = std.sys.Clock.now()
+        assert !ui_wait_for_prompt_request(ui)
+        assert std.sys.Clock.now() - start >= 1_000_000_000
+        scope {
+            let core = fork {
+                let clicked = ui_wait_for_prompt_request(ui)
+                done.post(.Request)
+                clicked
+            }
+            let kick = fork { () }
+            while done.next(.Some(1)) is .None { ui_handle(ui, "askForPermission:", .None) }
+            kick.join_ok()
+            assert core.join_ok()
+        }
+        ui.hub.quit()
+        assert !ui_wait_for_prompt_request(ui)
+        assert std.sys.Clock.now() - start < 1_900_000_000
+    }
+}
+
+test "the check for the permission asks for the prompt only when wanted" {
+    provide { UiMac } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let key = ui_constant(UiKit.prompt_option())
+        assert as_int(lookup(ui_trust_options(true), key) ?? key) == .Some(1)
+        assert as_int(lookup(ui_trust_options(false), key) ?? key) == .Some(0)
+        assert ui_new_constant("kAXTrustedCheckOptionPrompt") == .Some(key)
+        assert ui_new_constant("kAXNoSuchConstant") == .None
+    }
+}
+
+test "app functions" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        assert !ui_is_running("bloodspace.no-such-app")
+        assert !ui_is_running("")
+        assert ui_is_running("com.apple.finder")
+        assert ui_config_editor() != "Xcode.app" && ui_config_editor().ends_with(".app")
+        let unknown = UiKit.file_url(UiKit.ns_url(), text("/no/such.unknown-type"))
+        assert ui_file_name(ui_editor_for(unknown)) == "TextEdit.app"
+        let xcode = UiKit.file_url(UiKit.ns_url(), text("/Applications/Xcode.app"))
+        assert ui_file_name(ui_unless_xcode(.Some(xcode))) == "TextEdit.app"
+        assert !ui_is_app_bundle()
+    }
+}
+
+test "an alert has the texts and buttons of its question" {
+    provide { UiTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        assert UI_PERMISSION.starts_with("Please add 'Bloodspace' to the list in 'System & App Protection Override'.\n\nNOTE: ")
+        let alert = ui_make_alert(UiQuestion { message: "m", details: "d", first: "Yes", second: .Some("No") })
+        let buttons = elements(UiProbe.buttons(alert))
+        assert [to_str(UiKit.title(b)) for b in buttons] == ["Yes", "No"]
+    }
+}
