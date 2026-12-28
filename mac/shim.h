@@ -19,7 +19,12 @@ enum { BS_MENU_FOCUS_WORKSPACE, BS_MENU_TOGGLE_ENABLED, BS_MENU_RELOAD_CONFIG, B
 // `a` is the pid and `b` the window id; for BS_KEY_PRESSED `a` is the index.
 void bs_post(int32_t kind, int64_t a, int64_t b, const char *text);
 
-// Set by shim_ax.m when macOS refuses the accessibility API although the permission is granted;
+// Starts everything that shim_ax*.m watches: accessibility, screens, apps, the mouse, SIGTERM and
+// SIGINT. The host calls it once on the main thread, after `[NSApplication sharedApplication]` and
+// the accessibility permission, and before the Blood core starts.
+void bs_ax_start(void);
+
+// Called by shim_ax_app.m when macOS refuses the accessibility API although the permission is granted;
 // shim_ui.m then offers "Restart" in the menu.
 void bs_ui_accessibility_lost(void);
 

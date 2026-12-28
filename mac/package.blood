@@ -1,5 +1,25 @@
 Package {
     name: "mac"
+    test_caps: [.Fs]
     deps: [Dep { name: "common" }, Dep { name: "wm" }]
-    ffi: Ffi { symbols: ["bs_*"] }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["bs_*"]
+        macos: Link {
+            c_sources: [
+                "shim_ax_app.m"
+                "shim_ax_codec.m"
+                "shim_ax_hotkeys.m"
+                "shim_ax_jobs.m"
+                "shim_ax_queue.m"
+                "shim_ax_spawn.m"
+                "shim_ax_sys.m"
+                "shim_ax_volume.m"
+                "shim_ax_watch.m"
+                "shim_ui_null.m"
+            ]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreAudio", "Security"]
+        }
+    }
 }

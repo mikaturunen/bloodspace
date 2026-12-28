@@ -1,0 +1,300 @@
+/// The bytes that go to and come from the shim. `mac/shim_ax.h` describes the C side and
+/// `mac/test/golden.txt` pins both. Everything is little-endian. Decoding gives `.None` for bytes
+/// that don't fit the format.
+namespace mac
+
+priv fn put_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+
+priv fn put_request(mut b: std.bytes.Bytes, kind: u8, keep: bool, pid: i32, id: u32) {
+    b.push_byte(kind)
+    b.push_byte(if keep { 1 } else { 0 })
+    b.push_u16_le(0)
+    b.push_u32_le(pid.to_u32())
+    b.push_u32_le(id)
+}
+
+priv fn encode_requests(requests: Vec<wm.AxRequest>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for r in requests {
+        match r {
+            .Windows { pid, keep_missing } => put_request(mut b, 0, keep_missing, pid, 0),
+            .FocusedWindow { pid } => put_request(mut b, 1, false, pid, 0),
+            .WindowsCount { pid } => put_request(mut b, 2, false, pid, 0),
+            .Frame(w) => put_request(mut b, 3, false, w.pid, w.id),
+            .Title(w) => put_request(mut b, 4, false, w.pid, w.id),
+            .State(w) => put_request(mut b, 5, false, w.pid, w.id),
+            .Snapshot(w) => put_request(mut b, 6, false, w.pid, w.id),
+            .Level(w) => put_request(mut b, 7, false, w.pid, w.id),
+            .DumpWindow(w) => put_request(mut b, 8, false, w.pid, w.id),
+            .DumpApp { pid } => put_request(mut b, 9, false, pid, 0),
+        }
+    }
+    b
+}
+
+/// Command 1, option 2, control 4, shift 8, as in `bs_key`.
+priv fn modifier_bits(m: wm.Modifiers) -> u8 {
+    let bits: u8 = 0
+    if m.command { bits |= 1 }
+    if m.option { bits |= 2 }
+    if m.control { bits |= 4 }
+    if m.shift { bits |= 8 }
+    bits
+}
+
+priv fn encode_hotkeys(keys: Vec<wm.Hotkey>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for k in keys {
+        b.push_u16_le(k.key_code)
+        b.push_byte(modifier_bits(k.modifiers))
+        b.push_byte(0)
+    }
+    b
+}
+
+priv fn encode_spawn(program: str, args: Vec<str>, env: Map<str, str>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, program)
+    b.push_u32_le(args.len().to_u32())
+    for a in args { put_str(mut b, a) }
+    b.push_u32_le(env.len().to_u32())
+    for k in env.keys_view() {
+        let value = env.lookup(k) ?? ""
+        put_str(mut b, "$k=$value")
+    }
+    b
+}
+
+/// The four arguments of `bs_post_bytes`.
+@derive(Eq, Show)
+priv struct RawEvent { kind: i32, a: i64 = 0, b: i64 = 0, text: str = "" }
+
+priv fn raw_menu(action: wm.MenuAction) -> RawEvent {
+    match action {
+        .FocusWorkspace(name) => RawEvent { kind: 3, a: 0, text: name.clone() },
+        .ToggleEnabled => RawEvent { kind: 3, a: 1 },
+        .ReloadConfig { warnings_as_errors } => RawEvent {
+            kind: 3
+            a: 2
+            b: if warnings_as_errors { 1 } else { 0 }
+        },
+        .OpenConfig => RawEvent { kind: 3, a: 3 },
+    }
+}
+
+priv fn raw_event(e: wm.MacEvent) -> RawEvent {
+    match e {
+        .Quit => RawEvent { kind: 0 },
+        .Request => RawEvent { kind: 1 },
+        .KeyPressed(index) => RawEvent { kind: 2, a: index.to_i64() },
+        .Menu(action) => raw_menu(action),
+        .LeftMouseUp => RawEvent { kind: 4 },
+        .MouseMoved => RawEvent { kind: 5 },
+        .WindowMoved(w) => RawEvent { kind: 6, a: w.pid.to_i64(), b: w.id.to_i64() },
+        .WindowResized(w) => RawEvent { kind: 7, a: w.pid.to_i64(), b: w.id.to_i64() },
+        .FileChanged => RawEvent { kind: 8 },
+        .ScreensChanged => RawEvent { kind: 9 },
+        .AppActivated => RawEvent { kind: 10 },
+        .AppHidden => RawEvent { kind: 11 },
+        .Notification(name) => RawEvent { kind: 12, text: name.clone() },
+    }
+}
+
+priv fn menu_action(a: i64, b: i64, text: str) -> Option<wm.MenuAction> {
+    match a {
+        0 => .Some(.FocusWorkspace(text.clone())),
+        1 => .Some(.ToggleEnabled),
+        2 => .Some(.ReloadConfig { warnings_as_errors: b != 0 }),
+        3 => .Some(.OpenConfig),
+        _ => .None,
+    }
+}
+
+priv fn get_str(mut r: std.bytes.Reader) -> Option<str> {
+    let len = r.u32_le()?
+    .Some(std.text.from_utf8_lossy(r.take(len.to_u64())?))
+}
+
+priv fn get_f64(mut r: std.bytes.Reader) -> Option<f64> { .Some(std.f64.from_bits(r.u64_le()?)) }
+
+priv fn get_rect(mut r: std.bytes.Reader) -> Option<common.Rect> {
+    let x = get_f64(mut r)?
+    let y = get_f64(mut r)?
+    let width = get_f64(mut r)?
+    let height = get_f64(mut r)?
+    .Some(common.Rect { x, y, width, height })
+}
+
+priv fn decode_event(bytes: [u8]) -> Option<wm.MacEvent> {
+    let r = std.bytes.Reader.new(bytes)
+    let kind = r.i32_le()?
+    let a = r.i64_le()?
+    let b = r.i64_le()?
+    let text = get_str(mut r)?
+    if !r.is_empty() { return .None }
+    let window = wm.NativeWindow { pid: a.to_i32(), id: b.to_u32() }
+    match kind {
+        0 => .Some(.Quit),
+        1 => .Some(.Request),
+        2 => .Some(.KeyPressed(a.to_u64())),
+        3 => .Some(.Menu(menu_action(a, b, text)?)),
+        4 => .Some(.LeftMouseUp),
+        5 => .Some(.MouseMoved),
+        6 => .Some(.WindowMoved(window)),
+        7 => .Some(.WindowResized(window)),
+        8 => .Some(.FileChanged),
+        9 => .Some(.ScreensChanged),
+        10 => .Some(.AppActivated),
+        11 => .Some(.AppHidden),
+        12 => .Some(.Notification(text)),
+        _ => .None,
+    }
+}
+
+/// An attribute without a value. Tag 0 is `Present`, which the callers handle.
+priv fn missing<T>(tag: u8) -> Option<wm.Attr<T>> {
+    match tag { 1 => .Some(.Absent), 2 => .Some(.Timeout), _ => .None }
+}
+
+priv fn get_attr_str(mut r: std.bytes.Reader) -> Option<wm.Attr<str>> {
+    let tag = r.u8()?
+    if tag == 0 { .Some(.Present(get_str(mut r)?)) } else { missing<str>(tag) }
+}
+
+priv fn get_attr_bool(mut r: std.bytes.Reader) -> Option<wm.Attr<bool>> {
+    let tag = r.u8()?
+    if tag == 0 { .Some(.Present(r.bool()?)) } else { missing<bool>(tag) }
+}
+
+priv fn get_button(mut r: std.bytes.Reader) -> Option<wm.Attr<wm.AxButton>> {
+    let tag = r.u8()?
+    if tag != 0 { return missing<wm.AxButton>(tag) }
+    .Some(.Present(wm.AxButton { enabled: get_attr_bool(mut r)? }))
+}
+
+priv fn get_snapshot(mut r: std.bytes.Reader) -> Option<wm.AxSnapshot> {
+    let subrole = get_attr_str(mut r)?
+    let title = get_attr_str(mut r)?
+    let identifier = get_attr_str(mut r)?
+    let close_button = get_button(mut r)?
+    let fullscreen_button = get_button(mut r)?
+    let zoom_button = get_button(mut r)?
+    let minimize_button = get_button(mut r)?
+    let is_focused = get_attr_bool(mut r)?
+    let is_main = get_attr_bool(mut r)?
+    let is_focused_window_of_app = get_attr_bool(mut r)?
+    .Some(wm.AxSnapshot {
+        subrole
+        title
+        identifier
+        close_button
+        fullscreen_button
+        zoom_button
+        minimize_button
+        is_focused
+        is_main
+        is_focused_window_of_app
+    })
+}
+
+priv fn get_found_window(mut r: std.bytes.Reader) -> Option<wm.FoundWindow> {
+    let id = r.u32_le()?
+    let listed = r.bool()?
+    let subrole = get_str(mut r)?
+    let close_button = r.bool()?
+    let fullscreen_button = r.bool()?
+    let minimize_button = r.bool()?
+    let fingerprint = wm.TabFingerprint { subrole, close_button, fullscreen_button, minimize_button }
+    .Some(wm.FoundWindow { id, listed, fingerprint })
+}
+
+// The lists grow only as far as there are bytes, so a bad count can't fill the memory.
+priv fn get_windows(mut r: std.bytes.Reader) -> Option<Vec<wm.FoundWindow>> {
+    let count = r.u32_le()?
+    let out: Vec<wm.FoundWindow> = []
+    for _ in 0..count { out.push(get_found_window(mut r)?) }
+    .Some(out)
+}
+
+priv fn get_state(mut r: std.bytes.Reader) -> Option<wm.NativeState> {
+    match r.u8()? {
+        0 => .Some(.Normal),
+        1 => .Some(.Minimized),
+        2 => .Some(.Fullscreen),
+        _ => .None,
+    }
+}
+
+priv fn get_reply(mut r: std.bytes.Reader) -> Option<wm.AxReply> {
+    match r.u8()? {
+        0 => .Some(.Timeout),
+        1 => .Some(.Absent),
+        2 => .Some(.Windows(get_windows(mut r)?)),
+        3 => .Some(.Focused(r.u32_le()?)),
+        4 => .Some(.Count(r.u64_le()?)),
+        5 => .Some(.Frame(get_rect(mut r)?)),
+        6 => .Some(.Title(get_str(mut r)?)),
+        7 => .Some(.State(get_state(mut r)?)),
+        8 => .Some(.Snapshot(get_snapshot(mut r)?)),
+        9 => .Some(.Level(r.i64_le()?)),
+        10 => .Some(.Dump(get_str(mut r)?)),
+        _ => .None,
+    }
+}
+
+priv fn decode_replies(bytes: [u8], count: u64) -> Option<Vec<wm.AxReply>> {
+    let r = std.bytes.Reader.new(bytes)
+    let out: Vec<wm.AxReply> = []
+    for _ in 0..count { out.push(get_reply(mut r)?) }
+    if r.is_empty() { .Some(out) } else { .None }
+}
+
+priv fn get_screen(mut r: std.bytes.Reader, appkit_id: u64) -> Option<wm.Screen> {
+    let name = get_str(mut r)?
+    let rect = get_rect(mut r)?
+    let visible_rect = get_rect(mut r)?
+    .Some(wm.Screen { appkit_id, name, rect, visible_rect, is_main: r.bool()? })
+}
+
+priv fn decode_screens(bytes: [u8]) -> Option<Vec<wm.Screen>> {
+    let r = std.bytes.Reader.new(bytes)
+    let count = r.u32_le()?
+    let out: Vec<wm.Screen> = []
+    for i in 0..count { out.push(get_screen(mut r, i.to_u64() + 1)?) }
+    if r.is_empty() { .Some(out) } else { .None }
+}
+
+priv fn get_optional_str(mut r: std.bytes.Reader) -> Option<Option<str>> {
+    if r.bool()? { .Some(.Some(get_str(mut r)?)) } else { .Some(.None) }
+}
+
+priv fn get_policy(mut r: std.bytes.Reader) -> Option<wm.ActivationPolicy> {
+    match r.u8()? {
+        0 => .Some(.Regular),
+        1 => .Some(.Accessory),
+        2 => .Some(.Prohibited),
+        _ => .None,
+    }
+}
+
+priv fn get_app(mut r: std.bytes.Reader) -> Option<wm.RunningApp> {
+    let pid = r.i32_le()?
+    let policy = get_policy(mut r)?
+    let hidden = r.bool()?
+    let bundle_id = get_optional_str(mut r)?
+    let name = get_optional_str(mut r)?
+    let exec_path = get_optional_str(mut r)?
+    let bundle_path = get_optional_str(mut r)?
+    .Some(wm.RunningApp { pid, bundle_id, name, exec_path, bundle_path, policy, hidden })
+}
+
+priv fn decode_apps(bytes: [u8]) -> Option<Vec<wm.RunningApp>> {
+    let r = std.bytes.Reader.new(bytes)
+    let count = r.u32_le()?
+    let out: Vec<wm.RunningApp> = []
+    for _ in 0..count { out.push(get_app(mut r)?) }
+    if r.is_empty() { .Some(out) } else { .None }
+}
