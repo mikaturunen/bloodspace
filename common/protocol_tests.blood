@@ -1,0 +1,180 @@
+/// The tests of AeroSpace's `model/ClientServerTest`, and more.
+namespace common.tests
+
+priv fn request(json: str) -> common.ClientRequest {
+    match common.ClientRequest.decode(std.bytes.of_str(json)) {
+        .Ok(r) => r.clone()
+        .Err(e) => common.ClientRequest { args: [], stdin: "error: $e" }
+    }
+}
+
+priv fn foo_bar() -> common.ClientRequest {
+    common.ClientRequest { args: ["foo", "bar"], stdin: "stdin" }
+}
+
+test "client request JSON V1 decoding" {
+    assert request(r#"{ "command": "deprecated", "args": ["foo", "bar"], "stdin": "stdin" }"#)
+        == common.ClientRequest { window_id: .None, workspace: .None, ..foo_bar() }
+}
+
+test "client request JSON V2 decoding" {
+    assert request(r#"{ "args": ["foo", "bar"], "stdin": "stdin" }"#)
+        == common.ClientRequest { window_id: .None, workspace: .None, ..foo_bar() }
+}
+
+test "client request JSON V3 decoding" {
+    let nulls = r#"{ "args": ["foo", "bar"], "stdin": "stdin", "windowId": null, "workspace": null }"#
+    assert request(nulls) == foo_bar()
+    let values = r#"{ "args": ["foo", "bar"], "stdin": "stdin", "windowId": 1, "workspace": "foo" }"#
+    assert request(values) == common.ClientRequest {
+        window_id: .Some(.Some(common.WindowId { raw: 1 }))
+        workspace: .Some(.Some("foo"))
+        ..foo_bar()
+    }
+}
+
+test "client request JSON V9999 decoding" {
+    assert request(r#"{ "args": ["foo", "bar"], "stdin": "stdin", "yet another future field": 1 }"#).stdin
+        == "stdin"
+}
+
+test "client request JSON compatibility encoding" {
+    let r = common.ClientRequest { args: ["args"], stdin: "stdin" }
+    assert r.encode() == r#"{"args":["args"],"stdin":"stdin","windowId":null,"workspace":null}"#
+    let full = common.ClientRequest {
+        window_id: .Some(.Some(common.WindowId { raw: 0 }))
+        workspace: .Some(.Some("foo"))
+        ..r
+    }
+    assert full.encode() == r#"{"args":["args"],"stdin":"stdin","windowId":0,"workspace":"foo"}"#
+}
+
+test "bad requests are explained" {
+    let format = "error: The data couldn’t be read because it isn’t in the correct format."
+    let missing = "error: The data couldn’t be read because it is missing."
+    for bad in ["", "{", "[1]", r#"{"args":[],"stdin":1}"#, r#"{"args":[1],"stdin":""}"#] {
+        assert request(bad).stdin == format
+    }
+    assert request(r#"{"args":[],"stdin":"","windowId":-1}"#).stdin == format
+    assert request("{\"args\":[],\"stdin\":\"\"} x").stdin == format
+    for bad in ["{}", r#"{"args":[],"stdin":null}"#] { assert request(bad).stdin == missing }
+}
+
+test "server event encoding" {
+    let events: Vec<(common.EventMessage, str)> = [
+        (
+            common.EventMessage {
+                event: .FocusChanged
+                window_id: .Some(common.WindowId { raw: 123 })
+                workspace: .Some("1")
+            },
+            r#"{"_event":"focus-changed","windowId":123,"workspace":"1"}"#,
+        ),
+        (
+            common.EventMessage {
+                event: .FocusedMonitorChanged
+                workspace: .Some("2")
+                monitor_id: .Some(1)
+            },
+            r#"{"_event":"focused-monitor-changed","monitorId":1,"workspace":"2"}"#,
+        ),
+        (
+            common.EventMessage {
+                event: .FocusedWorkspaceChanged
+                workspace: .Some("2")
+                prev_workspace: .Some("1")
+            },
+            r#"{"_event":"focused-workspace-changed","prevWorkspace":"1","workspace":"2"}"#,
+        ),
+        (
+            common.EventMessage { event: .ModeChanged, mode: .Some("resize") },
+            r#"{"_event":"mode-changed","mode":"resize"}"#,
+        ),
+        (
+            common.EventMessage {
+                event: .WindowDetected
+                window_id: .Some(common.WindowId { raw: 456 })
+                workspace: .Some("1")
+                app_bundle_id: .Some("com.example")
+                app_name: .Some("Example")
+            },
+            r#"{"_event":"window-detected","appBundleId":"com.example","appName":"Example","windowId":456,"workspace":"1"}"#,
+        ),
+        (
+            common.EventMessage {
+                event: .BindingTriggered
+                mode: .Some("main")
+                binding: .Some("alt-h")
+            },
+            r#"{"_event":"binding-triggered","binding":"alt-h","mode":"main"}"#,
+        ),
+    ]
+    for (event, json) in events {
+        assert event.encode() == json
+        assert common.EventMessage.decode(std.bytes.of_str(json)) == .Ok(event.clone())
+    }
+}
+
+test "server event decoding" {
+    for t in common.EventType.all() {
+        let json = "{\"_event\":\"${t.raw()}\",\"windowId\":123,\"monitorId\":1}"
+        let event = common.EventMessage.decode(std.bytes.of_str(json))
+        assert event is .Ok(_)
+        if event is .Ok(e) { assert e.event == t }
+    }
+    assert common.EventMessage.decode(std.bytes.of_str(r#"{"_event":"foo"}"#)) is .Err(_)
+}
+
+priv fn random_text(mut t: std.Tape) -> Option<str> {
+    if t.pick(3) == 0 { .None } else { .Some(t.draw<str>()) }
+}
+
+test "requests survive a round trip" {
+    verify.property(seed: 3, trials: 500) { mut t =>
+        let r = common.ClientRequest { args: [], stdin: t.draw<str>() }
+        for _ in 0..t.pick(4) { r.args.push(t.draw<str>()) }
+        r.window_id = match t.pick(3) {
+            0 => .None
+            1 => .Some(.None)
+            _ => .Some(.Some(common.WindowId { raw: t.draw<u64>() }))
+        }
+        r.workspace = if t.pick(3) == 0 { .None } else { .Some(random_text(mut t)) }
+        common.ClientRequest.decode(std.bytes.of_str(r.encode())) == .Ok(r)
+    }
+}
+
+test "answers survive a round trip" {
+    verify.property(seed: 4, trials: 500) { mut t =>
+        let a = common.ServerAnswer {
+            exit_code: t.draw<i32>()
+            stdout: t.draw<str>()
+            stderr: t.draw<str>()
+            server_version_and_hash: t.draw<str>()
+        }
+        common.ServerAnswer.decode(std.bytes.of_str(a.encode())) == .Ok(a)
+    }
+}
+
+test "messages are framed" {
+    assert common.frame("ab\n") == b"\x03\x00\x00\x00ab\n"
+    assert common.encode_u32(258) == b"\x02\x01\x00\x00"
+    assert common.decode_u32(b"\x02\x01\x00\x00") == .Some(258)
+    assert common.decode_u32(b"\x02\x01\x00") == .None
+}
+
+test "protocol versions" {
+    assert common.check_server_version(1) == .Ok(())
+    assert common.check_server_version(2)
+        == .Err("Client SOCKET_PROTOCOL_VERSION: 1\nServer SOCKET_PROTOCOL_VERSION: 2\n\nThe client and server versions are incompatible. (Potential fix: restart Bloodspace)")
+}
+
+test "environment variables have aliases" {
+    assert common.legacy_env_name(common.ENV_WORKSPACE) == "AEROSPACE_WORKSPACE"
+    let both = common.env_value(common.ENV_WORKSPACE, { n => .Some(n.clone()) })
+    assert both == .Some("BLOODSPACE_WORKSPACE")
+    let old = common.env_value(common.ENV_WINDOW_ID, { n =>
+        if n.starts_with("AEROSPACE") { .Some("7") } else { .None }
+    })
+    assert old == .Some("7")
+    assert common.socket_path("me") == "/tmp/bloodspace-me.sock"
+}

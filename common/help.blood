@@ -1,0 +1,352 @@
+/// Usage text and one-line descriptions, taken from `docs/aerospace-*.adoc` of AeroSpace.
+namespace common
+
+priv struct CmdDoc { name: str, summary: str, usage: str }
+
+/// Sorted by name.
+priv fn cmd_docs() -> Vec<CmdDoc> {
+    [
+        CmdDoc {
+            name: "balance-sizes"
+            summary: "Balance sizes of all windows in the current workspace"
+            usage: "USAGE: balance-sizes [-h|--help] [--workspace <workspace>]"
+        },
+        CmdDoc {
+            name: "close"
+            summary: "Close the focused window"
+            usage: "USAGE: close [-h|--help] [--quit-if-last-window] [--window-id <window-id>]"
+        },
+        CmdDoc {
+            name: "close-all-windows-but-current"
+            summary: "On the focused workspace, close all windows but current"
+            usage: "USAGE: close-all-windows-but-current [-h|--help] [--quit-if-last-window]"
+        },
+        CmdDoc {
+            name: "config"
+            summary: "Query Bloodspace config options"
+            usage: """
+                USAGE: config [-h|--help] --get <name> [--json] [--keys]
+                   OR: config [-h|--help] --major-keys
+                   OR: config [-h|--help] --all-keys
+                   OR: config [-h|--help] --config-path
+                """
+        },
+        CmdDoc {
+            name: "debug-windows"
+            summary: "Interactive command to record Accessibility API debug information to create bug reports"
+            usage: "USAGE: debug-windows [-h|--help] [--window-id <window-id>]"
+        },
+        CmdDoc {
+            name: "echo"
+            summary: "Print arguments and interpolation variables to stdout"
+            usage: "USAGE: echo [-h|--help] [--stderr] [--window-id <window-id>] -- <string>..."
+        },
+        CmdDoc {
+            name: "enable"
+            summary: "Temporarily disable window management"
+            usage: """
+                USAGE: enable [-h|--help] toggle
+                   OR: enable [-h|--help] on [--fail-if-noop]
+                   OR: enable [-h|--help] off [--fail-if-noop]
+                """
+        },
+        CmdDoc {
+            name: "eval"
+            summary: "Send multiple commands to Bloodspace at once"
+            usage: "USAGE: eval [-h|--help] [--stdin] [--] <bloodspace-shell-expr>"
+        },
+        CmdDoc {
+            name: "exec-and-forget"
+            summary: "Run /bin/bash -c '<bash-script>'"
+            usage: "USAGE: exec-and-forget <bash-script>"
+        },
+        CmdDoc {
+            name: "false"
+            summary: "Return false value"
+            usage: "USAGE: false [-h|--help]"
+        },
+        CmdDoc {
+            name: "flatten-workspace-tree"
+            summary: "Flatten the tree of the focused workspace"
+            usage: "USAGE: flatten-workspace-tree [-h|--help] [--workspace <workspace>]"
+        },
+        CmdDoc {
+            name: "focus"
+            summary: "Set focus to a window."
+            usage: """
+                USAGE: focus [-h|--help] [--ignore-floating] [--wrap-around]
+                             [--boundaries <boundary>] [--boundaries-action <action>]
+                             [--fail-if-fullscreen] [--fail-if-macos-native-fullscreen]
+                             (left|down|up|right)
+                   OR: focus [-h|--help] [--ignore-floating] [--wrap-around]
+                             [--boundaries <boundary>] [--boundaries-action <action>]
+                             (dfs-next|dfs-prev)
+                   OR: focus [-h|--help] --window-id <window-id>
+                   OR: focus [-h|--help] --dfs-index <dfs-index>
+                """
+        },
+        CmdDoc {
+            name: "focus-back-and-forth"
+            summary: "Switch between the current and previously focused elements back and forth"
+            usage: "USAGE: focus-back-and-forth [-h|--help]"
+        },
+        CmdDoc {
+            name: "focus-monitor"
+            summary: "Focus monitor by relative direction, by order, or by pattern"
+            usage: """
+                USAGE: focus-monitor [-h|--help] [--wrap-around] (left|down|up|right)
+                   OR: focus-monitor [-h|--help] [--wrap-around] (next|prev)
+                   OR: focus-monitor [-h|--help] [--] <monitor-pattern>...
+                """
+        },
+        CmdDoc {
+            name: "fullscreen"
+            summary: "Toggle the fullscreen mode for the focused window"
+            usage: """
+                USAGE: fullscreen [-h|--help]     [--window-id <window-id>] [--no-outer-gaps]
+                   OR: fullscreen [-h|--help] on  [--window-id <window-id>] [--no-outer-gaps] [--fail-if-noop]
+                   OR: fullscreen [-h|--help] off [--window-id <window-id>] [--fail-if-noop]
+                """
+        },
+        CmdDoc {
+            name: "join-with"
+            summary: "Put the focused window and the nearest node in the specified direction under a common parent container"
+            usage: "USAGE: join-with [-h|--help] [--window-id <window-id>] (left|down|up|right)"
+        },
+        CmdDoc {
+            name: "layout"
+            summary: "Change layout of the focused node to the given layout"
+            usage: """
+                USAGE: layout [-h|--help] [--window-id <window-id>|--workspace <workspace>]
+                              [--root] [--fail-if-noop]
+                              (<target-layout>)...
+                   OR: layout [-h|--help] --for-next-detected-window (tiling|floating)
+                """
+        },
+        CmdDoc {
+            name: "list-apps"
+            summary: "Print the list of running applications that appears in the Dock and may have a user interface"
+            usage: "USAGE: list-apps [-h|--help] [--macos-native-hidden [no]] [--format <output-format>] [--count] [--json]"
+        },
+        CmdDoc {
+            name: "list-exec-env-vars"
+            summary: "List environment variables that exec-* commands and callbacks are run with"
+            usage: "USAGE: list-exec-env-vars [-h|--help]"
+        },
+        CmdDoc {
+            name: "list-modes"
+            summary: "Print a list of modes currently specified in the configuration"
+            usage: "USAGE: list-modes [-h|--help] [--current] [--count] [--json]"
+        },
+        CmdDoc {
+            name: "list-monitors"
+            summary: "Print monitors that satisfy conditions"
+            usage: "USAGE: list-monitors [-h|--help] [--focused [no]] [--mouse [no]] [--format <output-format>] [--count] [--json]"
+        },
+        CmdDoc {
+            name: "list-windows"
+            summary: "Print windows that satisfy conditions"
+            usage: """
+                USAGE: list-windows [-h|--help] (--workspace <workspace>...|--monitor <monitor>...)
+                                    [--monitor <monitor>...] [--workspace <workspace>...]
+                                    [--pid <pid>] [--app-bundle-id <app-bundle-id>] [--format <output-format>]
+                                    [--count] [--json]
+                   OR: list-windows [-h|--help] --all [--format <output-format>] [--count] [--json]
+                   OR: list-windows [-h|--help] --focused [--format <output-format>] [--count] [--json]
+                """
+        },
+        CmdDoc {
+            name: "list-workspaces"
+            summary: "Print workspaces that satisfy conditions"
+            usage: """
+                USAGE: list-workspaces [-h|--help] --monitor <monitor>... [--visible [no]] [--empty [no]] [--format <output-format>] [--count] [--json]
+                   OR: list-workspaces [-h|--help] --all [--format <output-format>] [--count] [--json]
+                   OR: list-workspaces [-h|--help] --focused [--format <output-format>] [--count] [--json]
+                """
+        },
+        CmdDoc {
+            name: "macos-native-fullscreen"
+            summary: "Toggle macOS fullscreen for the focused window"
+            usage: """
+                USAGE: macos-native-fullscreen [-h|--help] [--window-id <window-id>]
+                   OR: macos-native-fullscreen [-h|--help] [--window-id <window-id>] [--fail-if-noop] on
+                   OR: macos-native-fullscreen [-h|--help] [--window-id <window-id>] [--fail-if-noop] off
+                """
+        },
+        CmdDoc {
+            name: "macos-native-minimize"
+            summary: "Minimize focused window"
+            usage: "USAGE: macos-native-minimize [-h|--help] [--window-id <window-id>]"
+        },
+        CmdDoc {
+            name: "mode"
+            summary: "Activate the specified binding mode"
+            usage: "USAGE: mode [-h|--help] [--] <binding-mode>"
+        },
+        CmdDoc {
+            name: "move"
+            summary: "Move the focused window in the given direction"
+            usage: """
+                USAGE: move [-h|--help] [--window-id <window-id>] [--boundaries <boundary>]
+                            [--boundaries-action <boundary-action>] [--fail-if-fullscreen]
+                            [--fail-if-macos-native-fullscreen] (left|down|up|right)
+                """
+        },
+        CmdDoc {
+            name: "move-mouse"
+            summary: "Move mouse to the requested position"
+            usage: "USAGE: move-mouse [-h|--help] [--fail-if-noop] <mouse-position>"
+        },
+        CmdDoc {
+            name: "move-node-to-monitor"
+            summary: "Move window to monitor targeted by relative direction, by order, or by pattern"
+            usage: """
+                USAGE: move-node-to-monitor [-h|--help] [--window-id <window-id>] [--focus-follows-window]
+                                            [--wrap-around] (left|down|up|right|next|prev)
+                   OR: move-node-to-monitor [-h|--help] [--window-id <window-id>] [--focus-follows-window]
+                                            [--fail-if-noop] [--] <monitor-pattern>...
+                """
+        },
+        CmdDoc {
+            name: "move-node-to-workspace"
+            summary: "Move the focused window to the specified workspace"
+            usage: """
+                USAGE: move-node-to-workspace [-h|--help] [--focus-follows-window] [--wrap-around]
+                                              [--stdin|--no-stdin]
+                                              (next|prev)
+                   OR: move-node-to-workspace [-h|--help] [--focus-follows-window] [--fail-if-noop]
+                                              [--window-id <window-id>] [--] <workspace-name>
+                """
+        },
+        CmdDoc {
+            name: "move-workspace-to-monitor"
+            summary: "Move workspace to monitor targeted by relative direction, by order, or by pattern."
+            usage: """
+                USAGE: move-workspace-to-monitor [-h|--help] [--workspace <workspace>] [--wrap-around] (left|down|up|right)
+                   OR: move-workspace-to-monitor [-h|--help] [--workspace <workspace>] [--wrap-around] (next|prev)
+                   OR: move-workspace-to-monitor [-h|--help] [--workspace <workspace>] [--] <monitor-pattern>...
+                """
+        },
+        CmdDoc {
+            name: "quit-server"
+            summary: "Quit Bloodspace.app"
+            usage: "USAGE: quit-server [-h|--help]"
+        },
+        CmdDoc {
+            name: "reload-config"
+            summary: "Reload currently active config"
+            usage: "USAGE: reload-config [-h|--help] [--no-gui] [--dry-run] [--warnings-as-errors]"
+        },
+        CmdDoc {
+            name: "resize"
+            summary: "Resize the focused window"
+            usage: "USAGE: resize [-h|--help] [--window-id <window-id>] (smart|smart-opposite|width|height) [+|-]<number>"
+        },
+        CmdDoc {
+            name: "run-callback"
+            summary: "Run Bloodspace config callbacks on demand"
+            usage: """
+                USAGE: run-callback [-h|--help] [--for-every-window|--window-id <window-id>] on-window-detected
+                   OR: run-callback [-h|--help] (on-focus-changed|on-focused-monitor-changed)
+                """
+        },
+        CmdDoc {
+            name: "split"
+            summary: "Split focused window"
+            usage: "USAGE: split [-h|--help] [--window-id <window-id>] (horizontal|vertical|opposite)"
+        },
+        CmdDoc {
+            name: "subscribe"
+            summary: "Subscribe to Bloodspace events and receive notifications via socket"
+            usage: "USAGE: subscribe [-h|--help] [--all] [--no-send-initial] [<event>...]"
+        },
+        CmdDoc {
+            name: "summon-workspace"
+            summary: "Move the requested workspace to the focused monitor."
+            usage: "USAGE: summon-workspace [-h|--help] [--fail-if-noop] [--] <workspace>"
+        },
+        CmdDoc {
+            name: "swap"
+            summary: "Swaps the focused window with another window."
+            usage: """
+                USAGE: swap [-h|--help] [--window-id <window-id>] [--swap-focus]
+                            [--wrap-around] (left|down|up|right|dfs-next|dfs-prev)
+                """
+        },
+        CmdDoc {
+            name: "test"
+            summary: "Condition evaluation utility"
+            usage: """
+                USAGE: test [-h|--help] <lhs> = <rhs>
+                   OR: test [-h|--help] <lhs> ~= <rhs>
+                """
+        },
+        CmdDoc {
+            name: "test-not"
+            summary: "Negative condition evaluation utility"
+            usage: """
+                USAGE: test-not [-h|--help] <lhs> = <rhs>
+                   OR: test-not [-h|--help] <lhs> ~= <rhs>
+                """
+        },
+        CmdDoc {
+            name: "trigger-binding"
+            summary: "Trigger Bloodspace binding as if it was pressed by user"
+            usage: "USAGE: trigger-binding [-h|--help] --mode <mode-id> [--] <binding>"
+        },
+        CmdDoc {
+            name: "true"
+            summary: "Return true value"
+            usage: "USAGE: true [-h|--help]"
+        },
+        CmdDoc {
+            name: "volume"
+            summary: "Manipulate volume"
+            usage: """
+                USAGE: volume [-h|--help] (up|down) [--no-gui]
+                   OR: volume [-h|--help] (mute-toggle|mute-off|mute-on) [--no-gui]
+                   OR: volume [-h|--help] set <number> [--no-gui]
+                """
+        },
+        CmdDoc {
+            name: "workspace"
+            summary: "Focus the specified workspace"
+            usage: """
+                USAGE: workspace [-h|--help] [--auto-back-and-forth] [--fail-if-noop] [--] <workspace-name>
+                   OR: workspace [-h|--help] [--wrap-around] [--stdin|--no-stdin] (next|prev)
+                """
+        },
+        CmdDoc {
+            name: "workspace-back-and-forth"
+            summary: "Switch between the focused workspace and previously focused workspace back and forth"
+            usage: "USAGE: workspace-back-and-forth [-h|--help]"
+        },
+    ]
+}
+
+pub fn cmd_names() -> Vec<str> { [d.name.clone() for d in cmd_docs()] }
+
+/// What `<command> --help` prints.
+pub fn help_text(name: str) -> Option<str> {
+    for d in cmd_docs() { if d.name == name { return .Some(d.usage.clone()) } }
+    .None
+}
+
+/// The name and a one-line description of each command that the CLI accepts.
+pub fn cmd_summaries() -> Vec<(str, str)> {
+    // `exec-and-forget` only works in the config.
+    [(d.name.clone(), d.summary.clone()) for d in cmd_docs() if d.name != "exec-and-forget"]
+}
+
+/// What the CLI prints for `--help`. `program` is the path it was started with.
+pub fn cli_usage(program: str) -> str {
+    let rows: Vec<Vec<str>> = []
+    for (name, summary) in cmd_summaries() { rows.push(["  $name", summary.clone()]) }
+    let table = std.text.join(padding_table(rows, "   "), "\n")
+    """
+    USAGE: $program [-h|--help] [-v|--version] <subcommand> [<args>...]
+
+    SUBCOMMANDS:
+    $table
+    """
+}

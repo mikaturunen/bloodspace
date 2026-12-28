@@ -1,0 +1,38 @@
+namespace common.tests
+
+test "regex" {
+    assert common.regex_contains("System Settings", "settings")
+    assert !common.regex_contains("System Settings", "^settings^")
+    assert common.regex_contains("Built-in Retina Display", "^built-in retina display$")
+}
+
+test "regexes match like Swift" {
+    for (text, pattern) in [
+        ("É", "é"),
+        ("x", ""),
+        ("a1é_", "^\\w+$"),
+        ("٣", "\\d"),
+        ("aA", "(a)\\1"),
+        ("abc", "b(?=C)"),
+        ("abc", "(?<!x)b"),
+        ("abc", "[[:alpha:]]{3}"),
+        ("a+b", "\\Qa+B\\E"),
+        ("aaa", "a++"),
+        ("a{2", "a{2"),
+    ] {
+        assert common.regex_is_valid(pattern) == .Ok(())
+        assert common.regex_contains(text, pattern)
+    }
+    for (text, pattern) in [("a\nb", "a.b"), ("a\nb", "^b"), ("ab", "^b")] {
+        assert !common.regex_contains(text, pattern)
+    }
+}
+
+test "invalid regexes are reported" {
+    for bad in ["[", "(", "*", ")", "\\", "a{2,1}", "\\p{Foo}"] {
+        let result = common.regex_is_valid(bad)
+        assert result is .Err
+        if result is .Err(message) { assert message.starts_with("Can't parse '$bad' regex: ") }
+        assert !common.regex_contains("a", bad)
+    }
+}
