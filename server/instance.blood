@@ -1,0 +1,60 @@
+/// Only one window manager may move the windows, and only one server may have the socket.
+namespace server
+
+priv const BUNDLE_ID: str = "bloodspace"
+/// The release and the debug build.
+priv const AEROSPACE_IDS: [str; 2] = ["bobko.aerospace", "bobko.aerospace.debug"]
+priv const BACKLOG: i32 = 128
+priv const AEROSPACE_RUNS: str = "AeroSpace is running. Quit it before you start Bloodspace, because both would move the same windows"
+priv const ALREADY_RUNS: str = "Bloodspace is already running"
+
+priv fn refusal(message: str) -> Exit { Exit { code: common.EXIT_FAIL, err: message.clone() } }
+
+/// Makes sure that nobody else manages windows. As long as the returned file is open, no other
+/// server can use `socket`, even one that starts at the same moment.
+fn claim(socket: str) -> std.os.Fd needs { Host, std.sys.Fs, std.sys.Net, std.sys.Unix } fails { Exit } {
+    for id in AEROSPACE_IDS { if Host.is_running(id) { fail refusal(AEROSPACE_RUNS) } }
+    if Host.is_running(BUNDLE_ID) { fail refusal(ALREADY_RUNS) }
+    let lock = lock_file("$socket.lock")?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    if answers(socket) { fail refusal(ALREADY_RUNS) }
+    lock
+}
+
+/// The file stays when the server ends. If it were deleted, two servers could lock different files.
+priv fn lock_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Exit } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch {
+        e => fail refusal("Can't open $path: $e")
+    }
+    errdefer std.sys.Fs.close_quiet(move file)
+    try { std.sys.Fs.lock(file, .ExclusiveNonBlocking)? } catch {
+        e => fail refusal(if e.kind is .WouldBlock { ALREADY_RUNS } else { "Can't lock $path: $e" })
+    }
+    file
+}
+
+priv fn answers(socket: str) -> bool needs { std.sys.Net, std.sys.Unix } {
+    match move (try std.sys.Unix.connect(socket)) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+/// Starts listening. Only for the holder of the lock, because it replaces the file of a server that
+/// crashed.
+fn open_socket(socket: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Net, std.sys.Unix } fails { Exit } {
+    remove_socket(socket)
+    try {
+        let fd = std.sys.Unix.listen_with_mode(socket, BACKLOG, 0o600)?
+        errdefer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.set_nonblocking(fd, true)?
+        fd
+    } catch {
+        e => fail refusal("Can't open the socket $socket: $e")
+    }
+}
+
+fn remove_socket(socket: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(socket) }

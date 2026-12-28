@@ -1,0 +1,271 @@
+/// The socket task. One loop serves all clients and never waits for a single one, so a slow or silent
+/// client holds up neither the others nor the core.
+namespace server
+
+priv const LISTENER: std.sys.Token = std.sys.Token { raw: 0 }
+/// With more clients than this, new ones wait until others leave or were silent for `MIN_IDLE_NS`.
+/// The system allows an app 256 open files, and the rest of the app needs some too.
+const MAX_CLIENTS: u64 = 160
+priv const MIN_IDLE_NS: u64 = 5_000_000_000
+priv const MAX_READ: u64 = 262_144
+/// How long the last answers may take after the core ended.
+priv const FLUSH_NS: u64 = 1_000_000_000
+/// The pause after the system had no room for another client.
+priv const RETRY_NS: u64 = 100_000_000
+priv const QUITTING: str = "Bloodspace is quitting"
+
+priv linear struct Client {
+    /// Also the token of its events.
+    id: u64
+    fd: std.os.Fd
+    connection: Connection
+    /// What the poller watches.
+    reads: bool
+    writes: bool
+    /// The client left without a goodbye.
+    gone: bool
+    /// When it last said something.
+    active_ns: u64
+}
+
+priv linear struct Sockets {
+    poller: std.sys.Poller
+    listener: std.os.Fd
+    listening: bool
+    /// Don't accept anybody before this time.
+    accept_after: u64
+    clients: Vec<Client>
+    next_id: u64
+    /// When to close even if some answers aren't sent.
+    stop_at: Option<u64>
+}
+
+/// What the socket task takes over from the core.
+linear struct Endpoint { poller: std.sys.Poller, listener: std.os.Fd }
+
+/// Serves clients until the core sends `Message.Stop`, and closes `endpoint`.
+fn serve(
+    move endpoint: Endpoint,
+    link: Link,
+) needs { std.sys.Net, std.sys.Poll, wm.MacEvents } fails { std.sys.IoError } {
+    let Endpoint { poller, listener } = move endpoint
+    let s = Sockets {
+        poller: move poller
+        listener: move listener
+        listening: false
+        accept_after: 0
+        clients: Vec.new_linear<Client>()
+        next_id: 1
+        stop_at: .None
+    }
+    defer close_all(move s)
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        for m in link.take_messages() { s.deliver(m) }
+        s.advance_clients(link)
+        if s.is_finished() { break }
+        s.watch_listener()?
+        let _ = std.sys.Poll.wait(mut s.poller, mut events, s.timeout())?
+        // The core trapped. The host restores the windows only after this task ended.
+        if std.tasks.scope_cancelled() { break }
+        for e in events {
+            if e.token == LISTENER { s.accept_all() } else { s.read_from(e.token.raw) }
+        }
+    }
+}
+
+priv fn close_all(move s: Sockets) needs { std.sys.Net, std.sys.Poll } {
+    let Sockets { poller, listener, clients, .. } = move s
+    Vec.drain_with(move clients) { move c => close_client(move c) }
+    std.sys.Net.close_quiet(move listener)
+    let _ = try std.sys.Poll.close(mut poller)
+}
+
+fn close_endpoint(move e: Endpoint) needs { std.sys.Net, std.sys.Poll } {
+    let Endpoint { poller, listener } = move e
+    std.sys.Net.close_quiet(move listener)
+    let _ = try std.sys.Poll.close(mut poller)
+}
+
+priv fn close_client(move c: Client) needs { std.sys.Net } {
+    let Client { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Sockets.find(s: Sockets, id: u64) -> Option<u64> { s.clients.find_index { c => c.id == id } }
+
+priv fn Sockets.deliver(mut s: Sockets, m: Message) {
+    match m {
+        .Answer { client, answer } => {
+            if s.find(client) is .Some(i) { s.clients[i].connection.finish(answer) }
+        }
+        .Subscribed { client, events, initial } => {
+            if s.find(client) is .Some(i) { s.clients[i].connection.subscribe(events, initial) }
+        }
+        .Event(e) => { for i in 0..s.clients.len() { s.clients[i].connection.notify(e) } }
+        .Stop => {
+            s.stop_at = .Some(std.perf.now_ns() + FLUSH_NS)
+            // Nobody works on these requests anymore.
+            for i in 0..s.clients.len() { s.clients[i].connection.stop(QUITTING) }
+        }
+    }
+}
+
+/// Handles what the clients sent, sends what they can take and removes the ones that are done.
+priv fn Sockets.advance_clients(mut s: Sockets, link: Link) needs { std.sys.Net, std.sys.Poll, wm.MacEvents } {
+    let i: u64 = 0
+    while i < s.clients.len() {
+        while s.clients[i].connection.next_work() is .Some(work) {
+            link.push_job(Job { client: s.clients[i].id, work })
+            wm.MacEvents.post(.Request)
+        }
+        send_output(mut s.clients[i])
+        if s.clients[i].gone || s.clients[i].connection.is_done() || !s.watch_client(i) {
+            s.drop_client(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn Sockets.drop_client(mut s: Sockets, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    let raw = s.clients[i].fd.borrow().raw_fd()
+    let _ = try std.sys.Poll.deregister(mut s.poller, raw)
+    if s.clients.try_remove(i) is .Some(c) { close_client(move c) }
+}
+
+/// As much as the client takes without waiting.
+priv fn send_output(mut c: Client) needs { std.sys.Net } {
+    while !c.gone && c.connection.unsent() > 0 {
+        match try std.sys.Net.send_from(c.fd, c.connection.output, c.connection.sent) {
+            .Ok(n) => c.connection.did_send(n)
+            .Err(e) if e.kind is .WouldBlock => { return }
+            // Whether a client that left gives EPIPE or ENOTCONN depends on the timing.
+            .Err(_) => { c.gone = true }
+        }
+    }
+}
+
+/// Tells the poller what this client waits for. False if that fails.
+priv fn Sockets.watch_client(mut s: Sockets, i: u64) -> bool needs { std.sys.Poll } {
+    let reads = s.clients[i].connection.wants_input()
+    let writes = s.clients[i].connection.unsent() > 0
+    let raw = s.clients[i].fd.borrow().raw_fd()
+    let watched = s.clients[i].reads || s.clients[i].writes
+    if reads == s.clients[i].reads && writes == s.clients[i].writes { return true }
+    s.clients[i].reads = reads
+    s.clients[i].writes = writes
+    let interest = std.sys.Interest.empty()
+    if reads { interest = interest.with(.Readable) }
+    if writes { interest = interest.with(.Writable) }
+    let token = std.sys.Token { raw: s.clients[i].id }
+    let changed = try {
+        if interest.is_empty() { std.sys.Poll.deregister(mut s.poller, raw)? } else {
+            if watched { std.sys.Poll.modify(mut s.poller, raw, token, interest)? } else {
+                std.sys.Poll.register(mut s.poller, raw, token, interest)?
+            }
+        }
+    }
+    changed.is_ok()
+}
+
+priv fn Sockets.read_from(mut s: Sockets, id: u64) needs { std.sys.Net } {
+    let i = s.find(id) ?? { return }
+    if !s.clients[i].reads { return }
+    let bytes = std.bytes.Bytes.new()
+    match try std.sys.Net.recv_upto(s.clients[i].fd, mut bytes, MAX_READ) {
+        .Ok(0) => { s.clients[i].connection.ended = true }
+        .Ok(_) => {
+            s.clients[i].active_ns = std.perf.now_ns()
+            s.clients[i].connection.receive(bytes)
+        }
+        .Err(e) if e.kind is .WouldBlock => {}
+        .Err(_) => { s.clients[i].gone = true }
+    }
+}
+
+/// Everybody who waits in the backlog, as long as there is room.
+priv fn Sockets.accept_all(mut s: Sockets) needs { std.sys.Net, std.sys.Poll } {
+    while s.has_room() {
+        match move (try std.sys.Net.accept_nonblocking(s.listener)) {
+            .Ok(fd) => {
+                s.clients.push_linear(Client {
+                    id: s.next_id
+                    fd: move fd
+                    connection: Connection {}
+                    reads: false
+                    writes: false
+                    gone: false
+                    active_ns: std.perf.now_ns()
+                })
+                s.next_id += 1
+            }
+            .Err(e) => {
+                if e.kind is .WouldBlock { return }
+                // Probably too many open files.
+                s.accept_after = std.perf.now_ns() + RETRY_NS
+                let _ = s.drop_idle_client()
+                return
+            }
+        }
+    }
+}
+
+priv fn Sockets.has_room(mut s: Sockets) -> bool needs { std.sys.Net, std.sys.Poll } {
+    s.clients.len() < MAX_CLIENTS || s.drop_idle_client()
+}
+
+/// The idle client that was silent for the longest time.
+priv fn Sockets.oldest_idle(s: Sockets) -> Option<u64> {
+    let oldest: Option<u64> = .None
+    for i in 0..s.clients.len() {
+        if !s.clients[i].connection.is_idle() { continue }
+        if oldest is .Some(o) && s.clients[o].active_ns <= s.clients[i].active_ns { continue }
+        oldest = .Some(i)
+    }
+    oldest
+}
+
+/// False if every client is busy or said something a moment ago.
+priv fn Sockets.drop_idle_client(mut s: Sockets) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let i = s.oldest_idle() ?? { return false }
+    if std.perf.now_ns() < s.clients[i].active_ns + MIN_IDLE_NS { return false }
+    s.drop_client(i)
+    true
+}
+
+/// When the listener should be watched, `.None` if only a leaving client can make room.
+priv fn Sockets.accepts_from(s: Sockets) -> Option<u64> {
+    if s.stop_at is .Some(_) { return .None }
+    if s.clients.len() < MAX_CLIENTS { return .Some(s.accept_after) }
+    let i = s.oldest_idle()?
+    .Some(std.num.max(s.accept_after, s.clients[i].active_ns + MIN_IDLE_NS))
+}
+
+/// The listener is always ready while somebody waits in the backlog, so it isn't watched while nobody
+/// can be accepted.
+priv fn Sockets.watch_listener(mut s: Sockets) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let wanted = s.accepts_from() is .Some(from) && std.perf.now_ns() >= from
+    if wanted == s.listening { return }
+    let raw = s.listener.borrow().raw_fd()
+    if wanted {
+        std.sys.Poll.register(mut s.poller, raw, LISTENER, std.sys.Interest.of(.Readable))?
+    } else {
+        std.sys.Poll.deregister(mut s.poller, raw)?
+    }
+    s.listening = wanted
+}
+
+/// How long the poller may wait, `.None` for any time.
+priv fn Sockets.timeout(s: Sockets) -> Option<u64> {
+    let now = std.perf.now_ns()
+    if s.stop_at is .Some(end) { return .Some(if end > now { end - now } else { 0 }) }
+    if s.listening { return .None }
+    let from = s.accepts_from()?
+    .Some(if from > now { from - now } else { 0 })
+}
+
+priv fn Sockets.is_finished(s: Sockets) -> bool {
+    let end = s.stop_at ?? { return false }
+    std.perf.now_ns() >= end || s.clients.all({ c => c.connection.unsent() == 0 })
+}

@@ -41,6 +41,9 @@ fn Connection.wants_input(c: Connection) -> bool { !c.ended && !(c.phase is .Wai
 
 fn Connection.unsent(c: Connection) -> u64 { c.output.len() - c.sent }
 
+/// Neither the core nor the client counts on this connection.
+fn Connection.is_idle(c: Connection) -> bool { !(c.phase is .Waiting | .Subscribed) }
+
 /// Nothing more can happen on this connection.
 fn Connection.is_done(c: Connection) -> bool {
     match c.phase {
@@ -167,4 +170,10 @@ fn Connection.subscribe(mut c: Connection, events: Vec<common.EventType>, initia
 /// Sends an event if the client subscribed to it.
 fn Connection.notify(mut c: Connection, e: common.EventMessage) {
     if c.phase is .Subscribed && c.events.contains(e.event) { c.push_message(e.encode()) }
+}
+
+/// The server ends: a request that the core won't answer fails, and nothing more is read.
+fn Connection.stop(mut c: Connection, reason: str) {
+    if c.phase is .Waiting { c.refuse(reason) }
+    c.phase = .Closing
 }

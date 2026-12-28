@@ -1,0 +1,53 @@
+/// What the core and the socket task tell each other. The core never touches a socket, and the
+/// socket task never touches the `World`.
+namespace server
+
+/// A request on its way to the core. `client` finds the connection again.
+@derive(Eq, Show)
+struct Job { client: u64, work: Work }
+
+/// What the core tells the socket task.
+@derive(Eq, Show)
+enum Message {
+    Answer { client: u64, answer: common.ServerAnswer }
+    /// The client gets `initial` and then every event of these types.
+    Subscribed { client: u64, events: Vec<common.EventType>, initial: Vec<common.EventMessage> }
+    Event(common.EventMessage)
+    /// Send what is left and end.
+    Stop
+}
+
+struct Queues { jobs: Vec<Job> = [], messages: Vec<Message> = [] }
+
+struct Link {
+    queues: Shared<Mutex<Queues>>
+    /// Interrupts the socket task while it waits for sockets.
+    waker: std.sys.Waker
+}
+
+fn Link.new(move waker: std.sys.Waker) -> Link {
+    Link { queues: Shared.new_mutex<Queues>(Queues {}), waker: move waker }
+}
+
+fn Link.release(move link: Link) {
+    let Link { queues, waker } = move link
+    Shared.release_mutex(move queues)
+    waker.release()
+}
+
+fn Link.push_job(link: Link, move job: Job) {
+    link.queues.with_mutex { mut q => q.jobs.push(job.clone()) }
+}
+
+fn Link.take_job(link: Link) -> Option<Job> {
+    link.queues.with_mutex { mut q => q.jobs.try_remove(0) }
+}
+
+fn Link.send(link: Link, message: Message) {
+    link.queues.with_mutex { mut q => q.messages.push(message.clone()) }
+    link.waker.wake()
+}
+
+fn Link.take_messages(link: Link) -> Vec<Message> {
+    link.queues.with_mutex { mut q => std.mem.take(mut q.messages) }
+}

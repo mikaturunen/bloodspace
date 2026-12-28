@@ -1,0 +1,38 @@
+/// The only calls of the session API of `World`.
+namespace server
+
+fn load_config(mut w: wm.World, forced_path: Option<str>) needs { std.sys.Env } {
+    w.home = std.sys.Env.var("HOME") ?? ""
+    w.xdg_config_home = std.sys.Env.var("XDG_CONFIG_HOME")
+    w.forced_config_path = forced_path.clone()
+    for (name, value) in std.sys.Env.vars() { w.process_env.insert(name.clone(), value.clone()) }
+}
+
+fn start_session(mut w: wm.World, _user: str) needs { wm.Mac } { let _ = w.sync_screens() }
+
+fn handle_event(mut w: wm.World, e: wm.MacEvent) needs { wm.Mac } {
+    let _ = e
+    w.refresh_pending = true
+}
+
+fn refresh(mut w: wm.World) { w.refresh_pending = false }
+
+fn run_request(mut w: wm.World, r: common.ClientRequest) -> common.ServerAnswer needs { wm.Mac } {
+    match common.parse_cmd(r.args) {
+        .Help(text) => answer(common.EXIT_OK, text, "")
+        .Failure { message, exit_code } => answer(exit_code, "", message)
+        .Cmd(cmd) => {
+            let io = wm.CmdIo { stdin: r.stdin.clone() }
+            let code = wm.run_shell(mut w, .Cmd(cmd.clone()), wm.CmdEnv {}, mut io)
+            answer(code, std.text.join(io.out, "\n"), std.text.join(io.err, "\n"))
+        }
+    }
+}
+
+fn take_events(mut w: wm.World) -> Vec<wm.ServerEvent> { std.mem.take(mut w.outbox) }
+
+fn initial_events(mut w: wm.World, _events: Vec<common.EventType>) -> Vec<wm.ServerEvent> {
+    [.ModeChanged { mode: w.mode.clone() }]
+}
+
+fn shut_down(mut w: wm.World, user: str) needs { wm.Mac } { w.save_persisted_world(user, false) }

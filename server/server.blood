@@ -1,2 +1,120 @@
-/// The app's core and socket server: not implemented yet.
+/// Starts Bloodspace, runs its core and ends it, following `initAppBundle.swift`.
+///
+/// The core is the task that calls `run`. It owns the `World` and handles one event at a time. A
+/// second task (`sockets.blood`) serves all clients. They talk through `Link`.
 namespace server
+
+/// Runs until Bloodspace is asked to quit and returns the exit status. Everything outside comes from
+/// services, so that `server_fake` runs the same code.
+pub fn run() -> i32 needs {
+    Host, wm.Mac, wm.MacEvents, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio,
+    std.sys.Unix, std.tasks.Tasks
+} {
+    try { start()? } catch {
+        Exit { code, out, err } => {
+            if out != "" { let _ = try std.sys.Stdio.write_out("$out\n") }
+            if err != "" { std.sys.Stdio.eprintln(err) }
+            code
+        }
+    }
+}
+
+priv fn start() -> i32 needs {
+    Host, wm.Mac, wm.MacEvents, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio,
+    std.sys.Unix, std.tasks.Tasks
+} fails { Exit } {
+    let words = Host.args()
+    let args = parse_args(words[0], words.view_of()[1..])?
+    if args.config_path is .Some(path) && !(std.sys.Fs.exists(path) ?? false) {
+        fail Exit { code: common.EXIT_FAIL, err: "$path doesn't exist" }
+    }
+    let socket = common.socket_path_from_env()
+    let lock = claim(socket)?
+    defer std.sys.Fs.close_quiet(move lock)
+    if Host.wait_for_accessibility() { run_core(args, socket)? }
+    common.EXIT_OK
+}
+
+priv fn run_core(args: ServerArgs, socket: str) needs {
+    wm.Mac, wm.MacEvents, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio,
+    std.sys.Unix, std.tasks.Tasks
+} fails { Exit } {
+    let user = common.user_name()
+    let w = wm.World.new()
+    load_config(mut w, args.config_path)
+    let (poller, waker) = try {
+        let p = std.sys.Poll.open()?
+        let wk = p.waker(std.sys.WAKE_TOKEN)?
+        (move p, move wk)
+    } catch {
+        e => fail Exit { code: common.EXIT_FAIL, err: "Can't watch sockets: $e" }
+    }
+    let link = Link.new(move waker)
+    defer Link.release(move link)
+    let listener = open_socket(socket)?
+    // A task can't take over an owned value directly.
+    let handover = std.sync.Channel.new<Endpoint>(1)
+    defer std.sync.Channel.close_drain(move handover) { move e => close_endpoint(move e) }
+    match move handover.send(Endpoint { poller: move poller, listener: move listener }) {
+        .Ok(_) => {}
+        .Err(.Full(e)) | .Err(.Closed(e)) => close_endpoint(move e)
+    }
+    scope {
+        let sockets = fork { serve_clients(handover, link) }
+        // The pool starts a thread for a task only once another one is queued behind it.
+        let kick = fork { () }
+        start_session(mut w, user)
+        run_events(mut w, link)
+        shut_down(mut w, user)
+        remove_socket(socket)
+        link.send(.Stop)
+        kick.join_ok()
+        sockets.join_ok()
+    }
+}
+
+/// Without clients Bloodspace still manages windows, so an error doesn't end it.
+priv fn serve_clients(handover: std.sync.Channel<Endpoint>, link: Link) needs {
+    wm.MacEvents, std.sys.Net, std.sys.Poll, std.sys.Stdio
+} {
+    let endpoint = handover.recv() ?? { return }
+    try { serve(move endpoint, link)? } catch {
+        e => std.sys.Stdio.eprintln("Can't serve clients anymore: $e")
+    }
+}
+
+priv fn run_events(mut w: wm.World, link: Link) needs { wm.Mac, wm.MacEvents } {
+    loop {
+        send_events(mut w, link)
+        // The second case: the socket task trapped.
+        if w.quit_requested || std.tasks.scope_cancelled() { break }
+        // Refresh once nothing else is waiting.
+        match wm.MacEvents.next(if w.refresh_pending { .Some(0) } else { .None }) {
+            .Some(.Quit) => { break }
+            // One job for each event. Taking more would leave events that interrupt later sessions.
+            .Some(.Request) => { if link.take_job() is .Some(job) { run_job(mut w, link, job) } }
+            .Some(e) => handle_event(mut w, e)
+            .None => refresh(mut w)
+        }
+    }
+}
+
+priv fn send_events(mut w: wm.World, link: Link) {
+    for e in take_events(mut w) { link.send(.Event(event_message(e))) }
+}
+
+priv fn run_job(mut w: wm.World, link: Link, job: Job) needs { wm.Mac } {
+    match job.work {
+        .Run(request) => {
+            let answer = run_request(mut w, request)
+            // Subscribers learn what a command did before its client goes on.
+            send_events(mut w, link)
+            link.send(.Answer { client: job.client, answer })
+        }
+        .Subscribe { events, send_initial } => {
+            let initial: Vec<common.EventMessage> = []
+            if send_initial { for e in initial_events(mut w, events) { initial.push(event_message(e)) } }
+            link.send(.Subscribed { client: job.client, events: events.clone(), initial })
+        }
+    }
+}
