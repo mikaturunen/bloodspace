@@ -1,0 +1,7 @@
+/// Matching window titles and app names against the user's regexes.
+namespace wm
+
+/// Whether `pattern` matches somewhere in `text`. Accents match however macOS or the user wrote them.
+pub fn text_matches(text: str, pattern: str) -> bool needs { Mac } {
+    common.regex_contains(Mac.composed(text), Mac.composed(pattern))
+}

@@ -197,5 +197,7 @@ int32_t bs_spawn(const uint8_t *wire, size_t len);
 void bs_volume_change(int32_t kind, int32_t percent);
 double bs_volume_level(void);  // 0 to 1, or -1 if the device has no volume
 bool bs_volume_muted(void);
+// The UTF-8 text in Unicode's composed form (NFC).
+int64_t bs_composed(const uint8_t *text, size_t len);
 int64_t bs_login_session(void);  // -1 if macOS doesn't say
 void bs_watch_file(const uint8_t *path, size_t len);  // empty: stop

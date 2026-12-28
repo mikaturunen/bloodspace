@@ -136,6 +136,16 @@ static NSString *take_log(void) {
   return s;
 }
 
+static void wait_for_log(void) {
+  for (int i = 0; i < 1000; i++) {
+    pthread_mutex_lock(&log_mutex);
+    bool empty = !log_text[0];
+    pthread_mutex_unlock(&log_mutex);
+    if (!empty) return;
+    usleep(1000);
+  }
+}
+
 static void *fake_open(int32_t pid) {
   if (pid / 1000 * 1000 == CLOSED) return NULL;
   opened++;
@@ -162,6 +172,8 @@ static void fake_read(void *state, const bs_request *r, const bs_job *job, bs_bu
   if (r->kind == BS_READ_WINDOWS) {
     bs_found_window w = {.id = (uint32_t)version, .subrole = "s"};
     bs_reply_windows(reply, &w, 1);
+  } else if (r->kind == BS_READ_FRAME) {
+    note("read");
   } else if (r->kind == BS_READ_COUNT) {
     bs_reply_u64(reply, BS_REPLY_COUNT, r->id);
   }
@@ -332,12 +344,25 @@ static void test_one_write_slot_per_window(void) {
   for (int i = 0; i < 100; i++) {
     bs_write w = frame(10, 1, i);
     bs_jobs_write(&w, 0);
-    if (i == 0) usleep(10000);  // the first one runs already
+    if (i == 0) wait_for_log();  // the first one runs already
   }
   bs_jobs_write(&other, 0);
   bs_jobs_write(&minimise, 0);  // takes the place of the last frame of window 1
   settle(10);
   CHECK([take_log() isEqual:@"0:10:1:0;cancelled;0:10:2:7;done;2:10:1:0;done;0:10:9999:0;done;"]);
+  step_ms = 0;
+}
+
+// The layout moves a floating window and reads its frame right after.
+static void test_reads_see_earlier_writes(void) {
+  open_app(17);
+  step_ms = 20;
+  bs_write one = frame(17, 1, 1), two = frame(17, 2, 2);
+  bs_request r = {.kind = BS_READ_FRAME, .pid = 17, .id = 2};
+  bs_jobs_write(&one, 0);
+  bs_jobs_write(&two, 0);
+  CHECK(read_many(&r, 1, false, 5000));
+  CHECK([take_log() isEqual:@"0:17:1:1;done;0:17:2:2;done;read;"]);
   step_ms = 0;
 }
 
@@ -360,7 +385,7 @@ static void test_one_focus_slot_for_all_apps(void) {
   bs_write busy = frame(12, 5, 0);
   bs_write a = {.kind = BS_WRITE_FOCUS, .pid = 12, .id = 1}, b = {.kind = BS_WRITE_FOCUS, .pid = 13, .id = 2};
   bs_jobs_write(&busy, 0);
-  usleep(5000);
+  wait_for_log();
   bs_jobs_write(&a, 0);
   bs_jobs_write(&b, 0);
   settle(12);
@@ -402,7 +427,7 @@ static void test_restore_all(void) {
   step_ms = 20;
   bs_write busy = frame(15, 1, 0), waiting = frame(15, 2, 0);
   bs_jobs_write(&busy, 0);
-  usleep(5000);
+  wait_for_log();
   bs_jobs_write(&waiting, 0);
   size_t apps = bs_jobs_app_count();
   bs_jobs_restore_all(5000);
@@ -669,6 +694,7 @@ int main(int argc, char **argv) {
   RUN(test_app_that_cannot_be_opened);
   RUN(test_gone_app_is_dropped);
   RUN(test_one_write_slot_per_window);
+  RUN(test_reads_see_earlier_writes);
   RUN(test_close_cancels_the_slot);
   RUN(test_one_focus_slot_for_all_apps);
   RUN(test_waiting_write);

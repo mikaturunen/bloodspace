@@ -1,0 +1,70 @@
+namespace wm.tests
+
+/// Window 2 on `a` has the focus. Window 3 is on `b`.
+priv fn world_for_targets() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    w.test_add(w.test_root("a"), [.Window(1), .Window(2)])
+    w.test_add(w.test_root("b"), [.Window(3)])
+    assert w.focus_window(w.test_window(2))
+    w
+}
+
+priv fn raw_id(id: u64) -> Option<common.WindowId> { .Some(common.WindowId { raw: id }) }
+
+/// The window that a command would act on. The number is 0 for an empty workspace.
+priv fn target(mut w: wm.World, cmd: common.Cmd, env: wm.CmdEnv) -> Result<u64, Vec<str>> {
+    let io = wm.CmdIo {}
+    let found = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return .Err(io.err) }
+    .Ok(match found.window { .Some(x) => w.window_id(x).raw, .None => 0 })
+}
+
+priv fn flag_workspace(name: str) -> Option<common.WorkspaceName> {
+    common.WorkspaceName.parse(name).ok()
+}
+
+test "flags win over the environment, and that over the focus" {
+    provide { wm.FakeMac } {
+        let w = world_for_targets()
+        let plain = common.Cmd { args: .BalanceSizes }
+        let env = wm.CmdEnv { window: raw_id(3) }
+        assert target(mut w, plain, wm.CmdEnv {}) == .Ok(2)
+        assert target(mut w, plain, env) == .Ok(3)
+        assert target(mut w, plain, wm.CmdEnv { workspace: .Some("empty") }) == .Ok(0)
+        let on_a = common.Cmd { args: .BalanceSizes, workspace: flag_workspace("a") }
+        assert target(mut w, on_a, env) == .Ok(2)
+        let one = common.Cmd { args: .BalanceSizes, window_id: raw_id(1) }
+        assert target(mut w, one, env) == .Ok(1)
+    }
+}
+
+test "unknown windows are reported with where the id came from" {
+    provide { wm.FakeMac } {
+        let w = world_for_targets()
+        let flag = common.Cmd { args: .BalanceSizes, window_id: raw_id(9) }
+        assert target(mut w, flag, wm.CmdEnv {}) == .Err(["Invalid <window-id> 9 passed to --window-id"])
+        let plain = common.Cmd { args: .BalanceSizes }
+        assert target(mut w, plain, wm.CmdEnv { window: raw_id(8) })
+            == .Err(["Invalid <window-id> 8 specified in BLOODSPACE_WINDOW_ID env variable"])
+    }
+}
+
+test "minimized windows have no workspace to act on" {
+    provide { wm.FakeMac } {
+        let w = world_for_targets()
+        let _ = w.tree.bind(w.test_window(1), w.minimized, .Auto, .Last)
+        let cmd = common.Cmd { args: .BalanceSizes, window_id: raw_id(1) }
+        let problem = "Window 1 doesn't belong to any monitor."
+        assert target(mut w, cmd, wm.CmdEnv {})
+            == .Err(["$problem And thus can't even define a focused workspace"])
+    }
+}
+
+test "callbacks get the window or the workspace" {
+    provide { wm.FakeMac } {
+        let w = world_for_targets()
+        let window = w.global_focus()
+        assert w.env_for_focus(window) == wm.CmdEnv { window: raw_id(2) }
+        let empty = w.focus_in_workspace(w.workspace_or_create("empty"))
+        assert w.env_for_focus(empty) == wm.CmdEnv { workspace: .Some("empty") }
+    }
+}

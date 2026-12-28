@@ -1,0 +1,172 @@
+namespace wm.tests
+
+priv fn two() -> Vec<wm.Screen> { [first(), second()] }
+
+priv fn visible_name(mut w: wm.World, s: wm.Screen) -> str {
+    let ws = w.visible_workspace(s)
+    w.workspace_name(ws)
+}
+
+priv fn first() -> wm.Screen { wm.fake_screen(1, 0.0, 1920.0) }
+
+priv fn second() -> wm.Screen { wm.fake_screen(2, 1920.0, 1000.0) }
+
+/// What macOS and then a session do when screens come or go.
+priv fn plug(mut w: wm.World, screens: Vec<wm.Screen>) needs { wm.Mac, wm.FakeCtl } {
+    wm.FakeCtl.set_screens(screens)
+    w.sync_screens()
+    w.gc_monitors()
+}
+
+priv fn left() -> wm.Screen { wm.fake_screen(3, -500.0, 500.0) }
+
+test "screens are found by place, number, name and role" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on([first(), left()])
+        assert w.main_screen() == first()
+        assert w.sorted_screens() == [left(), first()]
+        assert w.monitor_id(first()) == .Some(2)
+        assert w.monitor_id(wm.fake_screen(9, 5000.0, 10.0)) == .None
+        assert w.screen_near(common.Point { x: -900.0, y: 5.0 }) == left()
+        assert w.screen_near(common.Point { x: 5.0, y: 5000.0 }) == first()
+
+        assert w.resolve_monitor(.SequenceNumber(1)) == .Some(left())
+        assert w.resolve_monitor(.SequenceNumber(3)) == .None
+        assert w.resolve_monitor(.Main) == .Some(first())
+        assert w.resolve_monitor(.Secondary) == .Some(left())
+        assert w.resolve_monitor(.Pattern("MONITOR 3")) == .Some(left())
+        assert w.resolve_monitor(.Pattern("nope")) == .None
+        w.screens.push(wm.fake_screen(2, 1920.0, 10.0))
+        assert w.resolve_monitor(.Secondary) == .None
+    }
+}
+
+test "syncing screens skips mirrors and keeps the last ones" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on([wm.fake_screen(1, 0.0, 1920.0), wm.fake_screen(2, 0.0, 800.0)])
+        assert w.screens == [wm.fake_screen(1, 0.0, 1920.0)]
+        wm.FakeCtl.set_screens([])
+        w.sync_screens()
+        assert w.screens.len() == 1
+        wm.FakeCtl.set_screens([wm.fake_screen(1, 0.0, 1000.0)])
+        w.sync_screens()
+        let ws = w.workspace_or_create("setUpWorkspacesForTests")
+        assert w.monitor_of_workspace(ws).rect.width == 1000.0
+    }
+}
+
+test "the first matching monitor rule gives the gaps" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on(two())
+        w.config.gaps.outer_left = wm.PerMonitor { default: 1, rules: [(.Secondary, 7), (.Main, 9)] }
+        assert w.resolved_gaps(first()).left == 9.0
+        assert w.resolved_gaps(second()).left == 7.0
+        w.config.gaps.outer_right = wm.PerMonitor { default: 3 }
+        w.config.gaps.outer_top = wm.PerMonitor { default: 5 }
+        w.config.gaps.outer_bottom = wm.PerMonitor { default: 2000 }
+        assert w.padded_rect(second())
+            == common.Rect { x: 1927.0, y: 5.0, width: 990.0, height: 0.0 }
+    }
+}
+
+test "every monitor shows a workspace" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on(two())
+        w.config.persistent_workspaces = ["1"]
+        w.config.workspace_monitors.insert("2", [.Main])
+        assert visible_name(mut w, first()) == "setUpWorkspacesForTests"
+        assert visible_name(mut w, second()) == "3"
+        assert w.broken() == .None
+    }
+}
+
+test "a workspace is shown only where the config allows it" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on(two())
+        w.config.workspace_monitors.insert("a", [.Secondary])
+        let a = w.workspace_or_create("a")
+        assert w.monitor_of_workspace(a) == second()
+        assert !w.set_visible_workspace(first(), a)
+        assert w.set_visible_workspace(second(), a)
+        assert w.is_visible(a)
+    }
+}
+
+test "a moved workspace leaves the previous one behind" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on(two())
+        let a = w.workspace_or_create("a")
+        let b = w.workspace_or_create("b")
+        assert w.focus_workspace(a)
+        assert w.focus_workspace(b)
+        assert w.set_visible_workspace(second(), b)
+        assert visible_name(mut w, first()) == "a"
+        assert visible_name(mut w, second()) == "b"
+        assert w.broken() == .None
+    }
+}
+
+test "an unplugged monitor gives its workspaces to the main one" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on(two())
+        let b = w.workspace_or_create("b")
+        assert w.set_visible_workspace(second(), b)
+        w.test_add(w.root_tiling_container(b), [.Window(1)])
+        plug(mut w, [first()])
+        assert w.monitors.len() == 1
+        assert w.monitor_of_workspace(b) == first()
+        assert !w.is_visible(b)
+        assert w.broken() == .None
+    }
+}
+
+test "monitors keep their workspaces when they move" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on(two())
+        let b = w.workspace_or_create("b")
+        assert w.set_visible_workspace(second(), b)
+        wm.FakeCtl.set_screens([first(), wm.fake_screen(2, 2500.0, 1000.0)])
+        w.sync_screens()
+        w.rearrange_monitors()
+        assert w.monitor_of_workspace(b) == wm.fake_screen(2, 2500.0, 1000.0)
+        assert w.is_visible(b)
+        assert w.broken() == .None
+    }
+}
+
+/// `count` screens at different places, one of them the main one.
+priv fn random_screens(mut t: std.Tape) -> Vec<wm.Screen> {
+    let out: Vec<wm.Screen> = [wm.fake_screen(1, 0.0, 1000.0)]
+    for i in 0..t.pick(4) {
+        let column = t.pick(5) + 1
+        let x = column.to_f64() * 1000.0 - 6000.0 * t.pick(2).to_f64()
+        let s = wm.fake_screen(i + 2, x, 1000.0)
+        if out.find_index({ o => o.origin() == s.origin() }) is .None { out.push(s) }
+    }
+    out
+}
+
+test "every workspace is visible on at most one monitor after any change of screens" {
+    verify.property(seed: 5, trials: 150) { mut t =>
+        provide { wm.FakeMac } {
+            let w = wm.test_world_on(random_screens(mut t))
+            if t.pick(2) == 0 { w.config.workspace_monitors.insert("a", [.SequenceNumber(2)]) }
+            let ok = true
+            for _ in 0..4 {
+                for s in w.screens.clone() {
+                    let name = ["a", "b", "c", "d", "e"][t.pick(5)]
+                    let ws = w.workspace_or_create(name)
+                    let _ = w.set_visible_workspace(s, ws)
+                }
+                plug(mut w, random_screens(mut t))
+                w.force_assign_workspaces()
+                w.gc_workspaces()
+                let shown: Set<str> = Set.new()
+                for s in w.screens.clone() { let _ = shown.insert(visible_name(mut w, s)) }
+                ok = ok && shown.len() == w.screens.len()
+                ok = ok && w.monitors.len() == w.screens.len() && w.broken() is .None
+            }
+            ok
+        }
+    }
+}

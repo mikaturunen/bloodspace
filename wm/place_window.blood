@@ -1,0 +1,108 @@
+/// Where windows go in the tree: new ones, ones that move to another workspace, and ones that
+/// change between tiling and floating. A port of the binding part of `MacWindow.swift`,
+/// `moveWindowToWorkspace` and `swapWindows`.
+///
+/// `relayout_window` places an existing window as if it were new. `tile_window` does that without
+/// asking macOS what kind of window it is.
+namespace wm
+
+/// Where a node is about to go.
+@derive(Copy, Eq, Show)
+pub struct NewBinding { pub parent: NodeId, pub weight: Weight = .Auto, pub place: Place = .Last }
+
+pub fn World.bind_to(mut w: World, node: NodeId, to: NewBinding) {
+    let _ = w.tree.bind(node, to.parent, to.weight, to.place)
+}
+
+pub fn World.bind_as_floating(mut w: World, window: NodeId, ws: NodeId) {
+    let parent = w.floating_container(ws)
+    w.bind_to(window, NewBinding { parent })
+}
+
+/// Right after the most recent window of the workspace. An existing `window` is unbound first,
+/// because it could be that most recent window. The caller has to bind it.
+pub fn World.binding_for_new_tiling_window(mut w: World, ws: NodeId, window: Option<NodeId>)
+    -> NewBinding {
+    if window is .Some(x) { let _ = w.tree.unbind(x) }
+    if w.tree.most_recent_window(ws) is .Some(recent) {
+        if w.tree.nearest_alive_tiling_parent(recent) is .Some(at) {
+            return NewBinding { parent: at.parent, place: .At(at.index + 1) }
+        }
+    }
+    NewBinding { parent: w.root_tiling_container(ws) }
+}
+
+/// Decides between tiling, floating and popup by asking macOS. `.None` if the app didn't answer in
+/// time. `window` is the node if there is one already. It gets unbound unless the result is `.None`
+/// or a place for popups or dialogs.
+pub fn World.binding_for_new_window(
+    mut w: World, native: NativeWindow, ws: NodeId, window: Option<NodeId>, mode: ReadMode,
+) -> Option<NewBinding> needs { Mac } fails { Cancelled } {
+    let kind = w.read_window_type(native, mode)? ?? { return .None }
+    .Some(match kind {
+        .Popup => NewBinding { parent: w.popups },
+        .Dialog => NewBinding { parent: w.floating_container(ws) },
+        .Window => w.binding_for_new_tiling_window(ws, window),
+    })
+}
+
+/// `.None` if the app didn't answer in time.
+pub fn World.read_window_type(w: World, native: NativeWindow, mode: ReadMode) -> Option<WindowType>
+    needs { Mac } fails { Cancelled } {
+    let replies = Mac.read([.Level(native), .Snapshot(native)], mode) ?? { fail Cancelled {} }
+    let app = w.apps.lookup(native.pid) ?? { return .Some(.Window) }
+    let level: Option<i64> = match replies[0] { .Level(n) => .Some(n), _ => .None }
+    match replies[1] {
+        .Snapshot(s) => window_type(s, app, level),
+        .Timeout => .None,
+        // The window is gone. The next refresh will notice.
+        _ => .Some(.Window),
+    }
+}
+
+/// Places a window as if it were new. False if the app didn't answer in time.
+pub fn World.relayout_window(mut w: World, window: NodeId, ws: NodeId, mode: ReadMode) -> bool
+    needs { Mac } fails { Cancelled } {
+    let native = w.native_window(window)
+    let to = w.binding_for_new_window(native, ws, .Some(window), mode)? ?? { return false }
+    w.bind_to(window, to)
+    true
+}
+
+pub fn World.tile_window(mut w: World, window: NodeId, ws: NodeId) {
+    let to = w.binding_for_new_tiling_window(ws, .Some(window))
+    w.bind_to(window, to)
+}
+
+@derive(Copy, Eq, Show)
+pub struct MoveToWorkspace {
+    pub focus_follows_window: bool = false
+    pub fail_if_noop: bool = false
+    pub place: Place = .Last
+}
+
+/// Moves a window to a workspace and keeps it floating or tiling. Returns an exit code.
+pub fn World.move_window_to_workspace(
+    mut w: World, window: NodeId, ws: NodeId, options: MoveToWorkspace, mut io: CmdIo,
+) -> i32 {
+    if w.tree.node_workspace(window) == .Some(ws) {
+        if options.fail_if_noop { return common.EXIT_FAIL }
+        let id = w.window_id(window).raw
+        let already = "Window '$id' already belongs to workspace '${w.workspace_name(ws)}'."
+        io.err.push("$already Tip: use --fail-if-noop to exit with non-zero code")
+        return common.EXIT_OK
+    }
+    let floating = w.tree.is_floating(window)
+    let parent = if floating { w.floating_container(ws) } else { w.root_tiling_container(ws) }
+    w.bind_to(window, NewBinding { parent, place: options.place })
+    if !options.focus_follows_window || w.focus_window(window) { common.EXIT_OK } else { common.EXIT_FAIL }
+}
+
+/// Exchanges two windows with their weights. `dominant` becomes the most recent one.
+pub fn World.swap_windows(mut w: World, dominant: NodeId, other: NodeId) {
+    if dominant == other { return }
+    let b = w.tree.unbind(other) ?? { return }
+    let a = w.tree.unbind(dominant) ?? { return }
+    let _ = w.tree.bind(other, a.parent, .Of(a.weight), .At(a.index))
+    let _ = w.tree.bind(dominant, b.parent, .Of(b.weight), .At(b.index))
+}

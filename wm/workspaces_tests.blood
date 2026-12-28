@@ -1,0 +1,93 @@
+namespace wm.tests
+
+test "workspaces sort by the numbers in their names" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        for name in ["10", "2", "b", "a10", "a9", "99999999999999999999", "a"] {
+            let _ = w.workspace_or_create(name)
+        }
+        let names = w.all_workspaces().map { ws => w.workspace_name(ws) }
+        assert names == [
+            "2", "10", "99999999999999999999", "a", "a9", "a10", "b", "setUpWorkspacesForTests",
+        ]
+    }
+}
+
+test "WorkspaceTest: a garbage collected workspace is unbound" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let garbage = w.workspace_or_create("a")
+        w.gc_workspaces()
+        assert !w.tree.has(garbage)
+        assert w.workspace_or_create("a") != garbage
+        assert w.broken() == .None
+    }
+}
+
+test "WorkspaceTest: garbage collection and force assignment don't duplicate workspaces" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.workspace_monitors.insert("a", [.Main])
+        let a = w.workspace_or_create("a")
+        assert w.focus_workspace(a)
+        for _ in 0..3 {
+            w.gc_workspaces()
+            w.force_assign_workspaces()
+        }
+        let main = w.main_screen()
+        let container = w.workspaces_container(main)
+        assert w.tree.at(container).children.filter({ ws => w.workspace_name(ws) == "a" }) == [a]
+    }
+}
+
+test "WorkspaceTest: a force assigned workspace is garbage collected" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.workspace_monitors.insert("a", [.Main])
+        let _ = w.workspace_or_create("a")
+        w.gc_workspaces()
+        w.force_assign_workspaces()
+        assert w.workspace("a") == .None
+    }
+}
+
+/// Upstream updates the tray in between, which must not change the visible workspace.
+test "WorkspaceTest: the focused workspace is visible after garbage collection" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let _ = w.workspace_or_create("a")
+        w.gc_workspaces()
+        let a = w.workspace_or_create("a")
+        assert w.focus_workspace(a)
+        let main = w.main_screen()
+        assert w.visible_workspace(main) == a
+        assert w.global_focus().workspace == a
+    }
+}
+
+test "garbage collection keeps what is needed" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.persistent_workspaces = ["keep"]
+        w.test_add(w.test_root("full"), [.Window(1)])
+        let _ = w.workspace_or_create("empty")
+        w.gc_workspaces()
+        let names = w.all_workspaces().map { ws => w.workspace_name(ws) }
+        assert names == ["full", "keep", "setUpWorkspacesForTests"]
+    }
+}
+
+test "the root container follows the config and the monitor" {
+    provide { wm.FakeMac } {
+        let tall = wm.Screen {
+            rect: common.Rect { x: 1920.0, y: 0.0, width: 500.0, height: 900.0 }
+            ..wm.fake_screen(2, 1920.0, 500.0)
+        }
+        let w = wm.test_world_on([wm.fake_screen(1, 0.0, 1920.0), tall])
+        w.config.root_orientation = .Auto
+        w.config.root_layout = .Accordion
+        w.config.workspace_monitors.insert("b", [.Secondary])
+        assert w.layout_description(w.test_root("a")) == .HAccordion([])
+        assert w.layout_description(w.test_root("b")) == .VAccordion([])
+    }
+}

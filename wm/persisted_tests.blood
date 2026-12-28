@@ -1,0 +1,129 @@
+namespace wm.tests
+
+priv fn bind_last(mut w: wm.World, id: u64, parent: wm.NodeId) {
+    let _ = w.tree.bind(w.test_window(id), parent, .Of(1.0), .Last)
+}
+
+test "PersistedWorldTest: encode decode round trip" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let a = w.workspace_or_create("a")
+        w.test_add(w.root_tiling_container(a), [.Window(1), .VTiles([.Window(2), .Window(3)])])
+        let _ = w.test_add_window(w.floating_container(a), wm.TestWindow { id: 4 })
+        let world = w.persisted_world(false)
+        assert std.json.decode<wm.PersistedWorld>(std.json.encode(world))? == world
+    }
+}
+
+test "the file has the structure of AeroSpace's" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let a = w.workspace_or_create("a")
+        assert w.focus_workspace(a)
+        w.gc_workspaces()
+        w.test_add(w.root_tiling_container(a), [.Window(1), .VTiles([])])
+        w.save_persisted_world("me", true)
+        let id = r#"{"pid":0,"nativeId":1,"windowId":1}"#
+        let expected = std.text.join([
+            r#"{"version":1,"loginSessionId":1,"isDie":true,"monitors":[{"visibleWorkspace":"a","#
+            r#""topLeftCorner":{"x":0.0,"y":0.0},"workspaces":[{"name":"a","rootTilingNode":{"#
+            r#""children":[{"window":{"_0":{"id":@ID,"weight":1.0}}},{"container":{"_0":{"#
+            r#""children":[],"childIndicesInMruOrder":[],"layout":"tiles","orientation":"v","#
+            r#""weight":1.0}}}],"childIndicesInMruOrder":[1,0],"layout":"tiles","orientation":"h","#
+            r#""weight":1.0},"floatingWindows":[],"macosUnconventionalWindows":[],"#
+            r#""mostRecentWindowId":@ID}]}]}"#
+        ], "").replace("@ID", id)
+        assert wm.FakeCtl.file("/tmp/bloodspace-me.world.json") == .Some(expected)
+    }
+}
+
+test "PersistedWorldTest: restore" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let a = w.workspace_or_create("a")
+        let b = w.workspace_or_create("b")
+        w.test_add(w.root_tiling_container(a), [.Window(1), .VAccordion([.Window(2), .Window(3)])])
+        let _ = w.test_add_window(w.floating_container(a), wm.TestWindow { id: 4 })
+        w.test_add(w.root_tiling_container(b), [.Window(5)])
+        let world = w.persisted_world(false)
+        let expected_a = w.layout_description(a)
+        let expected_b = w.layout_description(b)
+
+        let startup = w.workspace_or_create("startup")
+        for id in 1..=5 { bind_last(mut w, id, w.root_tiling_container(startup)) }
+        assert w.focus_workspace(startup)
+
+        w.restore_persisted_world(world)
+        assert w.layout_description(a) == expected_a
+        assert w.layout_description(b) == expected_b
+        assert w.broken() == .None
+    }
+}
+
+test "PersistedWorldTest: restore skips missing windows and keeps unknown windows" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.test_add(w.test_root("a"), [.Window(1), .Window(2), .Window(3)])
+        let world = w.persisted_world(false)
+
+        let startup = w.workspace_or_create("startup")
+        let root = w.root_tiling_container(startup)
+        bind_last(mut w, 1, root)
+        w.garbage_collect_window(w.test_window(2), true)
+        bind_last(mut w, 3, root)
+        w.test_add(root, [.Window(4)])
+        assert w.focus_workspace(startup)
+
+        w.restore_persisted_world(world)
+        assert w.layout_description(w.test_root("a")) == .HTiles([.Window(1), .Window(3)])
+        assert w.layout_description(w.test_root("startup")) == .HTiles([.Window(4)])
+        assert w.focused_id() == .Some(4)
+        assert w.broken() == .None
+    }
+}
+
+test "restoring brings back the order of use and the visible workspace" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.test_add(w.test_root("a"), [.Window(1), .Window(2), .Window(3)])
+        assert w.focus_window(w.test_window(3))
+        assert w.focus_window(w.test_window(1))
+        let world = w.persisted_world(false)
+        let startup = w.workspace_or_create("startup")
+        for id in 1..=3 { bind_last(mut w, id, w.root_tiling_container(startup)) }
+        assert w.focus_workspace(startup)
+        w.restore_persisted_world(world)
+        // Window 3 had the focus and gets it back, and the others keep their order.
+        let root = w.test_root("a")
+        assert w.tree.at(root).mru == [w.test_window(3), w.test_window(1), w.test_window(2)]
+        assert w.is_visible(w.workspace_or_create("a"))
+        assert w.focused_id() == .Some(3)
+    }
+}
+
+/// Saves an empty world, lets `change` edit the file and loads it.
+priv fn load_changed(from: str, to: str) -> bool needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let path = wm.persisted_world_path("me")
+    w.save_persisted_world("me", false)
+    let text = wm.FakeCtl.file(path) ?? ""
+    assert text.contains(from)
+    wm.FakeCtl.set_file(path, .Some(text.replace(from, to)))
+    let loaded = wm.load_persisted_world("me") is .Some
+    assert wm.FakeCtl.file(path) == .None
+    loaded
+}
+
+test "the file is used once and only if it fits" {
+    provide { wm.FakeMac } {
+        assert load_changed("a", "a")
+        assert wm.load_persisted_world("me") == .None
+        assert !load_changed(r#""version":1"#, r#""version":2"#)
+        assert !load_changed(r#""loginSessionId":1"#, r#""loginSessionId":2"#)
+        assert !load_changed(r#""loginSessionId":1,"#, "")
+        assert !load_changed("{", "")
+        assert !load_changed(r#""isDie":false"#, r#""isDie":true"#)
+        wm.FakeCtl.set_ask_to_restore(true)
+        assert load_changed(r#""isDie":false"#, r#""isDie":true"#)
+    }
+}

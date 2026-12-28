@@ -294,6 +294,16 @@ int64_t bs_login_session(void) {
   return SessionGetInfo(callerSecuritySession, &id, &attributes) == errSecSuccess ? id : -1;
 }
 
+int64_t bs_composed(const uint8_t *text, size_t len) {
+  @autoreleasepool {
+    NSString *s = [[NSString alloc] initWithBytes:len ? text : (const uint8_t *)"" length:len encoding:NSUTF8StringEncoding];
+    NSData *d = [s.precomposedStringWithCanonicalMapping dataUsingEncoding:NSUTF8StringEncoding];
+    bs_buf out = {0};
+    bs_put_bytes(&out, d.bytes, d.length);
+    return bs_give(&out);
+  }
+}
+
 // ---- Start ----
 
 static void on_workspace(NSNotification *n) {

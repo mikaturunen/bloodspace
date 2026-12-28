@@ -1,0 +1,330 @@
+/// Monitors and which workspace each one shows. A port of `Monitor.swift`, `MonitorInfo*.swift`,
+/// `WorkspacesContainerEx.swift` and the per-monitor part of the config.
+///
+/// A `Screen` is what macOS reports, and its top left corner identifies it. A `MonitorEntry` is the
+/// tree node behind it. The functions take screens and create or move the nodes when needed.
+///
+/// - Screens: `sync_screens` (at the start of a session), `main_screen`, `sorted_screens`,
+///   `screen_near`, `monitor_id`, `monitor_of_workspace`, `monitor_of_node`
+/// - Visible workspace: `visible_workspace`, `set_visible_workspace`, `stub_workspace`, `is_visible`,
+///   `bind_workspace` (moves it without showing it), `workspaces_container`
+/// - Config: `resolve_monitor`, `value_for`, `resolved_gaps`, `padded_rect`
+/// - Reconnected screens: `rearrange_monitors`, `gc_monitors`
+namespace wm
+
+/// For the short time in which macOS reports no screens at all.
+pub fn fallback_screen() -> Screen {
+    let rect = common.Rect { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 }
+    Screen { appkit_id: 1, name: "Test Monitor", rect, visible_rect: rect, is_main: true }
+}
+
+pub fn Screen.origin(s: Screen) -> common.Point { s.rect.top_left() }
+
+/// Copies the screens from macOS. The old ones stay if macOS reports none.
+pub fn World.sync_screens(mut w: World) needs { Mac } {
+    let screens: Vec<Screen> = []
+    for s in Mac.screens() {
+        if screens.find_index({ x => x.origin() == s.origin() }) is .None { screens.push(s.clone()) }
+    }
+    if screens.is_empty() { return }
+    // AeroSpace keeps the old size when a screen changes but its corner doesn't.
+    for i in 0..w.monitors.len() {
+        let origin = w.monitors[i].screen.origin()
+        if screens.find_index({ s => s.origin() == origin }) is .Some(at) {
+            w.monitors[i].screen = screens[at].clone()
+        }
+    }
+    w.screens = screens
+}
+
+pub fn World.main_screen(w: World) -> Screen {
+    let main = w.screens.filter { s => s.is_main }
+    if main.len() == 1 { main[0].clone() } else { w.screens[0].clone() }
+}
+
+/// From left to right, then from top to bottom.
+pub fn World.sorted_screens(w: World) -> Vec<Screen> {
+    let out = w.screens.clone()
+    out.sort_by { a, b => compare_origins(a.origin(), b.origin()) }
+    out
+}
+
+priv fn compare_f64(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else { if a > b { .Greater } else { .Equal } }
+}
+
+priv fn compare_origins(a: common.Point, b: common.Point) -> Ordering {
+    let by_x = compare_f64(a.x, b.x)
+    if by_x is .Equal { compare_f64(a.y, b.y) } else { by_x }
+}
+
+/// The screen that contains `p`, or else the closest one.
+pub fn World.screen_near(w: World, p: common.Point) -> Screen {
+    let best: u64 = 0
+    for i in 1..w.screens.len() {
+        if p.distance_squared(w.screens[i].rect) < p.distance_squared(w.screens[best].rect) { best = i }
+    }
+    w.screens[best].clone()
+}
+
+/// The 1-based position among the sorted screens.
+pub fn World.monitor_id(w: World, s: Screen) -> Option<u64> {
+    .Some(w.sorted_screens().find_index({ x => x.origin() == s.origin() })? + 1)
+}
+
+/// The screen of the monitor that `id` is under. `.None` for minimized windows and popups.
+pub fn World.monitor_of_node(w: World, id: NodeId) -> Option<Screen> {
+    let node = w.tree.node_monitor(id)?
+    .Some(w.monitors[w.monitors.find_index({ m => m.node == node })?].screen.clone())
+}
+
+pub fn World.monitor_of_workspace(w: World, ws: NodeId) -> Screen {
+    w.monitor_of_node(ws) ?? w.main_screen()
+}
+
+pub fn World.resolve_monitor(w: World, d: common.MonitorDescription) -> Option<Screen> {
+    let sorted = w.sorted_screens()
+    match d {
+        .SequenceNumber(n) => if n == 0 { .None } else { sorted.get_cloned(n - 1) },
+        .Main => .Some(w.main_screen()),
+        .Pattern(p) => {
+            let i = sorted.find_index({ s => common.regex_contains(s.name, p) })?
+            sorted.get_cloned(i)
+        }
+        .Secondary => {
+            if sorted.len() != 2 { return .None }
+            let main = w.main_screen().origin()
+            sorted.get_cloned(sorted.find_index({ s => s.origin() != main })?)
+        }
+    }
+}
+
+pub fn World.value_for<T: std.Clone>(w: World, v: PerMonitor<T>, s: Screen) -> T {
+    for rule in v.rules {
+        if w.resolve_monitor(rule.0) is .Some(found) && found.origin() == s.origin() {
+            return rule.1.clone()
+        }
+    }
+    v.default.clone()
+}
+
+@derive(Copy, Eq, Show)
+pub struct ResolvedGaps {
+    pub inner_horizontal: f64
+    pub inner_vertical: f64
+    pub left: f64
+    pub bottom: f64
+    pub top: f64
+    pub right: f64
+}
+
+pub fn ResolvedGaps.inner(g: ResolvedGaps, o: common.Orientation) -> f64 {
+    match o { .H => g.inner_horizontal, .V => g.inner_vertical }
+}
+
+pub fn World.resolved_gaps(w: World, s: Screen) -> ResolvedGaps {
+    let gaps = w.config.gaps.clone()
+    ResolvedGaps {
+        inner_horizontal: w.value_for(gaps.inner_horizontal, s).to_f64()
+        inner_vertical: w.value_for(gaps.inner_vertical, s).to_f64()
+        left: w.value_for(gaps.outer_left, s).to_f64()
+        bottom: w.value_for(gaps.outer_bottom, s).to_f64()
+        top: w.value_for(gaps.outer_top, s).to_f64()
+        right: w.value_for(gaps.outer_right, s).to_f64()
+    }
+}
+
+/// The visible area without the outer gaps.
+pub fn World.padded_rect(w: World, s: Screen) -> common.Rect {
+    let g = w.resolved_gaps(s)
+    let r = s.visible_rect
+    clamped_rect(r.x + g.left, r.y + g.top, r.width - g.left - g.right, r.height - g.top - g.bottom)
+}
+
+/// Gaps can be larger than the space there is, but a size is never negative.
+priv fn clamped_rect(x: f64, y: f64, width: f64, height: f64) -> common.Rect {
+    common.Rect { x, y, width: std.f64.max(width, 0.0), height: std.f64.max(height, 0.0) }
+}
+
+/// The index in `points` of the one closest to `p`. The first wins if several are.
+priv fn nearest(points: Vec<common.Point>, p: common.Point) -> Option<u64> {
+    let best: Option<(u64, f64)> = .None
+    for i in 0..points.len() {
+        let d = distance_squared(points[i], p)
+        let closer = match best { .Some(b) => d < b.1, .None => true }
+        if closer { best = .Some((i, d)) }
+    }
+    .Some(best?.0)
+}
+
+priv fn distance_squared(a: common.Point, b: common.Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy
+}
+
+/// Sorts indices into `points` by the distance to the top left corner of the main screen.
+priv fn sort_by_distance(mut ids: Vec<u64>, points: Vec<common.Point>) {
+    let zero = common.Point { x: 0.0, y: 0.0 }
+    ids.sort_by { a, b =>
+        compare_f64(distance_squared(points[a], zero), distance_squared(points[b], zero))
+    }
+}
+
+/// Matches the monitor nodes with the screens after a screen came, went or moved. Nodes and screens
+/// that are closest to each other belong together, and the rest are matched by their distance to
+/// the main screen. Workspaces of nodes that are left over move to the main monitor.
+pub fn World.rearrange_monitors(mut w: World) {
+    let screens = w.screens.clone()
+    let old = std.mem.replace(mut w.monitors, [])
+    let new_points = screens.map { s => s.origin() }
+    let old_points = old.map { m => m.screen.origin() }
+
+    // The index in `old` for every screen.
+    let matched: Vec<Option<u64>> = Vec.filled(screens.len(), .None)
+    let old_left: Vec<u64> = []
+    for j in 0..old.len() {
+        let closest = nearest(new_points, old_points[j]) ?? 0
+        if nearest(old_points, new_points[closest]) == .Some(j) {
+            matched[closest] = .Some(j)
+        } else {
+            old_left.push(j)
+        }
+    }
+    let new_left: Vec<u64> = []
+    for i in 0..screens.len() { if matched[i] is .None { new_left.push(i) } }
+    sort_by_distance(mut old_left, old_points)
+    sort_by_distance(mut new_left, new_points)
+
+    let main = main_match(new_points, matched)
+    while main is .Some(target) && old_left.len() > new_left.len() {
+        let gone = old_left.try_pop() ?? { break }
+        w.move_workspaces(old[gone].node, old[target].node)
+        w.tree.remove(old[gone].node)
+    }
+    for k in 0..old_left.len() { matched[new_left[k]] = .Some(old_left[k]) }
+    for i in 0..screens.len() {
+        w.monitors.push(match matched[i] {
+            .Some(j) => MonitorEntry { screen: screens[i].clone(), ..old[j].clone() },
+            .None => MonitorEntry { screen: screens[i].clone(), node: w.new_monitor_node() },
+        })
+    }
+}
+
+/// The matched node of the main screen, or else the first matched one.
+priv fn main_match(points: Vec<common.Point>, matched: Vec<Option<u64>>) -> Option<u64> {
+    let zero = common.Point { x: 0.0, y: 0.0 }
+    let first: Option<u64> = .None
+    for i in 0..points.len() {
+        if matched[i] is .None { continue }
+        if points[i] == zero { return matched[i] }
+        if first is .None { first = matched[i] }
+    }
+    first
+}
+
+priv fn World.new_monitor_node(mut w: World) -> NodeId {
+    let monitor = w.tree.add(Node { kind: .Monitor })
+    let container = w.tree.add(Node { kind: .Workspaces })
+    let _ = w.tree.bind(container, monitor, .Of(1.0), .Last)
+    monitor
+}
+
+/// The node between a monitor and its workspaces. It is created with the monitor.
+priv fn World.container_in(w: World, monitor: NodeId) -> NodeId { w.tree.at(monitor).children[0] }
+
+priv fn World.move_workspaces(mut w: World, from: NodeId, to: NodeId) {
+    let target = w.container_in(to)
+    let workspaces = w.tree.at(w.container_in(from)).children.clone()
+    for ws in workspaces { let _ = w.tree.bind(ws, target, .Of(1.0), .Last) }
+}
+
+/// Drops the nodes of unplugged screens. Runs at the end of a refresh.
+pub fn World.gc_monitors(mut w: World) {
+    if w.monitors.len() != w.screens.len() { w.rearrange_monitors() }
+}
+
+/// The entry for `s`, which has to be one of `World.screens`.
+priv fn World.monitor_index(mut w: World, s: Screen) -> u64 {
+    let origin = s.origin()
+    if w.monitors.find_index({ m => m.screen.origin() == origin }) is .Some(i) { return i }
+    w.rearrange_monitors()
+    let found = w.monitors.find_index { m => m.screen.origin() == origin }
+    assert found is .Some
+    found ?? 0
+}
+
+/// The parent of all workspaces of the monitor behind `s`.
+pub fn World.workspaces_container(mut w: World, s: Screen) -> NodeId {
+    let i = w.monitor_index(s)
+    w.container_in(w.monitors[i].node)
+}
+
+pub fn World.is_visible(w: World, ws: NodeId) -> bool {
+    let monitor = w.tree.node_monitor(ws) ?? { return false }
+    let i = w.monitors.find_index({ m => m.node == monitor }) ?? { return false }
+    w.monitors[i].visible_workspace is .Some(name) && name == w.tree.at(ws).name
+}
+
+/// Every monitor always shows a workspace, so this makes one visible if none is.
+pub fn World.visible_workspace(mut w: World, s: Screen) -> NodeId {
+    let container = w.workspaces_container(s)
+    for ws in w.tree.at(container).children { if w.is_visible(ws) { return ws } }
+    let stub = w.stub_workspace(s)
+    let shown = w.set_visible_workspace(s, stub)
+    assert shown
+    stub
+}
+
+/// Moves `ws` to the monitor and shows it there. False if the config assigns `ws` to another one.
+pub fn World.set_visible_workspace(mut w: World, s: Screen, ws: NodeId) -> bool {
+    if !w.bind_workspace(s, ws) { return false }
+    let i = w.monitor_index(s)
+    let name: Option<str> = .Some(w.workspace_name(ws))
+    if w.monitors[i].visible_workspace == name { return true }
+    w.monitors[i].prev_visible_workspace = w.monitors[i].visible_workspace.clone()
+    w.monitors[i].visible_workspace = name
+    true
+}
+
+/// Moves `ws` to the monitor. False if the config assigns `ws` to another one.
+pub fn World.bind_workspace(mut w: World, s: Screen, ws: NodeId) -> bool {
+    if !w.is_valid_assignment(ws, s) { return false }
+    let container = w.workspaces_container(s)
+    let _ = w.tree.bind(ws, container, .Of(1.0), .Last)
+    true
+}
+
+priv fn World.is_valid_assignment(w: World, ws: NodeId, s: Screen) -> bool {
+    match w.force_assigned_monitor(ws) { .Some(m) => m.origin() == s.origin(), .None => true }
+}
+
+/// A workspace for a monitor whose visible one was taken away: the previous one, the most recent
+/// one or a new one.
+pub fn World.stub_workspace(mut w: World, s: Screen) -> NodeId {
+    let i = w.monitor_index(s)
+    if w.monitors[i].prev_visible_workspace.clone() is .Some(name) {
+        let prev = w.workspace_or_create(name)
+        let here = w.monitor_of_workspace(prev).origin() == s.origin()
+        if here && !w.is_visible(prev) && w.force_assigned_monitor(prev) is .None { return prev }
+    }
+    // AeroSpace takes the most recent one and crashes if the config assigns it elsewhere.
+    let container = w.workspaces_container(s)
+    for ws in w.tree.at(container).mru {
+        if w.is_valid_assignment(ws, s) { return ws }
+    }
+    let number: u64 = 1
+    loop {
+        let ws = w.workspace_or_create("$number")
+        if w.is_free(ws) { return ws }
+        number += 1
+    }
+}
+
+/// Whether `ws` is empty and nothing in the config says something about it.
+priv fn World.is_free(w: World, ws: NodeId) -> bool {
+    w.tree.is_effectively_empty(ws)
+        && !w.is_visible(ws)
+        && !w.config.persistent_workspaces.contains(w.tree.at(ws).name)
+        && w.force_assigned_monitor(ws) is .None
+}

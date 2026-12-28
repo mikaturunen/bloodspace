@@ -1,6 +1,6 @@
 namespace mac
 
-// These use only the event queue of the shim. `mac.Live` itself needs the user and a real desktop.
+// These call no other app. `mac.Live` itself needs the user and a real desktop.
 
 priv fn every_event() -> Vec<wm.MacEvent> {
     let w = wm.NativeWindow { pid: 42, id: 4_000_000_000 }
@@ -50,5 +50,28 @@ test "events pass through the shim in priority order, without lost or doubled on
         assert drain() == [.Quit, .Request, .Request, .MouseMoved, .AppHidden]
 
         assert next_event(.Some(5)) == .None
+    }
+}
+
+test "text is composed" {
+    provide { Shim } {
+        assert compose("Cafe\u{301} e\u{308} x") == "Caf\u{e9} \u{eb} x"
+        assert compose("Caf\u{e9}") == "Caf\u{e9}"
+        assert compose("") == ""
+    }
+}
+
+test "a missing file is not an unreadable one" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodspace")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let text = dir.join("a.toml")?
+        std.sys.write_text(text, "é = 1")?
+        assert read_text_file(text) == .Text("é = 1")
+        assert read_text_file(dir.join("b.toml")?) == .Missing
+        let binary = dir.join("c.toml")?
+        std.sys.Fs.write(binary, [255, 254])?
+        assert read_text_file(binary) == .Unreadable("not valid UTF-8")
+        assert read_text_file(dir.path()) is .Unreadable(_)
     }
 }

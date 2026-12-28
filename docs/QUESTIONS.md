@@ -58,3 +58,15 @@ Format:
 - Answer: Once. Use `std.mem.take(mut io.stdin)`, so that a second read gives nothing.
 - Based on: `CmdIo.swift`, `CmdStdin.readAll`
 - Changed: nothing
+
+## Q8: Is one normalisation pass enough to settle a tree?
+- Asked by: 1c, 2026-12-28
+- Answer: No. A chain of containers with one child each needs several passes in AeroSpace too. We port that as it is. The property test checks that repeated passes settle and keep every window.
+- Based on: `normalizeContainers.swift`, 1c's property test
+- Changed: nothing
+
+## Q9: What does a command do about stale state after it ran?
+- Asked by: 1b, 2026-12-28
+- Answer: Nothing. `run_shell` resets the closed-windows cache for the commands that need it and refreshes the model after every single command. Tests of a command go through `run_shell`, as upstream's do.
+- Based on: `Shell.swift`, `refresh.swift`, `shouldResetClosedWindowsCache` of every command
+- Changed: `wm/refresh_model.blood`, `wm/shell_run.blood`

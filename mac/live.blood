@@ -32,6 +32,7 @@ pub shareable extern service Shim {
     fn volume_change(kind: i32, percent: i32) = "bs_volume_change"
     fn volume_level() -> f64 = "bs_volume_level"
     fn volume_muted() -> bool = "bs_volume_muted"
+    fn composed(text: [u8]) -> i64 = "bs_composed"
     fn login_session() -> i64 = "bs_login_session"
     fn watch_file(path: [u8]) = "bs_watch_file"
 }
@@ -78,6 +79,18 @@ priv fn next_event(timeout_ms: Option<u64>) -> Option<wm.MacEvent> needs { Shim 
 priv fn post_event(event: wm.MacEvent) needs { Shim } {
     let raw = raw_event(event)
     Shim.post(raw.kind, raw.a, raw.b, std.bytes.of_str(raw.text))
+}
+
+priv fn compose(text: str) -> str needs { Shim } {
+    std.text.from_utf8_lossy(take(Shim.composed(std.bytes.of_str(text))))
+}
+
+priv fn read_text_file(path: str) -> wm.FileText needs { std.sys.Fs } {
+    try { wm.FileText.Text(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Missing,
+        std.sys.IoError { kind, .. } => .Unreadable("$kind"),
+        std.Malformed { .. } => .Unreadable("not valid UTF-8"),
+    }
 }
 
 pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock } {
@@ -145,9 +158,8 @@ pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock
         if id < 0 { .None } else { .Some(id.to_u32()) }
     }
 
-    fn read_file(path: str) -> Option<str> {
-        .Some(std.sys.Fs.read_text(path) ?? { return .None })
-    }
+    fn composed(text: str) -> str { compose(text) }
+    fn read_file(path: str) -> wm.FileText { read_text_file(path) }
     fn write_file(path: str, text: str) -> bool { (try std.sys.Fs.write_atomic(path, text)).is_ok() }
     fn remove_file(path: str) {
         let _ = (try std.sys.Fs.remove(path)).is_ok()

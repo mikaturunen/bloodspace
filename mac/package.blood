@@ -2,7 +2,7 @@
 // package that lists them here.
 Package {
     name: "mac"
-    test_caps: [.Fs]
+    test_caps: [.Env, .Fs]
     deps: [Dep { name: "common" }, Dep { name: "wm" }]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
