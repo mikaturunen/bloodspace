@@ -39,6 +39,9 @@ nothing here says how it feels in daily use.
 8. **A test can interrupt every wait.** The review proved with a ten-line test that a waiting command
    made the first event of a drag count as "not dragged", which moved the window back
    (`wm/mouse_tests.blood`, "a waiting command doesn't make a drag look like a change by an app").
+9. **What must be released can't be forgotten.** Tests of the file watch were refused, because its thread would have
+   kept running after a failed step: `linear value 'w' must be consumed before scope exit` (`native/watch_tests.blood`;
+   reported by its author). Without this it would have been a leak that nobody notices.
 
 ## Where Blood cost us
 
@@ -79,6 +82,10 @@ nothing here says how it feels in daily use.
      several agents this matters: each needs its own worktree, and `tools/e2e.sh` takes turns with `lockf`.
    - A test that ends with `fail Failed { what: ... }` reports only `returned error server_fake.Failed (tag 3)` and not the
      text (`server_fake/docs_tests.blood`; reported by its author).
+   - Mistakes in declarations of macOS functions show late. `blood check` was content while a framework was missing, and
+     only linking failed (`Undefined symbols ... "_SessionGetInfo"`). Nothing compares them with Apple's headers.
+   - `with_pool() { ... }` in a layer is refused when it returns text, with a message about storing closures, while the same call returning
+     a list compiles (`native/system.blood`, `os_version`; reported by its author, not reduced).
    - There is no formatter: `blood fmt` says "formatting is not implemented yet".
 8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect

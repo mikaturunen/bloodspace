@@ -17,7 +17,7 @@ extern service AxProbe {
     @objc("setObject:forKey:") fn put(d: Obj, value: Obj, key: Obj)
 }
 
-priv fn constant(at: std.ffi.Ptr<Obj>) -> Obj needs { AxProbe, Rt } {
+priv fn symbol_value(at: std.ffi.Ptr<Obj>) -> Obj needs { AxProbe, Rt } {
     let o: Option<Obj> = .None
     let _ = AxProbe.load(mut o, at, 8)
     o ?? text("")
@@ -47,7 +47,7 @@ test "an error in a list of values is an absent value or a timeout" {
     provide { Rt, Foundation, AxApi, AxProbe } {
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
-        let list = array([text("a"), constant(AxProbe.null_at()), error_value(AX_CANNOT_COMPLETE), error_value(-25212)])
+        let list = array([text("a"), symbol_value(AxProbe.null_at()), error_value(AX_CANNOT_COMPLETE), error_value(-25212)])
         let values = attrs_of_list(.Some(list))
         assert values.len() == 4
         assert attr_text(values[0]) == .Present("a")
@@ -163,12 +163,12 @@ test "window levels come from the window server's list" {
         let all: Vec<Obj> = []
         for (id, layer) in [(7i64, 0i64), (4_000_000_000, 25), (9, -3)] {
             let d = AxProbe.make_dictionary(AxProbe.ns_dictionary())
-            AxProbe.put(d, number(id), constant(AxProbe.number_at()))
-            AxProbe.put(d, number(layer), constant(AxProbe.layer_at()))
+            AxProbe.put(d, number(id), symbol_value(AxProbe.number_at()))
+            AxProbe.put(d, number(layer), symbol_value(AxProbe.layer_at()))
             all.push(d)
         }
         let nameless = AxProbe.make_dictionary(AxProbe.ns_dictionary())
-        AxProbe.put(nameless, number(8), constant(AxProbe.number_at()))
+        AxProbe.put(nameless, number(8), symbol_value(AxProbe.number_at()))
         all.push(nameless)
         let levels = levels_in(array(all))
         assert levels.len() == 3
