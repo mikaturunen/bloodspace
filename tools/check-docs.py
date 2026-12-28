@@ -11,7 +11,7 @@ It reads the text in backticks, code blocks and links:
 - a link needs its file and its heading
 
 docs/BEHAVIOR.md also needs one row for each deliberate difference in docs/CONFORMANCE.md. They are
-matched by the number of rows that name the same file of ours.
+matched by the number of rows that name the same file of ours, without line numbers.
 """
 import re
 import subprocess
@@ -240,7 +240,7 @@ def missing_differences(conformance, behavior):
     wanted, there = Counter(), Counter()
     for cells in rows(conformance):
         if cells[-1].startswith("deliberate difference"):
-            wanted.update(set(SPAN.findall(cells[-2])))
+            wanted.update({re.sub(r":\d+$", "", file) for file in SPAN.findall(cells[-2])})
     for cells in rows(behavior.partition("\n## Differences from AeroSpace")[2]):
         there.update(set(SPAN.findall(cells[-1])))
     for file in sorted(wanted.keys() | there.keys()):
@@ -253,7 +253,7 @@ def missing_differences(conformance, behavior):
 
 def self_test(src):
     """Every kind of mistake has to be found, and correct text has to pass."""
-    row = "| `A.swift` | x | `wm/tree.blood` | deliberate difference: y |"
+    row = "| `A.swift` | x | `wm/tree.blood:12` | deliberate difference: y |"
     section = "\n## Differences from AeroSpace\n"
     cases = [
         ("a path", "See `wm/no_such_file.blood`.", "doesn't exist"),
