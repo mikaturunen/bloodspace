@@ -1,0 +1,307 @@
+/// Prints windows, workspaces, apps and monitors as `--format` says. A port of `format.swift` and
+/// `formatToJson.swift`.
+namespace wm
+
+/// `Window.title` is only needed if the format prints it, see `World.with_titles`.
+@derive(Eq, Show)
+pub enum FormatObject {
+    Window { node: NodeId, title: str }
+    Workspace(NodeId)
+    App(RunningApp)
+    Monitor(Screen)
+}
+
+@derive(Eq, Show)
+pub enum Primitive { Bool(bool), Int(i64), Str(str) }
+
+/// `unknown_variable` means that the object doesn't have the variable, such as `window-id` for a
+/// workspace. Commands that act on the focus then say that no window is focused.
+@derive(Eq, Show)
+pub struct ExpansionError { pub message: str, pub unknown_variable: bool = false }
+
+const NO_WINDOW_IS_FOCUSED: str = "No window is focused"
+
+pub fn Primitive.kind(p: Primitive) -> str {
+    match p { .Bool(_) => "Bool", .Int(_) => "Int", .Str(_) => "String" }
+}
+
+pub fn Primitive.text(p: Primitive) -> str {
+    match p { .Bool(b) => "$b", .Int(n) => "$n", .Str(s) => s.clone() }
+}
+
+priv fn json_of(p: Primitive) -> Json {
+    match p { .Bool(b) => .Bool(b), .Int(n) => .Int(n), .Str(s) => .Str(s.clone()) }
+}
+
+pub fn FormatObject.kind(o: FormatObject) -> common.ObjectKind {
+    match o {
+        .Window { .. } => .Window,
+        .Workspace(_) => .Workspace,
+        .App(_) => .App,
+        .Monitor(_) => .Monitor,
+    }
+}
+
+/// What commands that act on the focus print for this error.
+pub fn ExpansionError.message_for_focus(e: ExpansionError) -> str {
+    if e.unknown_variable { NO_WINDOW_IS_FOCUSED.clone() } else { e.message.clone() }
+}
+
+/// The windows with their titles, which are read from macOS only if `format` prints them.
+pub fn World.with_titles(w: World, windows: Vec<NodeId>, format: Vec<common.FormatToken>)
+    -> Vec<FormatObject> needs { Mac } {
+    let titles: Vec<str> = if format.contains(.Var(.WindowTitle)) { w.titles(windows) } else {
+        Vec.filled(windows.len(), "")
+    }
+    let out: Vec<FormatObject> = []
+    for i in 0..windows.len() { out.push(.Window { node: windows[i], title: titles[i].clone() }) }
+    out
+}
+
+/// `""` for a window without a title or of an app that doesn't answer.
+pub fn World.titles(w: World, windows: Vec<NodeId>) -> Vec<str> needs { Mac } {
+    let requests: Vec<AxRequest> = windows.map { x => AxRequest.Title(w.native_window(x)) }
+    let replies = Mac.read(requests, .Uninterrupted) ?? []
+    let out: Vec<str> = []
+    for i in 0..windows.len() {
+        out.push(if replies.get_view(i) is .Some(.Title(t)) { t.clone() } else { "" })
+    }
+    out
+}
+
+/// The value of one variable. A window also has the variables of its app, workspace and monitor, and
+/// a workspace has those of its monitor.
+pub fn World.expand_format_var(mut w: World, v: common.FormatVar, o: FormatObject)
+    -> Result<Primitive, ExpansionError> {
+    match (o, v.object()) {
+        (.Window { node, title }, .Window) => .Ok(w.window_var(v, node, title)),
+        (.Window { node, .. }, .Workspace) => match w.tree.node_workspace(node) {
+            .Some(ws) => .Ok(w.workspace_var(v, ws)),
+            .None => .Ok(.Str("NULL-WORKSPACE")),
+        },
+        (.Window { node, .. }, .Monitor) => match w.monitor_of_node(node) {
+            .Some(s) => .Ok(w.monitor_var(v, s)),
+            .None => .Ok(.Str("NULL-MONITOR")),
+        },
+        (.Window { node, .. }, .App) => .Ok(app_var(v, w.app_or_unknown(node))),
+        (.Workspace(ws), .Workspace) => .Ok(w.workspace_var(v, ws)),
+        (.Workspace(ws), .Monitor) => .Ok(w.monitor_var(v, w.monitor_of_workspace(ws))),
+        (.App(a), .App) => .Ok(app_var(v, a)),
+        (.Monitor(s), .Monitor) => .Ok(w.monitor_var(v, s)),
+        _ => .Err(ExpansionError {
+            message: unknown_interpolation_variable(common.format_var_name(v), o)
+            unknown_variable: true
+        }),
+    }
+}
+
+/// The app of a window. The fallback is for an app that is gone but still has a window in the tree.
+pub fn World.app_or_unknown(w: World, window: NodeId) -> RunningApp {
+    w.app_of(window) ?? RunningApp {
+        pid: w.tree.at(window).window.pid
+        bundle_id: .None
+        name: .None
+        exec_path: .None
+        bundle_path: .None
+        policy: .Regular
+        hidden: false
+    }
+}
+
+priv fn World.window_var(w: World, v: common.FormatVar, node: NodeId, title: str) -> Primitive {
+    let data = w.tree.at(node).window.clone()
+    match v {
+        .WindowId => .Int(data.id.raw.to_i64()),
+        .WindowIdNative => .Int(data.native_id.to_i64()),
+        .WindowIsFullscreen => .Bool(data.fullscreen),
+        .WindowTitle => .Str(title.clone()),
+        _ => .Str(w.window_layout_text(node)),
+    }
+}
+
+priv fn World.window_layout_text(w: World, node: NodeId) -> str {
+    let parent = w.tree.at(node).parent ?? { return "NULL-PARENT" }
+    match w.tree.at(parent).kind {
+        .Floating => common.LayoutDescription.Floating.raw(),
+        .Fullscreen => "macos_native_fullscreen",
+        .HiddenApps => "macos_native_window_of_hidden_app",
+        .Minimized => "macos_native_minimized",
+        .Popup => "NULL-WINDOW-LAYOUT",
+        _ => layout_text(w.tree.at(parent).tiling),
+    }
+}
+
+priv fn layout_text(t: TilingData) -> str {
+    let layout: common.LayoutDescription = match (t.layout, t.orientation) {
+        (.Tiles, .H) => .HTiles,
+        (.Tiles, .V) => .VTiles,
+        (.Accordion, .H) => .HAccordion,
+        (.Accordion, .V) => .VAccordion,
+    }
+    layout.raw()
+}
+
+priv fn World.workspace_var(mut w: World, v: common.FormatVar, ws: NodeId) -> Primitive {
+    match v {
+        .WorkspaceIsFocused => .Bool(w.global_focus().workspace == ws),
+        .WorkspaceIsVisible => .Bool(w.is_visible(ws)),
+        .WorkspaceRootContainerLayout => {
+            let root = w.root_tiling_container(ws)
+            .Str(layout_text(w.tree.at(root).tiling))
+        },
+        _ => .Str(w.workspace_name(ws)),
+    }
+}
+
+priv fn World.monitor_var(w: World, v: common.FormatVar, s: Screen) -> Primitive {
+    match v {
+        .MonitorAppkitNsscreenScreensId => .Int(s.appkit_id.to_i64()),
+        .MonitorName => .Str(s.name.clone()),
+        .MonitorIsMain => .Bool(s.is_main),
+        _ => match w.monitor_id(s) {
+            .Some(id) => .Int(id.to_i64()),
+            .None => .Str("NULL-MONITOR-ID"),
+        },
+    }
+}
+
+priv fn text_or(s: Option<str>, fallback: str) -> Primitive {
+    match s { .Some(text) => .Str(text.clone()), .None => .Str(fallback.clone()) }
+}
+
+priv fn app_var(v: common.FormatVar, a: RunningApp) -> Primitive {
+    match v {
+        .AppBundleId => text_or(a.bundle_id, "NULL-APP-BUNDLE-ID"),
+        .AppName => text_or(a.name, "NULL-APP-NAME"),
+        .AppExecPath => text_or(a.exec_path, "NULL-APP-EXEC-PATH"),
+        .AppBundlePath => text_or(a.bundle_path, "NULL-APP-BUNDLE-PATH"),
+        _ => .Int(a.pid.to_i64()),
+    }
+}
+
+priv fn unknown_interpolation_variable(variable: str, o: FormatObject) -> str {
+    let names = std.text.join(common.available_vars(o.kind()), "\n")
+    "Unknown interpolation variable '$variable'. Possible values:\n${common.prepend_lines(names, "  ")}"
+}
+
+/// One line per object, with the cells before `%{right-padding}` aligned. Or all errors of the first
+/// object that has some.
+pub fn World.format(mut w: World, objects: Vec<FormatObject>, format: Vec<common.FormatToken>)
+    -> Result<Vec<str>, Vec<ExpansionError>> {
+    let rows: Vec<Vec<str>> = []
+    for o in objects { rows.push(w.format_cells(o, format)?) }
+    .Ok(align_cells(rows))
+}
+
+/// Every cell but the last gets padded.
+priv fn World.format_cells(mut w: World, o: FormatObject, format: Vec<common.FormatToken>)
+    -> Result<Vec<str>, Vec<ExpansionError>> {
+    let cells: Vec<str> = []
+    let cell: str = ""
+    let errors: Vec<ExpansionError> = []
+    for token in format {
+        match token {
+            .RightPadding => cells.push(std.mem.replace(mut cell, "")),
+            .Literal(text) => cell.push(text),
+            .Newline => cell.push("\n"),
+            .Tab => cell.push("\t"),
+            .Var(v) => match w.expand_format_var(v, o) {
+                .Ok(value) => cell.push(value.text()),
+                .Err(e) => errors.push(e.clone()),
+            },
+        }
+    }
+    cells.push(cell)
+    if errors.is_empty() { .Ok(cells) } else { .Err(errors) }
+}
+
+priv fn align_cells(rows: Vec<Vec<str>>) -> Vec<str> {
+    let widths: Vec<u64> = []
+    for row in rows {
+        for i in 0..row.len() {
+            let width = std.text.grapheme_count(row[i])
+            if i == widths.len() { widths.push(width) } else { widths[i] = std.num.max(widths[i], width) }
+        }
+    }
+    let lines: Vec<str> = []
+    for row in rows {
+        let line: str = ""
+        for i in 0..row.len() {
+            line.push(row[i])
+            if i + 1 == row.len() { continue }
+            for _ in std.text.grapheme_count(row[i])..widths[i] { line.push(" ") }
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+/// An array with one JSON object per object. `ignore_right_padding` is for the default formats.
+pub fn World.format_to_json(
+    mut w: World,
+    objects: Vec<FormatObject>,
+    format: Vec<common.FormatToken>,
+    ignore_right_padding: bool,
+) -> Result<str, str> {
+    let items: Vec<Json> = []
+    for o in objects {
+        let fields: Vec<JsonField> = []
+        for token in format {
+            match token {
+                .Literal(_) => {},
+                .Newline => set_field(mut fields, "newline", .Str("\n")),
+                .Tab => set_field(mut fields, "tab", .Str("\t")),
+                .RightPadding => if !ignore_right_padding {
+                    return .Err("'right-padding' interpolation variable cannot be expanded")
+                },
+                .Var(v) => match w.expand_format_var(v, o) {
+                    .Ok(value) => set_field(mut fields, common.format_var_name(v), json_of(value)),
+                    .Err(e) => return .Err(e.message.clone()),
+                },
+            }
+        }
+        items.push(.Dict(fields))
+    }
+    .Ok(Json.Array(items).pretty())
+}
+
+priv fn set_field(mut fields: Vec<JsonField>, key: str, move value: Json) {
+    match fields.find_index({ f => f.key == key }) {
+        .Some(i) => fields[i].value = value,
+        .None => fields.push(json_field(key, value)),
+    }
+}
+
+/// Prints `objects` for a list command. `format` comes from `format_or_default`.
+pub fn World.print_objects(
+    mut w: World,
+    objects: Vec<FormatObject>,
+    output: common.Output,
+    format: Vec<common.FormatToken>,
+    mut io: CmdIo,
+) -> i32 {
+    if output.json {
+        return match w.format_to_json(objects, format, output.format.is_empty()) {
+            .Ok(json) => {
+                io.out.push(json.clone())
+                common.EXIT_OK
+            },
+            .Err(message) => io.fail(message),
+        }
+    }
+    match w.format(objects, format) {
+        .Ok(lines) => {
+            io.out.append_cloned(lines)
+            common.EXIT_OK
+        },
+        .Err(errors) => io.fail(common.join_errors([e.message.clone() for e in errors])),
+    }
+}
+
+/// The format of a list command. `default` is the one without `--format` and has to be valid.
+pub fn format_or_default(output: common.Output, default: str) -> Vec<common.FormatToken> {
+    if !output.format.is_empty() { return output.format.clone() }
+    let parsed = common.parse_format(default)
+    assert parsed.is_ok()
+    match parsed { .Ok(tokens) => tokens.clone(), .Err(_) => [] }
+}
