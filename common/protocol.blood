@@ -1,0 +1,232 @@
+/// Messages between the client and the server. Each side first sends the protocol version as four
+/// bytes, then messages. A message is its length as four bytes and then JSON.
+namespace common
+
+pub const PROTOCOL_VERSION: u32 = 1
+
+/// Variables that give a command its window or workspace, and that callbacks get. Each also exists
+/// under its AeroSpace name, see `legacy_env_name`.
+pub const ENV_WINDOW_ID: str = "BLOODSPACE_WINDOW_ID"
+pub const ENV_WORKSPACE: str = "BLOODSPACE_WORKSPACE"
+pub const ENV_FOCUSED_WORKSPACE: str = "BLOODSPACE_FOCUSED_WORKSPACE"
+pub const ENV_PREV_WORKSPACE: str = "BLOODSPACE_PREV_WORKSPACE"
+
+/// `AEROSPACE_WINDOW_ID` for `BLOODSPACE_WINDOW_ID`.
+pub fn legacy_env_name(name: str) -> str { name.replace("BLOODSPACE_", "AEROSPACE_") }
+
+/// Looks a variable up under its own name and then under the AeroSpace name.
+pub fn env_value(name: str, lookup: str -> Option<str>) -> Option<str> {
+    if lookup(name) is .Some(v) { return .Some(v.clone()) }
+    lookup(legacy_env_name(name))
+}
+
+pub fn socket_path(user: str) -> str { "/tmp/bloodspace-$user.sock" }
+
+/// What the client sends. `.None` for `window_id` or `workspace` means that the field is missing,
+/// and `.Some(.None)` that it is null.
+@derive(Eq, Show)
+pub struct ClientRequest {
+    pub args: Vec<str>
+    pub stdin: str = ""
+    pub window_id: Option<Option<WindowId>> = .Some(.None)
+    pub workspace: Option<Option<str>> = .Some(.None)
+}
+
+@derive(Eq, Show)
+pub struct ServerAnswer {
+    pub exit_code: i32
+    pub stdout: str = ""
+    pub stderr: str = ""
+    pub server_version_and_hash: str
+}
+
+/// An event for a subscriber. Only the fields that are present are sent.
+@derive(Eq, Show)
+pub struct EventMessage {
+    pub event: EventType
+    pub window_id: Option<WindowId> = .None
+    pub workspace: Option<str> = .None
+    pub prev_workspace: Option<str> = .None
+    /// 1-based.
+    pub monitor_id: Option<u64> = .None
+    pub app_bundle_id: Option<str> = .None
+    pub app_name: Option<str> = .None
+    pub mode: Option<str> = .None
+    pub binding: Option<str> = .None
+}
+
+// The texts that Swift gives for these errors, which clients of AeroSpace see.
+priv const MISSING: str = "The data couldn’t be read because it is missing."
+priv const WRONG_FORMAT: str = "The data couldn’t be read because it isn’t in the correct format."
+
+pub fn ClientRequest.encode(r: ClientRequest) -> str {
+    let out: Vec<str> = [
+        "\"args\":${std.json.encode(r.args)}",
+        "\"stdin\":${std.json.encode(r.stdin)}",
+    ]
+    if r.window_id is .Some(id) {
+        out.push("\"windowId\":${if id is .Some(w) { "${w.raw}" } else { "null" }}")
+    }
+    if r.workspace is .Some(name) {
+        out.push("\"workspace\":${if name is .Some(n) { std.json.encode(n) } else { "null" }}")
+    }
+    object(out)
+}
+
+/// Ignores unknown fields.
+pub fn ClientRequest.decode(json: [u8]) -> Result<ClientRequest, str> {
+    let root = parse_object(json)?
+    let args: Vec<str> = []
+    match required(root, "args")? {
+        .List { items } => {
+            for i in 0..items.len() { args.push(text(items.get(i))?) }
+        }
+        _ => { return .Err(WRONG_FORMAT.clone()) }
+    }
+    let stdin = text(required(root, "stdin")?)?
+    let window_id: Option<Option<WindowId>> = match root.get_view("windowId") {
+        .None => .None
+        .Some(.Null) => .Some(.None)
+        .Some(v) => .Some(.Some(WindowId { raw: unsigned(v)? }))
+    }
+    let workspace: Option<Option<str>> = match root.get_view("workspace") {
+        .None => .None
+        .Some(.Null) => .Some(.None)
+        .Some(v) => .Some(.Some(text(v)?))
+    }
+    .Ok(ClientRequest { args, stdin, window_id, workspace })
+}
+
+pub fn ServerAnswer.encode(a: ServerAnswer) -> str {
+    object([
+        "\"exitCode\":${a.exit_code}",
+        "\"serverVersionAndHash\":${std.json.encode(a.server_version_and_hash)}",
+        "\"stderr\":${std.json.encode(a.stderr)}",
+        "\"stdout\":${std.json.encode(a.stdout)}",
+    ])
+}
+
+pub fn ServerAnswer.decode(json: [u8]) -> Result<ServerAnswer, str> {
+    let root = parse_object(json)?
+    let .Some(code) = required(root, "exitCode")?.as_i64() else { return .Err(WRONG_FORMAT.clone()) }
+    if code < std.i32.MIN.to_i64() || code > std.i32.MAX.to_i64() { return .Err(WRONG_FORMAT.clone()) }
+    .Ok(ServerAnswer {
+        exit_code: code.to_i32()
+        stdout: text(required(root, "stdout")?)?
+        stderr: text(required(root, "stderr")?)?
+        server_version_and_hash: text(required(root, "serverVersionAndHash")?)?
+    })
+}
+
+/// The keys are sorted.
+pub fn EventMessage.encode(e: EventMessage) -> str {
+    let out: Vec<str> = ["\"_event\":\"${e.event.raw()}\""]
+    push_text(mut out, "appBundleId", e.app_bundle_id)
+    push_text(mut out, "appName", e.app_name)
+    push_text(mut out, "binding", e.binding)
+    push_text(mut out, "mode", e.mode)
+    if e.monitor_id is .Some(id) { out.push("\"monitorId\":$id") }
+    push_text(mut out, "prevWorkspace", e.prev_workspace)
+    if e.window_id is .Some(id) { out.push("\"windowId\":${id.raw}") }
+    push_text(mut out, "workspace", e.workspace)
+    object(out)
+}
+
+pub fn EventMessage.decode(json: [u8]) -> Result<EventMessage, str> {
+    let root = parse_object(json)?
+    let kind = text(required(root, "_event")?)?
+    let .Ok(event) = parse_raw(kind, EventType.all(), { t => t.raw() }) else {
+        return .Err(WRONG_FORMAT.clone())
+    }
+    let window: Option<WindowId> = match optional_unsigned(root, "windowId")? {
+        .Some(id) => .Some(WindowId { raw: id })
+        .None => .None
+    }
+    .Ok(EventMessage {
+        event
+        window_id: window
+        workspace: optional_text(root, "workspace")?
+        prev_workspace: optional_text(root, "prevWorkspace")?
+        monitor_id: optional_unsigned(root, "monitorId")?
+        app_bundle_id: optional_text(root, "appBundleId")?
+        app_name: optional_text(root, "appName")?
+        mode: optional_text(root, "mode")?
+        binding: optional_text(root, "binding")?
+    })
+}
+
+priv fn object(fields: Vec<str>) -> str { "{${std.text.join(fields, ",")}}" }
+
+priv fn push_text(mut out: Vec<str>, key: str, value: Option<str>) {
+    if value is .Some(v) { out.push("\"$key\":${std.json.encode(v)}") }
+}
+
+priv fn parse_object(json: [u8]) -> Result<std.json.Value, str> {
+    match try std.json.Value.parse_bytes(json) {
+        .Ok(v) if v is .Object { .. } => .Ok(v.clone())
+        _ => .Err(WRONG_FORMAT.clone())
+    }
+}
+
+/// Null counts as missing.
+priv fn required(root: std.json.Value, key: str) -> Result<std.json.Value, str> {
+    match root.get_view(key) {
+        .None | .Some(.Null) => .Err(MISSING.clone())
+        .Some(v) => .Ok(v.to_owned())
+    }
+}
+
+priv fn text(v: std.json.Value) -> Result<str, str> {
+    match v.as_str() { .Some(s) => .Ok(s.clone()), .None => .Err(WRONG_FORMAT.clone()) }
+}
+
+priv fn unsigned(v: std.json.Value) -> Result<u64, str> {
+    match v.as_u64() { .Some(n) => .Ok(n), .None => .Err(WRONG_FORMAT.clone()) }
+}
+
+priv fn optional_text(root: std.json.Value, key: str) -> Result<Option<str>, str> {
+    match root.get_view(key) {
+        .None | .Some(.Null) => .Ok(.None)
+        .Some(v) => .Ok(.Some(text(v)?))
+    }
+}
+
+priv fn optional_unsigned(root: std.json.Value, key: str) -> Result<Option<u64>, str> {
+    match root.get_view(key) {
+        .None | .Some(.Null) => .Ok(.None)
+        .Some(v) => .Ok(.Some(unsigned(v)?))
+    }
+}
+
+/// Four bytes in the byte order of the machine, which is little-endian on Apple Silicon.
+pub fn encode_u32(n: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(4)
+    out.push_u32_le(n)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `.None` unless there are exactly four bytes.
+pub fn decode_u32(bytes: [u8]) -> Option<u32> {
+    if bytes.len() == 4 { .Some(std.bytes.load_u32_le(bytes, 0)) } else { .None }
+}
+
+/// A message with its length in front.
+pub fn frame(payload: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(payload.len() + 4)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_str(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The client's check of the version that the server sent.
+pub fn check_server_version(server: u32) -> Result<(), str> {
+    if server == PROTOCOL_VERSION { return .Ok(()) }
+    .Err(
+        """
+        Client SOCKET_PROTOCOL_VERSION: $PROTOCOL_VERSION
+        Server SOCKET_PROTOCOL_VERSION: $server
+
+        The client and server versions are incompatible. (Potential fix: restart Bloodspace)
+        """,
+    )
+}

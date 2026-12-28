@@ -183,3 +183,63 @@ pub fn DirectionOrDfs.all() -> Vec<DirectionOrDfs> {
 pub fn DirectionOrDfs.raw(v: DirectionOrDfs) -> str {
     match v { .Direction(d) => d.raw(), .Dfs(d) => d.raw() }
 }
+
+/// The command's name, as in `cmd_names`.
+pub fn CmdArgs.name(args: CmdArgs) -> str {
+    match args {
+        .BalanceSizes => "balance-sizes"
+        .Close { .. } => "close"
+        .CloseAllWindowsButCurrent { .. } => "close-all-windows-but-current"
+        .Config(_) => "config"
+        .DebugWindows => "debug-windows"
+        .Echo { .. } => "echo"
+        .Enable { .. } => "enable"
+        .Eval { .. } => "eval"
+        .ExecAndForget { .. } => "exec-and-forget"
+        .False => "false"
+        .FlattenWorkspaceTree => "flatten-workspace-tree"
+        .Focus(_) => "focus"
+        .FocusBackAndForth => "focus-back-and-forth"
+        .FocusMonitor { .. } => "focus-monitor"
+        .Fullscreen { .. } => "fullscreen"
+        .JoinWith { .. } => "join-with"
+        .Layout(_) => "layout"
+        .ListApps { .. } => "list-apps"
+        .ListExecEnvVars => "list-exec-env-vars"
+        .ListModes { .. } => "list-modes"
+        .ListMonitors { .. } => "list-monitors"
+        .ListWindows { .. } => "list-windows"
+        .ListWorkspaces { .. } => "list-workspaces"
+        .MacosNativeFullscreen { .. } => "macos-native-fullscreen"
+        .MacosNativeMinimize => "macos-native-minimize"
+        .Mode { .. } => "mode"
+        .Move(_) => "move"
+        .MoveMouse { .. } => "move-mouse"
+        .MoveNodeToMonitor { .. } => "move-node-to-monitor"
+        .MoveNodeToWorkspace { .. } => "move-node-to-workspace"
+        .MoveWorkspaceToMonitor { .. } => "move-workspace-to-monitor"
+        .QuitServer => "quit-server"
+        .ReloadConfig { .. } => "reload-config"
+        .Resize { .. } => "resize"
+        .RunCallback { .. } => "run-callback"
+        .Split { .. } => "split"
+        .Subscribe { .. } => "subscribe"
+        .SummonWorkspace { .. } => "summon-workspace"
+        .Swap { .. } => "swap"
+        .Test(_) => "test"
+        .TestNot(_) => "test-not"
+        .TriggerBinding { .. } => "trigger-binding"
+        .True => "true"
+        .Volume { .. } => "volume"
+        .Workspace { .. } => "workspace"
+        .WorkspaceBackAndForth => "workspace-back-and-forth"
+    }
+}
+
+/// The command as text, for messages. A deprecated name becomes the current one.
+pub fn Cmd.text(cmd: Cmd) -> str {
+    if cmd.args is .ExecAndForget(script) { return "exec-and-forget $script" }
+    let words: Vec<str> = [cmd.args.name()]
+    for a in cmd.raw { words.push(a.clone()) }
+    join_args(words)
+}

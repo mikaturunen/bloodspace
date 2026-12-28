@@ -705,7 +705,7 @@ test "parse_cmd accepts any words" {
     verify.property(seed: 1, trials: 4000) { mut t =>
         let line = random_line(mut t)
         match common.parse_cmd(line) {
-            .Cmd(cmd) => cmd.raw == line.slice(1, line.len())
+            .Cmd(cmd) => cmd.raw == line.slice(1, line.len()) && cmd.args.name() == line[0]
             .Help(text) => text != ""
             .Failure { message, exit_code } => message != "" && exit_code == common.EXIT_FAIL
         }
