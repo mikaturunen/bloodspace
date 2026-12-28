@@ -144,5 +144,5 @@ Format:
 ## Q22: What happens to a window title that contains half a surrogate pair?
 - Asked by: 6b, 2026-12-28
 - Answer: The lone half becomes U+FFFD and the rest of the title stays. The Objective-C layer made the whole title empty by mistake.
-- Based on: what 6b measured in small programs; AeroSpace gets such a title through the same replacement
+- Based on: small programs by 6b for the conversion itself. That AeroSpace shows the same is expected from how its language converts text, and not run
 - Changed: the text conversion in `native/ax_api.blood`
