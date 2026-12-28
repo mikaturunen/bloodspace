@@ -100,9 +100,15 @@ quietly plutil -replace CFBundleVersion -string "${version%%-*}" "$plist"
 quietly plutil -replace BloodspaceGitHash -string "$hash" "$plist"
 quietly plutil -lint "$plist"
 oldest=$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")
+# macOS draws an app the way it did for the SDK that is stamped into it, so an old one changes its look.
+installed_sdk=$(xcrun --show-sdk-version) || die "can't find the macOS SDK"
+stamp() { otool -l "$1" | awk -v key="$2" '$1 == "cmd" { found = $2 == "LC_BUILD_VERSION" } found && $1 == key { print $2 }'; }
 for program in "$tmp/client" "$app/Contents/MacOS/Bloodspace" "$app/Contents/MacOS/remove-login-item"; do
-  [ "$(otool -l "$program" | awk '$1 == "minos" { print $2 }')" = "$oldest" ] ||
+  [ "$(stamp "$program" minos)" = "$oldest" ] ||
     die "${program##*/} isn't built for macOS $oldest, the oldest version that Info.plist allows"
+  sdk=$(stamp "$program" sdk)
+  [ -n "$sdk" ] && [ "$(printf '%s\n' "$installed_sdk" "$sdk" | sort -V | head -1)" = "$installed_sdk" ] ||
+    die "${program##*/} is stamped with the macOS SDK ${sdk:-(none)}, older than the installed $installed_sdk"
 done
 
 cp "$tmp/client" "$stage/bin/bloodspace"

@@ -16,16 +16,3 @@ layer UnfinishedAx: native.Ax {
     fn close_window(_w: wm.NativeWindow) {}
     fn focus_window(_w: wm.NativeWindow, _app_only: bool) {}
 }
-
-layer UnfinishedUi: native.Ui {
-    fn set_tray(_tray: wm.Tray) {}
-    fn show_message(_title: str, _body: str, _has_warnings: bool) {}
-    fn show_secure_input(_on: bool) {}
-    fn show_volume(_level: f64, _muted: bool) {}
-    fn set_start_at_login(_on: bool) {}
-    fn open_in_editor(_path: str) {}
-    fn ask_to_restore() -> bool { false }
-    fn wait_for_accessibility() -> bool { false }
-    fn is_running(_bundle_id: str) -> bool { false }
-    fn show_error(_text: str) {}
-}

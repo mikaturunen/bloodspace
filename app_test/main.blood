@@ -18,7 +18,7 @@ extern service TestCalls {
 fn say(text: str) needs { std.sys.Stdio } { let _ = (try std.sys.Stdio.write_out("$text\n")).is_ok() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, native.HostFfi, native.SystemFfi, TestCalls } {
+    provide { std.sys.Host, native.HostFfi, native.SystemFfi, native.UiKit, native.Foundation, TestCalls } {
         native.do_nothing_on(native.SIGPIPE)
         let args = std.os.args()
         if native.watchdog_args(args) is .Some(watchdog) { return be_watchdog(watchdog) }
@@ -29,7 +29,7 @@ pub fn main() -> u8 {
         if args[0] == "messages" { return print_messages() }
         let hub = native.Hub.new()
         let outbox = native.Outbox.new()
-        native.run_host(hub, outbox, TestCalls.on_core(), .None, 1.0)
+        native.run_host(hub, outbox, TestCalls.on_core(), { => native.ui_main_menu() }, 1.0)
         native.Hub.release(move hub)
         native.Outbox.release(move outbox)
         1

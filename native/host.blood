@@ -63,10 +63,11 @@ priv struct HostState { hub: Hub, outbox: Outbox, status: Shared<Atomic<i32>>, l
 /// What the core's thread gets: `CoreStart.take` makes it from the thread's argument, and `finish` takes it.
 pub struct CoreStart { pub hub: Hub, pub outbox: Outbox, priv host: Obj, priv status: Shared<Atomic<i32>> }
 
-/// Runs the app and returns only if it can't start. `core` is the exported function for the core's thread.
-/// It needs the main thread.
+/// Runs the app on the main thread and returns only if it can't start. `core` is the exported function for the core's
+/// thread. `make_menu` runs once the application object exists: whoever asks AppKit for that object earlier gets one of
+/// AppKit's own class, which ends without waiting for the core.
 pub fn run_host(
-    hub: Hub, outbox: Outbox, core: std.ffi.CFn<fn(u64) -> u64>, menu: Option<Obj>, limit_s: f64,
+    hub: Hub, outbox: Outbox, core: std.ffi.CFn<fn(u64) -> u64>, make_menu: () -> Obj, limit_s: f64,
 ) needs { Rt, Threads, HostKit, HostSys, std.sys.Stdio } {
     let _ = Rt.pool_push()
     let app_class = define_class(c"NSApplication", c"BSApplication", [
@@ -74,7 +75,7 @@ pub fn run_host(
     ]) ?? { return }
     let app = HostKit.shared_app(app_class)
     let _ = HostKit.set_policy(app, NO_DOCK_ICON)
-    if menu is .Some(m) { HostKit.set_menu(app, m) }
+    HostKit.set_menu(app, make_menu())
     // It lives as long as the process.
     let host = Rt.make(define_delegate() ?? { return })
     let status = Shared.new_atomic<i32>(0)
