@@ -1,7 +1,28 @@
 /// The `list-exec-env-vars` command.
 namespace wm
 
-pub fn run_list_exec_env_vars(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("list-exec-env-vars: not implemented yet")
+pub fn run_list_exec_env_vars(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let _ = cmd.stdin
+    let vars = child_env(w.config, env)
+    vars.for_each { name, value => io.out.push("$name=$value") }
+    common.EXIT_OK
+}
+
+/// The environment of a program that a command starts: the one from the config, and the window or
+/// workspace that the command acts on.
+pub fn child_env(c: Config, env: CmdEnv) -> Map<str, str> {
+    let vars = c.exec_env.clone()
+    if env.window is .Some(id) { set_child_var(mut vars, common.ENV_WINDOW_ID, .Some("${id.raw}")) }
+    if env.workspace is .Some(name) { set_child_var(mut vars, common.ENV_WORKSPACE, .Some(name.clone())) }
+    vars
+}
+
+/// Sets or removes a variable under its own name and under its AeroSpace name.
+pub fn set_child_var(mut vars: Map<str, str>, name: str, value: Option<str>) {
+    for key in [name.clone(), common.legacy_env_name(name)] {
+        match value {
+            .Some(v) => vars.insert(key.clone(), v.clone()),
+            .None => { let _ = vars.shift_remove(key) },
+        }
+    }
 }

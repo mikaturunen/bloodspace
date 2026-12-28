@@ -2,6 +2,16 @@
 namespace wm
 
 pub fn run_volume(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("volume: not implemented yet")
+    let _ = (w.enabled, env.window)
+    let .Volume { action, gui } = cmd.args else { return io.fail("volume: wrong arguments") }
+    let change: AudioChange = match action {
+        .Up => .Up,
+        .Down => .Down,
+        .MuteToggle => .MuteToggle,
+        .MuteOn => .MuteOn,
+        .MuteOff => .MuteOff,
+        .Set(percent) => .Set(percent),
+    }
+    Mac.change_volume(change, gui)
+    common.EXIT_OK
 }

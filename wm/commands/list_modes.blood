@@ -1,7 +1,22 @@
 /// The `list-modes` command.
 namespace wm
 
-pub fn run_list_modes(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("list-modes: not implemented yet")
+pub fn run_list_modes(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let _ = env.window
+    let .ListModes { current, count, json } = cmd.args else {
+        return io.fail("list-modes: wrong arguments")
+    }
+    let active = w.mode.clone().unwrap_or(MAIN_MODE.clone())
+    let modes: Vec<str> = if current { [active] } else { w.config.modes.keys() }
+    modes.sort()
+    if count {
+        io.out.push("${modes.len()}")
+    } else if json {
+        let items: Vec<Json> = []
+        for m in modes { items.push(.Dict([json_field("mode-id", .Str(m.clone()))])) }
+        io.out.push(Json.Array(items).pretty())
+    } else {
+        io.out.append_move(modes)
+    }
+    common.EXIT_OK
 }

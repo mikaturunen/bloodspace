@@ -1,7 +1,53 @@
 /// The `list-workspaces` command.
 namespace wm
 
-pub fn run_list_workspaces(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("list-workspaces: not implemented yet")
+const WORKSPACES_FORMAT: str = "%{workspace}"
+
+pub fn run_list_workspaces(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo)
+    -> i32 needs { Mac } {
+    let _ = env.window
+    let .ListWorkspaces { filter, output } = cmd.args else {
+        return io.fail("list-workspaces: wrong arguments")
+    }
+    let found = w.all_workspaces()
+    if filter.visible is .Some(visible) { found.retain { ws => w.is_visible(ws) == visible } }
+    if !filter.monitors.is_empty() {
+        let corners = w.resolve_monitor_ids(filter.monitors, mut io) ?? { return common.EXIT_FAIL }
+        found.retain { ws => corners.contains(w.monitor_of_workspace(ws).origin()) }
+    }
+    if filter.empty is .Some(empty) {
+        found.retain { ws => w.tree.is_effectively_empty(ws) == empty }
+    }
+    if output.count {
+        io.out.push("${found.len()}")
+        return common.EXIT_OK
+    }
+    let objects: Vec<FormatObject> = []
+    for ws in found { objects.push(.Workspace(ws)) }
+    w.print_objects(objects, output, format_or_default(output, WORKSPACES_FORMAT), mut io)
+}
+
+/// The top left corners of the monitors, which identify them. `.None` after an error message.
+pub fn World.resolve_monitor_ids(mut w: World, ids: Vec<common.MonitorId>, mut io: CmdIo)
+    -> Option<Vec<common.Point>> needs { Mac } {
+    let out: Vec<common.Point> = []
+    for id in ids {
+        match id {
+            .Focused => {
+                let ws = w.global_focus().workspace
+                out.push(w.monitor_of_workspace(ws).origin())
+            },
+            .Mouse => out.push(w.screen_near(Mac.mouse_location()).origin()),
+            .All => for s in w.screens { out.push(s.origin()) },
+            .Index(i) => {
+                let sorted = w.sorted_screens()
+                if i < 0 || i >= sorted.len().to_i64() {
+                    io.err.push("Invalid monitor ID: ${i + 1}")
+                    return .None
+                }
+                out.push(sorted[i.to_u64()].origin())
+            },
+        }
+    }
+    .Some(out)
 }

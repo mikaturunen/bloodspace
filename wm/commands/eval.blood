@@ -2,6 +2,13 @@
 namespace wm
 
 pub fn run_eval(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("eval: not implemented yet")
+    let .Eval(expr) = cmd.args else { return io.fail("eval: wrong arguments") }
+    match parse_shell(expr, ShellRules {}) {
+        .Shell(sh) => run_shell(mut w, sh, env, mut io),
+        .Help(_) => io.fail("--help is not supported inside eval command"),
+        .Failure { message, exit_code } => {
+            io.err.push(message.clone())
+            exit_code
+        },
+    }
 }
