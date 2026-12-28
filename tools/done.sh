@@ -8,7 +8,9 @@ gap() { echo "GAP: $*"; gaps=$((gaps + 1)); }
 stubs=$(grep -rl 'not implemented yet' --include='*.blood' --include='*.m' . 2>/dev/null | grep -v '/\.')
 [ -z "$stubs" ] || gap "$(echo "$stubs" | wc -l | tr -d ' ') files still say 'not implemented yet'"
 for d in common wm mac server app server_fake cli; do [ -d "$d" ] || gap "package $d is missing"; done
-[ -f app/main.m ] || gap "app/main.m is missing"
+foreign=$(git ls-files -co --exclude-standard | grep -E '\.(m|mm|c|cc|cpp|h|swift)$' | while read -r f; do [ ! -f "$f" ] || echo "$f"; done)
+[ -z "$foreign" ] || gap "$(echo "$foreign" | wc -l | tr -d ' ') files are Objective-C, C or Swift instead of Blood"
+if grep -lE '^[^#]*\b(clang|cc|swiftc)\b' tools/*.sh 2>/dev/null; then gap "a script calls a C or Swift compiler"; fi
 if grep -lE '"(mac|app)"' server/package.blood server_fake/package.blood cli/package.blood wm/package.blood common/package.blood 2>/dev/null; then
   gap "only the app package may depend on the real macOS layer"
 fi
@@ -21,6 +23,8 @@ for who in 'Mika Turunen' 'Nikita Bobko'; do
   grep -q "^Copyright .*$who" LICENSE 2>/dev/null || gap "LICENSE lacks the copyright line of $who"
 done
 [ ! -d legal ] || gap "legal/ is back; the only license file is LICENSE"
+tools/check-docs.py --self-test >/dev/null 2>&1 || gap "the self-test of tools/check-docs.py fails"
+tools/check-docs.py >/dev/null 2>&1 || gap "tools/check-docs.py finds mistakes in the documents"
 blood check >/dev/null 2>&1 || gap "blood check fails"
 lint=$(blood lint 2>&1 | grep -c ' lint\[')
 [ "$lint" = 0 ] || gap "$lint lint findings"

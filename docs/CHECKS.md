@@ -20,7 +20,8 @@ git config core.hooksPath .githooks
 | `.githooks/pre-merge-commit` | The same in a merge, such as two branches that define the same name | Merges with conflicts; `pre-commit` runs when you commit those |
 | `tools/check-merge.sh [branch]` | A branch that conflicts or doesn't typecheck once merged with `port` (or `branch`). Run it before you hand a branch over | Behaviour; run the tests after the merge |
 | `server_fake/docs_tests.blood`, part of `blood test` | A user guide that differs from the program in commands, flags, usage texts, config keys or defaults; a `toml` or `sh` example in the documents that doesn't parse | Prose, `bash` blocks and links |
-| `tools/done.sh` | An unfinished build: stubs, missing packages or documents, a `LICENSE` without both copyright lines, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
+| `tools/check-docs.py`, part of `tools/done.sh` | A file, function, link or heading in the README, ARCHITECTURE, DESIGN or BEHAVIOR that doesn't exist; a deliberate difference that is only in CONFORMANCE or only in BEHAVIOR | Whether the text is right; the user documents |
+| `tools/done.sh` | An unfinished build: Objective-C, C or Swift files, scripts that call their compilers, stubs, missing packages or documents, a `LICENSE` without both copyright lines, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
 
 ## Tests that `blood test` doesn't run
 
