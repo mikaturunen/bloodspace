@@ -19,7 +19,8 @@ licence, see [LICENSE](../LICENSE). The comparison is with its commit `fa7f7c0`.
 - Minimized windows, windows in macOS's own fullscreen and windows of hidden apps leave the layout, and join
   it again when they come back.
 - When a window closes on the focused workspace, the focus goes to the window there that was used last.
-- An app that doesn't answer within a second keeps its windows as they are.
+- An app that doesn't answer within a second keeps its windows as they are. If its answer comes later and is
+  news, Bloodspace looks again and uses it. So the windows of a slow app are managed too, only later.
 
 ## Workspaces
 
@@ -41,6 +42,7 @@ licence, see [LICENSE](../LICENSE). The comparison is with its commit `fa7f7c0`.
 
 - Dragging a tile swaps it with the tile under the mouse. On another monitor it is inserted there.
 - Resizing a tile changes the tiles next to it.
+- A command that waits during a drag doesn't end the drag.
 - A click on the empty desktop of another monitor focuses that monitor.
 
 ## Commands
@@ -52,6 +54,7 @@ licence, see [LICENSE](../LICENSE). The comparison is with its commit `fa7f7c0`.
 - The client checks the arguments itself. `--help` and wrong arguments need no running server.
 - While Bloodspace is disabled, all windows are visible, hotkeys are off, and only `enable`, `quit-server`
   and `subscribe` work.
+- `on-window-detected` compares a title that can't be read as if it were empty. So the pattern `.*` matches it.
 - Focus callbacks can change the focus, but that doesn't run them again.
 
 ## Config
@@ -64,7 +67,9 @@ licence, see [LICENSE](../LICENSE). The comparison is with its commit `fa7f7c0`.
 
 ## Start and quit
 
-- At the start, the windows stay on their monitors. If the focused workspace has more than three tiles, it
+- At the start, apps have ten seconds to answer instead of one, so that the windows of slow ones find their
+  old places too.
+- The windows stay on their monitors. If the focused workspace has more than three tiles, it
   starts as an accordion.
 - On quitting, every window goes to about the middle of the main monitor, as in AeroSpace. It gets the size
   that it had when Bloodspace found it, or the last size it had while it floated.
@@ -106,6 +111,8 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 | A config that isn't readable text | The reason is worded by Swift | The reason is worded by Blood | `wm/config_apply.blood` |
 | Built-in config at the start | Always loaded before the user's | Loaded only if the user's can't be used, so that the login item isn't switched off and on | `wm/config_apply.blood` |
 | Title of the message about several config files | Names a path | "Failed to parse the config". The text below lists the files | `wm/config_apply.blood` |
+| Accents written as two characters inside scripts and environment variables | Stay as they are | Become one character, like in the whole config, so that names match however they are typed | `wm/config_apply.blood` |
+| The config file is replaced or missing | Watched again only after a reload that worked. So it stops after a broken config is saved by renaming | Bloodspace watches whatever file has the path, and looks again every half second while there is none | `mac/shim_ax_watch.m` |
 | Parentheses in a command line | Any depth | At most 100 inside each other, so that no input can crash the app | `wm/shell_parser.blood` |
 
 ### Regular expressions
@@ -121,6 +128,7 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 | What | AeroSpace | Bloodspace | Code |
 |---|---|---|---|
 | Flags that exclude each other | The error names them in random order | Fixed order | `common/parse_cmd.blood` |
+| `test-not --help` | Shows the usage of `test` | Shows the usage of `test-not` | `common/parse_cmd.blood` |
 | `"windowId": 1.0` in a request | Accepted | Rejected. No client sends it | `common/protocol.blood` |
 | Output that can't be written | Nothing is said | The client prints an error. `subscribe` ends also if the signal SIGPIPE is ignored | `cli/client.blood` |
 | `exec-and-forget` when `/bin/bash` can't start | Exit code 2 | Exit code 0 | `wm/mac.blood` |
@@ -138,6 +146,23 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 | `focus-follows-mouse` while a refresh waits | The refresh is cancelled | The refresh still runs | `wm/session.blood` |
 | Focus changes during the start | Reported to the callbacks a little later | Never reported | `wm/startup.blood` |
 | Changes of an app's main window | Noticed only with `experimental-native-tabs` | Always noticed | `mac/shim_ax_app.m` |
+| Position of the mouse in a mouse event | As it was when the event arrived | As it is when the event is handled | `wm/mouse.blood` |
+| A window without an id, in an app without a focused window | Counts as the app's focused window | Doesn't. This matters for telling windows from popups | `mac/shim_ax_app.m`, `wm/window_type.blood` |
+| A focus request is cancelled after the window was raised | The app is still activated | It isn't, because a newer request follows | `mac/shim_ax_app.m` |
+| The lock screen is hidden | Causes a refresh | Ignored, like all its notifications. No effect was found | `mac/shim_ax_sys.m` |
+
+### Slow apps
+
+| What | AeroSpace | Bloodspace | Code |
+|---|---|---|---|
+| Time limit | One second for each request, and none for the sum | One second for all requests of a read | `mac/shim_ax_sys.m` |
+| An app that hangs | Holds up the refresh with each request | The read ends at its time limit, and the app keeps its windows as they are | `mac/shim_ax_jobs.m`, `wm/refresh.blood` |
+| An app that answers after the time limit | Is waited for | The read goes on in the background. If the windows changed, Bloodspace looks again, and the late answer counts for that look | `mac/shim_ax_jobs.m` |
+| Slow apps at the start | No limit for the sum of the requests | Ten seconds | `wm/session.blood`, `mac/shim_ax_sys.m` |
+| The state of a window can't be read in time | It counts as a normal window, so a minimized one would return to the layout | It stays where it is | `wm/layout_reason.blood` |
+| Order in which apps are asked | One task for each app, started one after the other | All apps at once, in one batch | `mac/shim_ax_jobs.m` |
+| The class for tasks that wait for each other, and its tests | Used when several tasks need the same answer | Not needed, because a batch has one lock. The batches have tests of their own | `mac/shim_ax_jobs.m`, `mac/test/shim_test.m` |
+| A notification that is registered already | Counts as a failure | Counts as success, because it arrives either way | `mac/shim_ax_app.m` |
 
 ### Monitors
 
@@ -146,6 +171,8 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 | A monitor gets another size at the same place | Keeps the old size until a monitor is added or removed | Uses the new size | `wm/monitors.blood` |
 | The next workspace for a monitor belongs to another monitor | Crashes | Takes the next one that fits | `wm/monitors.blood` |
 | macOS reports no monitor, or two at one corner | Crashes on two | Keeps the last ones, and ignores the second one at a corner | `wm/monitors.blood` |
+| Monitors change while a command or refresh runs | It asks macOS each time | It works with a copy from its start | `wm/monitors.blood` |
+| A monitor is added, removed or changed | Noticed when something else happens | Causes a refresh | `mac/shim_ax_sys.m` |
 
 ### Menu bar and messages
 
@@ -153,6 +180,7 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 |---|---|---|---|
 | Item for sponsors | In the menu | Left out, because it asks for money for another project | `mac/shim_ui.m` |
 | An open menu | Follows changes | Shows them when it is opened again | `mac/shim_ui.m` |
+| Editor named in "Open config in ..." | The one for the config file that was found | The one for TOML files in general | `mac/shim_ui.m` |
 | Names for which macOS has no symbol, such as `+5` | Asks macOS for a symbol that doesn't exist | Drawn as a box with text | `mac/shim_ui_label.m` |
 | Colour of the label | White in dark mode, black in light mode | Set by macOS to fit the menu bar, except for a label with an emoji | `mac/shim_ui_label.m` |
 | Text in the message window | Can be edited | Can only be read and copied | `mac/shim_ui_windows.m` |
@@ -171,9 +199,10 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 | What | AeroSpace | Bloodspace | Code |
 |---|---|---|---|
 | A second server, or both apps at once | Not prevented | Bloodspace refuses to start and says why. The file `<socket>.lock` stays | `server/instance.blood` |
-| Quitting takes long | Waits without a limit | After 10 seconds the windows are put back without the core, and the app quits | `app/main.m` |
+| Quitting takes long | Waits without a limit | After 10 seconds the windows are put back without the core, and the app quits | `app/main.m`, `mac/shim_ax_sys.m` |
 | Quitting while an app hangs | Waits for each of its windows | Waits at most 3 seconds, and only once for each app | `mac/shim_ax_sys.m` |
 | Layout after a crash | Saved during the crash | Saved as it was after the last session, because the core can't run after a trap | `app/main.m` |
 | Windows after a crash | Go to a place that is right only on the main monitor | Go to the middle of their own monitor, at the size they had when they were found | `mac/shim_ax_app.m` |
 | Crash report | Has a stack trace and asks to report it to AeroSpace | Neither. Blood gives no stack trace, and it isn't AeroSpace's bug | `app/main.m` |
 | Start at login | Removes what old versions left | Nothing to remove, because there are no old versions | `mac/shim_ui_app.m` |
+| Monitor with the focus after the start | Random | The main one | `wm/startup.blood` |

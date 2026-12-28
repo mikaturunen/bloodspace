@@ -174,6 +174,9 @@ The reads in a refresh are `ReadMode.Cancellable`. When a quit, a request, a hot
 `Mac.read` returns nothing, and the refresh ends with the error `Cancelled`. The flag stays set. The core
 handles the event, and then the refresh starts again.
 
+An app that needs longer than a second to answer keeps its windows for now. If its late answer is news, a
+notification asks for another refresh, which uses that answer.
+
 A refresh can stop only where it waits for a read, and the tree is whole at each of these places. The test
 "a refresh can be interrupted at every read" in `wm/refresh_tests.blood` tries them all.
 

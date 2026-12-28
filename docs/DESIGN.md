@@ -28,9 +28,12 @@ core waits for an app, it does nothing else. The next two decisions deal with th
 Asking another app about its windows can take long, and an app that hangs never answers. So:
 
 - Each app has its own thread. A session asks all apps at the same time and waits once, for one second at
-  most (`Mac.read` in `wm/mac.blood`).
+  most (`Mac.read` in `wm/mac.blood`). Only the first look at the start may take ten, because the windows
+  still have to find their old places then (`ReadMode.Startup`).
 - `Attr.Timeout` isn't the same as `Attr.Absent`. The windows of an app that doesn't answer stay where they are,
   instead of being taken for closed.
+- A late answer isn't lost. It counts for the next look. Otherwise an app that is always too slow would never
+  get its windows managed.
 - Moving a window doesn't wait. If a window gets a new frame before the old one was applied, the old one
   is dropped.
 
@@ -132,6 +135,10 @@ It refuses to start while AeroSpace runs, because both would move the same windo
 
 ## The Objective-C layer
 
+**This layer is being replaced.** Version one will have the macOS layer and the host in Blood
+([Q17](QUESTIONS.md#q17-may-the-macos-layer-stay-in-objective-c), "Phase 6" in the [plan](PLAN.md)). Until then, this
+section describes what is there now.
+
 - **Why Objective-C.** Blood has no bindings for the Accessibility API, the menu bar, hotkeys or watching the
   mouse. Swift isn't an option, because Blood builds C and Objective-C files itself.
 - **Bytes instead of structures.** Lists and structures pass between Blood and the shim as bytes with a fixed
@@ -145,14 +152,16 @@ It refuses to start while AeroSpace runs, because both would move the same windo
 
 ## Decided differently from the plan
 
-| Topic | [Plan](PLAN.md) | Now, and why |
+A reason is given only where a comment, a question or a test records it.
+
+| Topic | [Plan](PLAN.md) | Now |
 |---|---|---|
-| Nodes | The enum of kinds holds data that rarely changes | `NodeKind` holds nothing, and all data is in `Node`. Mixing both ways made the code harder to read |
-| Interface to macOS | One service `Mac` | Events have a service of their own, `MacEvents`, because the socket task posts events but must not touch windows |
-| Late answers | Reads carry a number, and answers with an old number are dropped | A read that is over takes its place for the answer away (`end_batch` in `mac/shim_ax_jobs.m`). No numbers to compare |
-| Clients | Several workers for requests, and subscribers apart from them | One task and one loop for all, which needs no rules about who occupies a worker |
-| Layout after a crash | Not planned. The host only restores the windows | The core leaves a layout with the host after each session, because AeroSpace restores it too |
+| Nodes | The enum of kinds holds data that rarely changes | `NodeKind` holds nothing, and all data is in `Node` |
+| Interface to macOS | One service `Mac` | Events have a service of their own, `MacEvents`, and it is the only one of the two that the socket task uses |
+| Late answers | Reads carry a number, and answers with an old number are dropped | There are no numbers. A late answer about an app's windows counts for the next read, because an app that is always too slow would otherwise never get its windows managed (`end_batch` in `mac/shim_ax_jobs.m`, [QUESTIONS.md](QUESTIONS.md) Q18). Other late answers are dropped |
+| Clients | Several workers for requests, and subscribers apart from them | One task and one loop for all, so that a slow or silent client holds up neither the others nor the core (`server/sockets.blood`) |
+| Layout after a crash | Not planned. The host only restores the windows | The core leaves a layout with the host after each session, and the next start asks whether to restore it, as AeroSpace does ([QUESTIONS.md](QUESTIONS.md) Q10) |
 | Logout | A notification waits for the core | macOS is told to wait, and gets its answer when the core is done (`applicationShouldTerminate` in `app/main.m`) |
-| Sizes that the host restores | The sizes of floating windows | The size that each window had when it was found. The host doesn't know which windows float |
-| Frameworks of macOS | Named when the app is linked | Named in each file that needs them (`BS_LINK` in `mac/shim.h`), so that a missing one can't be forgotten |
-| `--read-only` | Not described | A layer, instead of a check at each place that changes a window |
+| Sizes that the host restores | The sizes of floating windows | The size that each window had when it was found |
+| Frameworks of macOS | Named when the app is linked | Named in each file that needs them (`BS_LINK` in `mac/shim.h`), because Blood can't build a static library from a package that lists them (`mac/package.blood`) |
+| `--read-only` | Not described | The layer `ReadOnlyMac` drops the calls that AeroSpace guards with checks ([QUESTIONS.md](QUESTIONS.md) Q14) |
