@@ -1,0 +1,25 @@
+/// `command`, `plain` and `failure_of` are in config_parser_tests.blood.
+namespace wm.tests
+
+test "words become commands and the operators stay" {
+    let yes = command(["true"])
+    let no = command(["false"])
+    assert plain("true && (false || true); false | true")
+        == .Shell(.Seq([.And([yes.clone(), .Or([no.clone(), yes.clone()])]), .Pipe([no.clone(), yes.clone()])]))
+    assert plain("") == .Shell(.Empty)
+}
+
+test "the first problem decides the result" {
+    assert plain("true; nope; focus")
+        == .Failure { message: "Unrecognized subcommand 'nope'", exit_code: common.EXIT_FAIL }
+    assert plain("true; focus -h; nope") is .Help(_)
+    assert plain("true &&") == .Failure {
+        message: "Line 1 Column 8: Expected at least one word. Got: End of input"
+        exit_code: common.EXIT_FAIL
+    }
+}
+
+test "exec-and-forget keeps the rest of the line as it is" {
+    assert wm.parse_shell("exec-and-forget  a 'b' | c", wm.ShellRules { allow_exec_and_forget: true })
+        is .Shell(.Cmd(c)) && c.args is .ExecAndForget { script } && script == "  a 'b' | c"
+}

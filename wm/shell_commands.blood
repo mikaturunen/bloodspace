@@ -1,0 +1,70 @@
+/// Reads command lines from the config and from `eval`.
+namespace wm
+
+/// Which commands a command line may contain.
+@derive(Copy, Eq, Show)
+pub struct ShellRules { pub allow_exec_and_forget: bool = false, pub allow_eval: bool = false }
+
+@derive(Eq, Show)
+pub enum ParsedShell { Shell(Shell<common.Cmd>), Help(str), Failure { message: str, exit_code: i32 } }
+
+const EXEC_AND_FORGET: str = "exec-and-forget"
+
+pub fn parse_shell(text: str, rules: ShellRules) -> ParsedShell {
+    if rules.allow_exec_and_forget && text.starts_with(EXEC_AND_FORGET) {
+        // The rest is for bash, not for our own shell.
+        let script: str = text[EXEC_AND_FORGET.len()..].clone()
+        let raw: Vec<str> = [script.clone()]
+        return .Shell(.Cmd(common.Cmd { args: .ExecAndForget { script }, raw }))
+    }
+    match try parse_shell_words(text) {
+        .Err(e) => .Failure { message: e.message.clone(), exit_code: common.EXIT_FAIL },
+        .Ok(sh) => match try to_commands(sh, rules) {
+            .Ok(commands) => .Shell(commands.clone()),
+            .Err(stopped) => stopped.result.clone(),
+        },
+    }
+}
+
+/// The first command that isn't one: a request for help or a failure.
+priv struct Stopped { result: ParsedShell }
+
+priv fn to_commands(sh: Shell<Vec<str>>, rules: ShellRules) -> Shell<common.Cmd> fails { Stopped } {
+    match sh {
+        .Empty => .Empty,
+        .Cmd(words) => .Cmd(to_command(words, rules)?),
+        .Pipe(parts) => .Pipe(all_to_commands(parts, rules)?),
+        .And(parts) => .And(all_to_commands(parts, rules)?),
+        .Or(parts) => .Or(all_to_commands(parts, rules)?),
+        .Seq(parts) => .Seq(all_to_commands(parts, rules)?),
+    }
+}
+
+priv fn all_to_commands(
+    parts: Vec<Shell<Vec<str>>>,
+    rules: ShellRules,
+) -> Vec<Shell<common.Cmd>> fails { Stopped } {
+    let out: Vec<Shell<common.Cmd>> = []
+    for p in parts { out.push(to_commands(p, rules)?) }
+    out
+}
+
+priv fn to_command(words: Vec<str>, rules: ShellRules) -> common.Cmd fails { Stopped } {
+    match common.parse_cmd(words) {
+        .Help(text) => fail Stopped { result: .Help(text.clone()) },
+        .Failure { message, exit_code } => {
+            fail Stopped { result: .Failure { message: message.clone(), exit_code } }
+        },
+        .Cmd(cmd) => match cmd.args {
+            .Eval { .. } if !rules.allow_eval => {
+                fail refused("Illegal eval (Tip: nested evals are forbidden)")
+            },
+            .Subscribe { .. } => fail refused("subscribe is not supported in the eval"),
+            _ => cmd.clone(),
+        },
+    }
+}
+
+priv fn refused(message: str) -> Stopped {
+    Stopped { result: .Failure { message: message.clone(), exit_code: common.EXIT_FAIL } }
+}

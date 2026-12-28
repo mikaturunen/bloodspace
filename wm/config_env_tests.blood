@@ -1,0 +1,59 @@
+/// Ported from ParseEnvVariablesTest.swift. `test_env` is in config_parser_tests.blood.
+namespace wm.tests
+
+priv fn check_env(text: str, expected: Map<str, str>) {
+    let p = config_of(text)
+    assert p.error_texts() == []
+    assert p.config.exec_env.len() == expected.len()
+    for name in expected.keys() { assert p.config.exec_env.lookup(name) == expected.lookup(name) }
+}
+
+test "interpolation" {
+    let vars: Map<str, str> = Map.new()
+    let foo: Map<str, str> = Map.new()
+    foo.insert("foo", "bar")
+    assert common.interpolate("echo $${foo}", foo) == .Ok("echo bar")
+    assert common.interpolate("echo $$foo", vars) == .Ok("echo $$foo")
+    assert common.interpolate("echo $$$$foo", vars) == .Ok("echo $$$$foo")
+    assert common.interpolate("echo $$$${foo}", foo) == .Ok("echo $$bar")
+    assert common.interpolate("echo $$", vars) == .Ok("echo $$")
+    for bad in ["echo $${foo", "echo $${foo{bar}", "echo $${foo$$bar}", "echo $${foo}"] {
+        assert common.interpolate(bad, vars) is .Err(_)
+    }
+}
+
+test "inherit" {
+    check_env("exec.inherit-env-vars = false", Map.new())
+    check_env("exec.inherit-env-vars = true", test_env())
+}
+
+test "add vars" {
+    let expected = test_env()
+    expected.insert("FOO", "BAR")
+    check_env("[exec.env-vars]\nFOO = 'BAR'", expected)
+}
+
+test "a variable can extend its inherited value" {
+    let expected = test_env()
+    expected.insert("PATH", "/bin:TEST_PATH:inherited")
+    check_env("[exec.env-vars]\nPATH = '/bin:$${PATH}:$${INHERITED_TEST_ENV}'", expected)
+}
+
+test "without an exec table homebrew comes first" {
+    let expected = test_env()
+    expected.insert("PATH", "/opt/homebrew/bin:/opt/homebrew/sbin:TEST_PATH")
+    check_env("", expected)
+}
+
+test "cyclic dep" {
+    let why = "isn't presented in Bloodspace.app env vars, or not available for interpolation (because it's mutated)"
+    assert errors_of("[exec.env-vars]\nFOO = '$${BAR}'\nBAR = '$${FOO}'") == [
+        "[ERROR] exec.env-vars.BAR: Env variable 'FOO' $why",
+        "[ERROR] exec.env-vars.FOO: Env variable 'BAR' $why",
+    ]
+}
+
+test "forbid pwd" {
+    assert errors_of("[exec.env-vars]\nPWD = ''")
+        == ["[ERROR] exec.env-vars.PWD: Changing 'PWD' is not allowed"]
+}

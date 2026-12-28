@@ -10,3 +10,69 @@ pub enum Shell<T> {
     Or(Vec<Shell<T>>)
     Seq(Vec<Shell<T>>)
 }
+
+/// The operators that join commands. The case order is the order of precedence, loosest first.
+@derive(Copy, Eq, Ord, Show)
+pub enum ShellOp { Seq, Or, And, Pipe }
+
+pub fn ShellOp.text(op: ShellOp) -> str {
+    match op { .Seq => ";", .Or => "||", .And => "&&", .Pipe => "|" }
+}
+
+/// Joins `parts` with `op`. One part stands for itself, and no parts make `Empty`.
+pub fn Shell.join<T>(op: ShellOp, move parts: Vec<Shell<T>>) -> Shell<T> {
+    if parts.len() < 2 { return parts.pop() ?? .Empty }
+    match op {
+        .Seq => .Seq(move parts),
+        .Or => .Or(move parts),
+        .And => .And(move parts),
+        .Pipe => .Pipe(move parts),
+    }
+}
+
+/// All commands from left to right.
+pub fn Shell.flatten<T: std.Clone + std.Storable>(sh: Shell<T>) -> Vec<T> {
+    match sh {
+        .Empty => [],
+        .Cmd(c) => [c.clone()],
+        .Pipe(parts) | .And(parts) | .Or(parts) | .Seq(parts) => flatten_all(parts),
+    }
+}
+
+priv fn flatten_all<T: std.Clone + std.Storable>(parts: Vec<Shell<T>>) -> Vec<T> {
+    let out: Vec<T> = []
+    for p in parts { out.append_move(p.flatten()) }
+    out
+}
+
+/// Prints the expression back, with parentheses only where they are needed.
+pub fn Shell.describe<T>(sh: Shell<T>, show: T -> str) -> str {
+    match sh {
+        .Empty => "",
+        .Cmd(c) => show(c),
+        .Pipe(parts) => describe_parts(parts, .Pipe, " | ", show),
+        .And(parts) => describe_parts(parts, .And, " && ", show),
+        .Or(parts) => describe_parts(parts, .Or, " || ", show),
+        .Seq(parts) => describe_parts(parts, .Seq, "; ", show),
+    }
+}
+
+priv fn describe_parts<T>(parts: Vec<Shell<T>>, op: ShellOp, sep: str, show: T -> str) -> str {
+    let texts: Vec<str> = []
+    for p in parts {
+        let text = p.describe(show)
+        let looser = operator(p) is .Some(inner) && inner < op
+        texts.push(if looser { "($text)" } else { text })
+    }
+    std.text.join(texts, sep)
+}
+
+priv fn operator<T>(sh: Shell<T>) -> Option<ShellOp> {
+    match sh {
+        .Empty | .Cmd(_) => .None,
+        .Pipe(_) => .Some(.Pipe),
+        .And(_) => .Some(.And),
+        .Or(_) => .Some(.Or),
+        .Seq(_) => .Some(.Seq),
+    }
+}

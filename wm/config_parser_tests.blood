@@ -1,0 +1,663 @@
+/// Ported from ConfigTest.swift, with our own tests at the end.
+namespace wm.tests
+
+/// Upstream's `testEnv`.
+priv fn test_env() -> Map<str, str> {
+    let env: Map<str, str> = Map.new()
+    env.insert("PATH", "TEST_PATH")
+    env.insert("INHERITED_TEST_ENV", "inherited")
+    env
+}
+
+priv fn config_of(text: str) -> wm.ParsedConfig { wm.parse_config(text, test_env()) }
+priv fn errors_of(text: str) -> Vec<str> { config_of(text).error_texts() }
+
+priv fn command(args: Vec<str>) -> wm.Shell<common.Cmd> {
+    match common.parse_cmd(args) { .Cmd(c) => .Cmd(c.clone()), _ => .Empty }
+}
+
+priv fn binding(notation: str, key_code: u16, commands: wm.Shell<common.Cmd>) -> wm.HotkeyBinding {
+    wm.HotkeyBinding {
+        hotkey: wm.Hotkey { key_code, modifiers: wm.Modifiers { option: true } }
+        commands: commands.clone()
+        key_code_text: notation.clone()
+        notation: notation.clone()
+    }
+}
+
+priv fn main_bindings(p: wm.ParsedConfig) -> Vec<wm.HotkeyBinding> {
+    match p.config.modes.lookup("main") { .Some(m) => m.bindings.clone(), .None => [] }
+}
+
+const I3_CONFIG: str = r#"# Reference: https://github.com/i3/i3/blob/next/etc/config
+
+config-version = 2
+
+# In i3, all workspaces are phantom
+persistent-workspaces = []
+
+# i3 doesn't have "normalizations" feature that why we disable them here.
+# But the feature is very helpful.
+# Normalizations eliminate all sorts of weird tree configurations that don't make sense.
+# Give normalizations a chance and enable them back.
+enable-normalization-flatten-containers = false
+enable-normalization-opposite-orientation-for-nested-containers = false
+
+# Mouse follows focus when focused monitor changes
+on-focused-monitor-changed = ['move-mouse monitor-lazy-center']
+
+[mode.main.binding]
+    # See: https://nikitabobko.github.io/AeroSpace/goodies#open-a-new-window-with-applescript
+    alt-enter = '''exec-and-forget osascript -e \
+    'tell application "Terminal" to tell (do script) to activate' '''
+
+    # i3 wraps focus by default
+    alt-j =         'focus --wrap-around left'
+    alt-k =         'focus --wrap-around down'
+    alt-l =         'focus --wrap-around up'
+    alt-semicolon = 'focus --wrap-around right'
+
+    alt-shift-j = 'move left'
+    alt-shift-k = 'move down'
+    alt-shift-l = 'move up'
+    alt-shift-semicolon = 'move right'
+
+    # Consider using 'join-with' command as a 'split' replacement if you want to enable
+    # normalizations
+    alt-h = 'split horizontal'
+    alt-v = 'split vertical'
+
+    alt-f = 'fullscreen'
+
+    alt-s = 'layout v_accordion' # 'layout stacking' in i3
+    alt-w = 'layout h_accordion' # 'layout tabbed' in i3
+    alt-e = 'layout tiles horizontal vertical' # 'layout toggle split' in i3
+
+    alt-shift-space = 'layout floating tiling' # 'floating toggle' in i3
+
+    # Not supported, because this command is redundant in AeroSpace mental model.
+    # See: https://nikitabobko.github.io/AeroSpace/guide#floating-windows
+    #alt-space = 'focus toggle_tiling_floating'
+
+    # `focus parent`/`focus child` are not yet supported, and it's not clear whether they
+    # should be supported at all https://github.com/nikitabobko/AeroSpace/issues/5
+    # alt-a = 'focus parent'
+
+    alt-1 = 'workspace 1'
+    alt-2 = 'workspace 2'
+    alt-3 = 'workspace 3'
+    alt-4 = 'workspace 4'
+    alt-5 = 'workspace 5'
+    alt-6 = 'workspace 6'
+    alt-7 = 'workspace 7'
+    alt-8 = 'workspace 8'
+    alt-9 = 'workspace 9'
+    alt-0 = 'workspace 10'
+
+    alt-shift-1 = 'move-node-to-workspace 1'
+    alt-shift-2 = 'move-node-to-workspace 2'
+    alt-shift-3 = 'move-node-to-workspace 3'
+    alt-shift-4 = 'move-node-to-workspace 4'
+    alt-shift-5 = 'move-node-to-workspace 5'
+    alt-shift-6 = 'move-node-to-workspace 6'
+    alt-shift-7 = 'move-node-to-workspace 7'
+    alt-shift-8 = 'move-node-to-workspace 8'
+    alt-shift-9 = 'move-node-to-workspace 9'
+    alt-shift-0 = 'move-node-to-workspace 10'
+
+    alt-shift-c = 'reload-config'
+
+    alt-r = 'mode resize'
+
+[mode.resize.binding]
+    h = 'resize width -50'
+    j = 'resize height +50'
+    k = 'resize height -50'
+    l = 'resize width +50'
+    enter = 'mode main'
+    esc = 'mode main'
+"#
+
+test "parse i3 config" {
+    let p = config_of(I3_CONFIG)
+    assert p.error_texts() == []
+    assert p.warning_texts() == []
+    assert p.config.exec_env.lookup("PATH") == .Some("/opt/homebrew/bin:/opt/homebrew/sbin:TEST_PATH")
+    assert !p.config.flatten_containers
+    assert !p.config.opposite_orientation_for_nested
+    let m = p.config.modes.lookup("main") ?? wm.Mode {}
+    assert m.find_notation("alt-enter") is .Some(b)
+        && b.commands.flatten()[0].args is .ExecAndForget { script }
+        && script == " osascript -e \\\n    'tell application \"Terminal\" to tell (do script) to activate' "
+}
+
+test "empty config" {
+    let p = config_of("")
+    assert p.error_texts() == []
+    assert p.allows_reload()
+    assert p.warnings.len() == 1
+    assert p.warning_texts()[0].starts_with("[WARNING] The current 'config-version = 1' is outdated.")
+}
+
+test "parse default config" {
+    let p = config_of(wm.default_config_text())
+    assert p.error_texts() == []
+    assert p.warning_texts() == []
+    assert p.config.version == 2
+    assert p.config.persistent_workspaces.len() == 31
+    assert main_bindings(p).len() == 77
+    assert p.config.workspace_monitors.is_empty()
+    assert !wm.default_config_text().contains("~/.aerospace")
+}
+
+test "config version out of bounds" {
+    let p = config_of("config-version = 0")
+    assert p.allows_reload()
+    assert p.error_texts() == ["[ERROR] config-version: config-version must be in [1, 2] range"]
+    assert errors_of("config-version = 3")
+        == ["[ERROR] config-version: config-version must be in [1, 2] range"]
+}
+
+test "config version outdated warning" {
+    let p = config_of("config-version = 1")
+    assert p.allows_reload()
+    assert p.error_texts() == []
+    assert p.warning_texts() == [
+        "[WARNING] The current 'config-version = 1' is outdated. Please consider migrating to 'config-version = 2'. See https://nikitabobko.github.io/AeroSpace/guide#config-version for the migration guide.",
+    ]
+}
+
+test "latest config version no warning" {
+    let p = config_of("config-version = 2")
+    assert p.error_texts() == [] && p.warning_texts() == []
+}
+
+test "exec on workspace change different types error" {
+    assert errors_of("exec-on-workspace-change = ['', 1]")
+        == ["[ERROR] exec-on-workspace-change[1]: Expected type is 'String'. But actual type is 'Int'"]
+}
+
+test "duplicated persistent workspaces" {
+    assert errors_of("config-version = 2\npersistent-workspaces = ['a', 'a']")
+        == ["[ERROR] persistent-workspaces: Contains duplicated workspace names"]
+}
+
+test "persistent workspaces are available only since version 2" {
+    assert errors_of("persistent-workspaces = ['a']")
+        == ["[ERROR] persistent-workspaces: This config option is only available since 'config-version = 2'"]
+    assert config_of("config-version = 2\npersistent-workspaces = ['b', 'a']").config.persistent_workspaces
+        == ["b", "a"]
+}
+
+test "wrong type for command" {
+    assert errors_of("[mode.main.binding]\nalt-a = [1, 'focus right']")
+        == ["[ERROR] mode.main.binding.alt-a[0]: Expected type is 'String'. But actual type is 'Int'"]
+}
+
+test "drop bindings" {
+    let p = config_of("mode.main.binding = {}")
+    assert p.allows_reload()
+    assert p.error_texts() == []
+    assert p.config.modes.contains("main") && main_bindings(p).is_empty()
+}
+
+test "parse mode" {
+    let p = config_of("[mode.main.binding]\nalt-h = 'focus left'")
+    assert p.error_texts() == []
+    assert main_bindings(p) == [binding("alt-h", 4, command(["focus", "left"]))]
+}
+
+test "modes must contain default mode error" {
+    let p = config_of("[mode.foo.binding]\nalt-h = 'focus left'")
+    assert p.error_texts() == ["[ERROR] mode: Please specify 'main' mode"]
+    assert !p.config.modes.contains("main")
+}
+
+test "hotkey parse error" {
+    let p = config_of("[mode.main.binding]\nalt-hh = 'focus left'\naalt-j = 'focus down'\nalt-k = 'focus up'")
+    assert p.error_texts() == [
+        "[ERROR] mode.main.binding.aalt-j: Can't parse modifiers in 'aalt-j' binding",
+        "[ERROR] mode.main.binding.alt-hh: Can't parse the key in 'alt-hh' binding",
+    ]
+    assert main_bindings(p) == [binding("alt-k", 40, command(["focus", "up"]))]
+}
+
+test "permanent workspace names" {
+    let p = config_of("""
+        [mode.main.binding]
+        alt-1 = 'workspace 1'
+        alt-2 = 'workspace 2'
+        alt-3 = ['workspace 3']
+        alt-4 = ['workspace 4', 'focus left', 'workspace next']
+        alt-5 = 'move-node-to-workspace 1'
+        [workspace-to-monitor-force-assignment]
+        5 = 'main'
+        """)
+    assert p.error_texts() == []
+    assert p.config.persistent_workspaces == ["1", "2", "3", "4", "5"]
+}
+
+test "unknown top level key parse error" {
+    let p = config_of("unknownKey = true\nenable-normalization-flatten-containers = false")
+    assert p.error_texts() == ["[ERROR] unknownKey: Unknown top-level key"]
+    assert !p.config.flatten_containers
+}
+
+test "unknown key parse error" {
+    let p = config_of("enable-normalization-flatten-containers = false\n[gaps]\nunknownKey = true")
+    assert p.error_texts() == ["[ERROR] gaps.unknownKey: Unknown key"]
+    assert !p.config.flatten_containers
+}
+
+test "type mismatch" {
+    assert errors_of("enable-normalization-flatten-containers = 'true'")
+        == ["[ERROR] enable-normalization-flatten-containers: Expected type is 'Bool'. But actual type is 'String'"]
+}
+
+test "config parse error" {
+    assert !config_of("true").allows_reload()
+    assert errors_of("true") == ["[ERROR] (Line 1) Syntax error: missing =."]
+    assert errors_of("\n1") == ["[ERROR] (Line 2) Syntax error: missing =."]
+    assert errors_of("foo: 1") == ["[ERROR] (Line 1) Syntax error: missing =."]
+    assert errors_of("foo = 1.0") == ["[ERROR] foo: Unsupported TOML type: Double"]
+    assert errors_of("foo.bar = 1979-05-27")
+        == ["[ERROR] foo.bar: Unsupported TOML type: LocalDate", "[ERROR] foo: Unknown top-level key"]
+}
+
+priv fn plain(text: str) -> wm.ParsedShell { wm.parse_shell(text, wm.ShellRules {}) }
+
+test "move workspace to monitor command parsing" {
+    for name in ["move-workspace-to-monitor", "move-workspace-to-display"] {
+        assert plain("$name --wrap-around next") is .Shell(.Cmd(c)) && c.args is .MoveWorkspaceToMonitor { .. }
+    }
+}
+
+test "parse tiles" {
+    assert plain("layout tiles h_tiles v_tiles list h_list v_list") is .Shell(.Cmd(c))
+        && c.args is .Layout(l)
+        && l.toggle_between == [.Tiles, .HTiles, .VTiles, .Tiles, .HTiles, .VTiles]
+    assert plain("layout tiles -h") is .Help(_)
+}
+
+test "split command and flatten containers normalization" {
+    assert errors_of("""
+        enable-normalization-flatten-containers = true
+        [mode.main.binding]
+        [mode.foo.binding]
+        alt-s = 'split horizontal'
+        """) == ["""
+        [ERROR] The config contains:
+        1. usage of 'split' command
+        2. enable-normalization-flatten-containers = true
+        These two settings don't play nicely together. 'split' command has no effect when enable-normalization-flatten-containers is disabled.
+
+        My recommendation: keep the normalizations enabled, and prefer 'join-with' over 'split'.
+        """]
+}
+
+test "parse workspace to monitor assignment" {
+    let p = config_of("""
+        [workspace-to-monitor-force-assignment]
+        workspace_name_1 = 1
+        workspace_name_2 = 'main'
+        workspace_name_3 = 'secondary'
+        workspace_name_4 = 'built-in'
+        workspace_name_5 = '^built-in retina display$'
+        workspace_name_6 = ['secondary', 1]
+        7 = "foo"
+        w7 = ['', 'main']
+        w8 = 0
+        workspace_name_x = '2'
+        """)
+    let expected: Vec<(str, Vec<common.MonitorDescription>)> = [
+        ("workspace_name_1", [.SequenceNumber(1)]),
+        ("workspace_name_2", [.Main]),
+        ("workspace_name_3", [.Secondary]),
+        ("workspace_name_4", [.Pattern("built-in")]),
+        ("workspace_name_5", [.Pattern("^built-in retina display$")]),
+        ("workspace_name_6", [.Secondary, .SequenceNumber(1)]),
+        ("workspace_name_x", [.SequenceNumber(2)]),
+        ("7", [.Pattern("foo")]),
+        ("w7", [.Main]),
+        ("w8", []),
+    ]
+    assert p.config.workspace_monitors.len() == expected.len()
+    for e in expected { assert p.config.workspace_monitors.lookup(e.0) == .Some(e.1.clone()) }
+    assert p.error_texts() == [
+        "[ERROR] workspace-to-monitor-force-assignment.w7[0]: Empty string is an illegal monitor description",
+        "[ERROR] workspace-to-monitor-force-assignment.w8: Monitor sequence numbers uses 1-based indexing. Values less than 1 are illegal",
+    ]
+}
+
+test "parse on window detected" {
+    let p = config_of("""
+        on-window-detected = [
+            { # 0
+                if = 'true',
+                check-further-callbacks = true,
+                run = ['layout floating', 'move-node-to-workspace W'],
+            },
+            { # 1
+                if.app-id = 'com.apple.systempreferences',
+                run = [],
+            },
+            {}, # 2
+            { # 3
+                if = 'true', run = ['move-node-to-workspace S', 'layout tiling'],
+            },
+            { # 4
+                if = 'true', run = ['move-node-to-workspace S', 'move-node-to-workspace W'],
+            },
+            { # 5
+                if = 'true', run = ['move-node-to-workspace S', 'layout h_tiles'],
+            },
+            { # 6
+                if = 'test %{app-bundle-id} = org.alacritty',
+                run = ['move-node-to-workspace T'],
+            },
+            { if = '', run = ''}, # 7
+        ]
+        """)
+    let always: wm.DetectedCondition = .Command(command(["true"]))
+    let to_s = command(["move-node-to-workspace", "S"])
+    let to_w = command(["move-node-to-workspace", "W"])
+    let expected: Vec<wm.WindowDetectedCallback> = [
+        wm.WindowDetectedCallback {
+            condition: always.clone()
+            check_further_callbacks: true
+            run: .Seq([command(["layout", "floating"]), to_w.clone()])
+        },
+        wm.WindowDetectedCallback {
+            condition: .Fields(wm.WindowMatcher { app_id: .Some("com.apple.systempreferences") })
+            run: .Empty
+        },
+        wm.WindowDetectedCallback {
+            condition: always.clone()
+            run: .Seq([to_s.clone(), command(["layout", "tiling"])])
+        },
+        wm.WindowDetectedCallback { condition: always.clone(), run: .Seq([to_s.clone(), to_w.clone()]) },
+        wm.WindowDetectedCallback {
+            condition: always.clone()
+            run: .Seq([to_s.clone(), command(["layout", "h_tiles"])])
+        },
+        wm.WindowDetectedCallback {
+            condition: .Command(command(["test", "%{app-bundle-id}", "=", "org.alacritty"]))
+            run: command(["move-node-to-workspace", "T"])
+        },
+    ]
+    assert p.config.on_window_detected == expected
+    let no_condition = "Omitting 'if' is error prone. You can use `if = 'true'` to preserve the previous behavior.\nBut heads up! You may have missed 'check-further-callbacks = true'"
+    assert p.error_texts() == [
+        "[ERROR] on-window-detected[2]: empty table is not allowed here",
+        "[ERROR] on-window-detected[2]: $no_condition",
+        "[ERROR] on-window-detected[2]: 'run' is mandatory key",
+        "[ERROR] on-window-detected[7]: $no_condition",
+    ]
+}
+
+test "parse on window detected 2" {
+    let p = config_of("on-window-detected = [\n{ check-further-callbacks = true, run = '', },\n]")
+    assert p.config.on_window_detected == [wm.WindowDetectedCallback {
+        condition: .Command(.Empty)
+        check_further_callbacks: true
+        run: .Empty
+    }]
+    assert p.error_texts() == []
+}
+
+test "parse inline tables" {
+    assert errors_of("""
+        on-window-detected = [
+            {
+                check-further-callbacks = true,
+                run = ['layout floating', 'move-node-to-workspace W'],
+            },
+            {
+                if.app-id = 'com.apple.systempreferences',
+                run = [],
+            }
+        ]
+        """) == []
+}
+
+test "toml parser" {
+    assert errors_of("""
+        [[[on-window-detected]]
+        if.app-id = 'com.apple.findmy'
+        run = 'layout floating'
+
+        [on-window-detected]]
+        if.app-id = 'com.openai.chat'
+        run = 'layout floating'
+        """) == ["[ERROR] (Line 1) Syntax error: invalid or missing key."]
+}
+
+test "parse on window detected regex" {
+    let p = config_of("[[on-window-detected]]\nif.app-name-regex-substring = '^system settings$'\nrun = []")
+    assert p.error_texts() == []
+    assert p.config.on_window_detected.len() == 1
+    assert p.config.on_window_detected[0].condition
+        == .Fields(wm.WindowMatcher { app_name_regex: .Some("^system settings$") })
+    let bad = errors_of("[[on-window-detected]]\nif.window-title-regex-substring = '('\nrun = []")
+    assert bad.len() == 1
+    assert bad[0].starts_with("[ERROR] on-window-detected[0].if.window-title-regex-substring: Can't parse '(' regex: ")
+}
+
+test "parse gaps" {
+    let p = config_of("""
+        [gaps]
+        inner.horizontal = 10
+        inner.vertical = [{ monitor."main" = 1 }, { monitor."secondary" = 2 }, 5]
+        outer.left = 12
+        outer.bottom = 13
+        outer.top = [{ monitor."built-in" = 3 }, { monitor."secondary" = 4 }, 6]
+        outer.right = [{ monitor.2 = 7 }, 8]
+        """)
+    assert p.error_texts() == []
+    assert p.config.gaps == wm.Gaps {
+        inner_horizontal: wm.PerMonitor { default: 10 }
+        inner_vertical: wm.PerMonitor { rules: [(.Main, 1), (.Secondary, 2)], default: 5 }
+        outer_left: wm.PerMonitor { default: 12 }
+        outer_bottom: wm.PerMonitor { default: 13 }
+        outer_top: wm.PerMonitor { rules: [(.Pattern("built-in"), 3), (.Secondary, 4)], default: 6 }
+        outer_right: wm.PerMonitor { rules: [(.SequenceNumber(2), 7)], default: 8 }
+    }
+    assert errors_of("""
+        [gaps]
+        inner.horizontal = [true]
+        inner.vertical = [{ foo.main = 1 }, { monitor = { foo = 2, bar = 3 } }, 1]
+        """) == [
+        "[ERROR] gaps.inner.horizontal: The last item in the array must be of type Int",
+        "[ERROR] gaps.inner.vertical[0]: The table is expected to have a single key 'monitor'",
+        "[ERROR] gaps.inner.vertical[1].monitor: The table is expected to have a single key",
+    ]
+}
+
+test "after login command deprecation" {
+    assert errors_of("after-login-command = ['exec-and-forget echo hi']") == [
+        "[ERROR] after-login-command: after-login-command is deprecated since AeroSpace 0.19.0. https://github.com/nikitabobko/AeroSpace/issues/1482",
+    ]
+    assert errors_of("after-login-command = []") == []
+}
+
+test "on focus changed as single string and as list" {
+    let p = config_of("""
+        on-focus-changed = 'focus left'
+        on-mode-changed = ['focus right', 'focus up']
+        on-focused-monitor-changed = 'focus down'
+        """)
+    assert p.error_texts() == []
+    assert p.config.on_focus_changed == command(["focus", "left"])
+    assert p.config.on_mode_changed == .Seq([command(["focus", "right"]), command(["focus", "up"])])
+    assert p.config.on_focused_monitor_changed == command(["focus", "down"])
+}
+
+test "on focus changed type error" {
+    assert errors_of("on-focus-changed = 1")
+        == ["[ERROR] on-focus-changed: Expected types are 'string' or 'array'. But actual type is 'int'"]
+}
+
+test "parse default root container layout" {
+    assert config_of("default-root-container-layout = 'accordion'").config.root_layout == .Accordion
+    let list = config_of("default-root-container-layout = 'list'")
+    assert list.error_texts() == [] && list.config.root_layout == .Tiles
+    assert errors_of("default-root-container-layout = 'bogus'")
+        == ["[ERROR] default-root-container-layout: Can't parse layout 'bogus'"]
+}
+
+test "parse default root container orientation" {
+    let p = config_of("default-root-container-orientation = 'vertical'")
+    assert p.error_texts() == [] && p.config.root_orientation == .Vertical
+    assert errors_of("default-root-container-orientation = 'diagonal'")
+        == ["[ERROR] default-root-container-orientation: Can't parse default container orientation 'diagonal'"]
+}
+
+test "deprecated indent for nested containers" {
+    assert errors_of("indent-for-nested-containers-with-the-same-orientation = 30") == [
+        "[ERROR] indent-for-nested-containers-with-the-same-orientation: Deprecated. Please drop it from the config. See https://github.com/nikitabobko/AeroSpace/issues/96",
+    ]
+}
+
+test "deprecated non empty workspaces root containers layout on startup" {
+    let key = "non-empty-workspaces-root-containers-layout-on-startup"
+    assert errors_of("$key = 'smart'") == []
+    assert errors_of("$key = 'tiles'")
+        == ["[ERROR] $key: '$key' is deprecated. Please drop it from your config"]
+}
+
+test "top level type is not table" { assert !config_of("a = ").allows_reload() }
+
+test "parse key mapping" {
+    let p = config_of("""
+        [key-mapping.key-notation-to-key-code]
+        q = 'q'
+        unicorn = 'u'
+
+        [mode.main.binding]
+        alt-unicorn = 'workspace wonderland'
+        """)
+    assert p.error_texts() == []
+    let expected = binding("alt-u", 32, command(["workspace", "wonderland"]))
+    assert main_bindings(p) == [wm.HotkeyBinding { notation: "alt-unicorn", ..expected }]
+    assert errors_of("[key-mapping.key-notation-to-key-code]\nq = 'qw'\n' f' = 'f'") == [
+        "[ERROR] key-mapping.key-notation-to-key-code: ' f' is invalid key notation",
+        "[ERROR] key-mapping.key-notation-to-key-code.q: 'qw' is invalid key code",
+    ]
+    let dvorak = config_of("key-mapping.preset = 'dvorak'\nmode.main.binding.quote = ''")
+    assert dvorak.error_texts() == [] && main_bindings(dvorak)[0].key_code_text == "q"
+    let colemak = config_of("key-mapping.preset = 'colemak'\nmode.main.binding.f = ''")
+    assert colemak.error_texts() == [] && main_bindings(colemak)[0].key_code_text == "e"
+    assert errors_of("key-mapping.preset = 'azerty'")
+        == ["[ERROR] key-mapping.preset: Can't parse 'azerty'.\nPossible values: (qwerty|dvorak|colemak)"]
+}
+
+test "equal hotkeys: an error, and the last one wins" {
+    let p = config_of("[mode.main.binding]\nalt-shift-h = 'focus left'\nshift-alt-h = 'focus right'")
+    assert p.error_texts()
+        == ["[ERROR] mode.main.binding.shift-alt-h: 'alt-shift-h' Binding redeclaration"]
+    assert main_bindings(p).len() == 1
+    assert main_bindings(p)[0].commands == command(["focus", "right"])
+}
+
+test "both spellings of the startup condition" {
+    for app in ["aerospace", "bloodspace"] {
+        let p = config_of("[[on-window-detected]]\nif.during-$app-startup = true\nrun = 'layout floating'")
+        assert p.error_texts() == []
+        assert p.config.on_window_detected[0].condition
+            == .Fields(wm.WindowMatcher { during_startup: .Some(true) })
+    }
+}
+
+priv fn failure_of(r: wm.ParsedShell) -> str {
+    if r is .Failure { message, .. } { message.clone() } else { "" }
+}
+
+test "commands that a config or eval may not contain" {
+    assert failure_of(plain("exec-and-forget ls")) != ""
+    assert failure_of(plain("true; eval 'true'")) == "Illegal eval (Tip: nested evals are forbidden)"
+    assert failure_of(plain("subscribe --all")) == "subscribe is not supported in the eval"
+    assert wm.parse_shell("eval 'true'", wm.ShellRules { allow_eval: true }) is .Shell(.Cmd(_))
+    assert errors_of("on-focus-changed = \"eval 'true'\"")
+        == ["[ERROR] on-focus-changed: Illegal eval (Tip: nested evals are forbidden)"]
+    assert errors_of("on-focus-changed = 'exec-and-forget a | b && $$c'") == []
+    assert errors_of("[[on-window-detected]]\nif = 'exec-and-forget ls'\nrun = ''").len() == 2
+}
+
+test "a warning if native tabs change while running" {
+    let p = config_of("config-version = 2\nexperimental-native-tabs = true")
+    p.warn_about_native_tabs(true)
+    assert p.warnings.is_empty()
+    p.warn_about_native_tabs(false)
+    assert p.warning_texts()
+        == ["[WARNING] experimental-native-tabs: Restart Bloodspace to change it from false to true"]
+}
+
+test "a fatal result has the default config and prevents the reload" {
+    let p = wm.ParsedConfig.fatal(wm.ambiguous_config_message(["/a", "/b"]), test_env())
+    assert !p.allows_reload()
+    assert p.error_texts() == ["[ERROR] Ambiguous config error. Several configs found:\n/a\n/b"]
+    assert main_bindings(p).len() == 77
+}
+
+/// Every top-level key, for a check that none of them is unknown.
+const ROOT_KEYS: [str; 27] = [
+    "after-login-command", "after-startup-command", "on-focus-changed", "on-mode-changed",
+    "on-focused-monitor-changed", "enable-normalization-flatten-containers",
+    "enable-normalization-opposite-orientation-for-nested-containers",
+    "default-root-container-layout", "default-root-container-orientation", "experimental-native-tabs",
+    "start-at-login", "auto-reload-config", "automatically-unhide-macos-hidden-apps",
+    "accordion-padding", "persistent-workspaces", "exec-on-workspace-change", "exec", "key-mapping",
+    "mode", "gaps", "focus-follows-mouse", "workspace-to-monitor-force-assignment",
+    "on-window-detected", "non-empty-workspaces-root-containers-layout-on-startup",
+    "indent-for-nested-containers-with-the-same-orientation", "config-version", "nonsense",
+]
+
+const VALUES: [str; 16] = [
+    "1", "-9223372036854775808", "2.5", "true", "''", "'main'", "'a | b'", "'workspace 1'", "[]", "{}",
+    "[1, 'a', []]", "['x', 'x']", "[{ monitor.main = 1 }, 2]", "{ binding = { alt-h = 'split opposite' } }",
+    "1979-05-27", "{ if = 'true', run = '', inner = 3, enabled = 'no', main = {} }",
+]
+
+test "every key accepts or refuses every value without a trap" {
+    for key in ROOT_KEYS {
+        for value in VALUES {
+            let texts = errors_of("$key = $value")
+            let unknown = texts.contains("[ERROR] $key: Unknown top-level key")
+            // A float or a date is dropped before anyone looks at the key.
+            let dropped = value == "2.5" || value == "1979-05-27"
+            assert unknown == (key == "nonsense" && !dropped)
+        }
+    }
+}
+
+priv fn draw_config(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(8) {
+        let key = ROOT_KEYS[t.pick(ROOT_KEYS.len())].clone()
+        let value = VALUES[t.pick(VALUES.len())].clone()
+        out.push(match t.pick(5) {
+            0 => "[$key]\n",
+            1 => "[[$key]]\nrun = $value\n",
+            2 => "$key.inner.top = $value\n",
+            3 => "$value",
+            _ => "$key = $value\n",
+        })
+    }
+    out
+}
+
+test "the config parser never traps on generated configs" {
+    verify.property(seed: 21, trials: 1500) { mut t =>
+        let p = config_of(draw_config(mut t))
+        p.allows_reload() || p.errors.len() == 1
+    }
+}
+
+test "the config parser never traps on any text" {
+    verify.property(seed: 22, trials: 1500) { mut t =>
+        let bytes: Vec<u8> = []
+        for _ in 0..t.pick(60) { bytes.push(t.pick(256).to_u8()) }
+        let p = config_of(std.text.from_utf8_lossy(bytes))
+        p.allows_reload() || p.errors.len() == 1
+    }
+}
