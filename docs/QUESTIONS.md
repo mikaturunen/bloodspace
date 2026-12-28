@@ -46,3 +46,15 @@ Format:
 - Answer: The string parser in `wm`, before the shell lexer, and only where the config allows it. `common.parse_cmd` rejects it, so the CLI can't run it.
 - Based on: `parseCommand.swift`
 - Changed: nothing
+
+## Q6: May `server_fake` allow FFI, so that tests in `mac` can use the shim?
+- Asked by: 1d, 2026-12-28
+- Answer: No. Only the new package `app` depends on `mac`. The fake server must not be able to reach the real macOS layer.
+- Based on: the safety rule in `CLAUDE.md`
+- Changed: package `app` added, `server` no longer depends on `mac`, `tools/done.sh` checks it
+
+## Q7: How often may a command read its stdin?
+- Asked by: 1b, 2026-12-28
+- Answer: Once. Use `std.mem.take(mut io.stdin)`, so that a second read gives nothing.
+- Based on: `CmdIo.swift`, `CmdStdin.readAll`
+- Changed: nothing

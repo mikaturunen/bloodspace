@@ -1,0 +1,2 @@
+/// The server on the real macOS, called by `main.m`: not implemented yet.
+namespace app

@@ -7,7 +7,11 @@ gap() { echo "GAP: $*"; gaps=$((gaps + 1)); }
 
 stubs=$(grep -rl 'not implemented yet' --include='*.blood' --include='*.m' . 2>/dev/null | grep -v '/\.')
 [ -z "$stubs" ] || gap "$(echo "$stubs" | wc -l | tr -d ' ') files still say 'not implemented yet'"
-for d in common wm mac server server_fake cli; do [ -d "$d" ] || gap "package $d is missing"; done
+for d in common wm mac server app server_fake cli; do [ -d "$d" ] || gap "package $d is missing"; done
+[ -f app/main.m ] || gap "app/main.m is missing"
+if grep -lE '"(mac|app)"' server/package.blood server_fake/package.blood cli/package.blood wm/package.blood common/package.blood 2>/dev/null; then
+  gap "only the app package may depend on the real macOS layer"
+fi
 for f in README.md docs/ARCHITECTURE.md docs/BEHAVIOR.md docs/DESIGN.md docs/INSTALL.md \
   docs/USER_GUIDE.md docs/EFFECTIVE_USE.md docs/UNINSTALL.md docs/CONFORMANCE.md \
   tools/build-app.sh tools/install.sh tools/uninstall.sh tools/e2e.sh; do

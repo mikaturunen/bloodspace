@@ -1,0 +1,9 @@
+Package {
+    name: "app"
+    deps: [
+        Dep { name: "common" }
+        Dep { name: "wm" }
+        Dep { name: "server" }
+        Dep { name: "mac", allow_ffi: true }
+    ]
+}

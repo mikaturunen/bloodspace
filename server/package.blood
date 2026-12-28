@@ -1,4 +1,1 @@
-Package {
-    name: "server"
-    deps: [Dep { name: "common" }, Dep { name: "wm" }, Dep { name: "mac", allow_ffi: true }]
-}
+Package { name: "server", deps: [Dep { name: "common" }, Dep { name: "wm" }] }
