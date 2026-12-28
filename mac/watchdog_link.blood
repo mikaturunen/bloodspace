@@ -11,6 +11,8 @@ pub shareable extern service LinkSys {
     priv fn close(fd: i32) -> i32 = "close"
     priv fn kill(pid: i32, signal: i32) -> i32 = "kill"
     priv fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    priv fn waitid(kind: i32, pid: u32, mut info: SignalInfo, options: i32) -> i32 fails { std.os.Errno } = "waitid"
+    priv fn usleep(microseconds: u32) -> i32 = "usleep"
     priv fn environ_address() -> u64 = "_NSGetEnviron"
     priv fn load(mut to: u64, from: u64, size: u64) -> u64 = "memcpy"
     // Both opaque types are one pointer on macOS.
@@ -27,6 +29,10 @@ pub shareable extern service LinkSys {
     @c_symbol("bs_watchdog_writer") priv fn on_writer() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("bs_watchdog_waiter") priv fn on_waiter() -> std.ffi.CFn<fn(u64) -> u64>
 }
+
+/// `siginfo_t`
+@repr(C)
+priv struct SignalInfo { signal: i32 = 0, error: i32 = 0, code: i32 = 0, pid: i32 = 0, rest: [u64; 11] = [0; 11] }
 
 /// What the writer's thread owns. `log` is the file that has the app's stderr now.
 priv struct Link { outbox: Outbox, program: str, args: WatchdogArgs, original_stderr: i32, log: Option<i32> }
@@ -58,7 +64,7 @@ pub fn start_watchdog(outbox: Outbox, setup: WatchdogSetup) needs {
         }
     }
     let log = move_stderr_to_file(setup.temp_dir)
-    let args = WatchdogArgs { lock_path: setup.lock_path.clone(), has_log: log is .Some(_) }
+    let args: WatchdogArgs = .Watch { lock_path: setup.lock_path.clone(), has_log: log is .Some(_) }
     let _ = outbox.start_writing()
     let link = Link { outbox: outbox.share(), program, args, original_stderr: setup.original_stderr, log }
     match move std.hot.try_box_new_shared<Link>(move link) {
@@ -82,17 +88,41 @@ priv fn write_to_watchdogs(move link: Link) needs { CrashSys, LinkSys, Threads, 
     let known = Known {}
     for _ in 0..=RESTARTS {
         let watchdog = spawn_watchdog(link) ?? { break }
+        if !link.outbox.watchdog_started(watchdog.pid) {
+            // The app ends already. Told nothing, this one would do nothing.
+            let _ = LinkSys.kill(watchdog.pid, SIGKILL)
+            break
+        }
         wait_for_end(link.outbox, watchdog.pid)
         if send_notes(link.outbox, watchdog, mut known) {
             release_link(move link)
             return
         }
         // It may only have closed its pipe. Two of them would both move the windows.
-        if !link.outbox.has_ended(watchdog.pid) { let _ = LinkSys.kill(watchdog.pid, SIGKILL) }
+        kill_watchdog(link.outbox)
         let _ = LinkSys.close(watchdog.pipe)
         std.sys.Stdio.eprintln("The watchdog has ended")
     }
     give_up(move link)
+}
+
+/// Also ends one that is stopped.
+fn kill_watchdog(outbox: Outbox) needs { LinkSys } {
+    outbox.with_watchdog { pid =>
+        let _ = LinkSys.kill(pid, SIGKILL)
+    }
+}
+
+/// Tells the watchdog that the windows are where they belong. One that doesn't take it in time would think that the app
+/// has crashed. It is replaced by another one, which hears the same and also shows the app's stderr.
+fn say_goodbye(outbox: Outbox, limit_ms: u64) needs { LinkSys, std.sys.Clock } {
+    outbox.post(.Clean)
+    if outbox.flush(limit_ms) { return }
+    kill_watchdog(outbox)
+    if outbox.flush(limit_ms) { return }
+    // Better no stderr than windows that move.
+    outbox.close()
+    kill_watchdog(outbox)
 }
 
 /// Without a watchdog, the app goes on.
@@ -111,11 +141,11 @@ priv fn release_link(move link: Link) {
 /// First everything that another watchdog already knew, then every new note. True after the last note of the
 /// app. Then the pipe stays open, because its end tells the watchdog that the app has ended. False if the
 /// watchdog has ended.
-priv fn send_notes(outbox: Outbox, watchdog: Watchdog, mut known: Known) -> bool needs { CrashSys } {
+priv fn send_notes(outbox: Outbox, watchdog: Watchdog, mut known: Known) -> bool needs { CrashSys, std.sys.Stdio } {
     let notes = known_notes(known)
     while true {
         let bytes = std.bytes.Bytes.new()
-        for n in notes { write_note(n, mut bytes) }
+        for n in notes { if !write_note(n, mut bytes) { warn_of_large_file(mut known) } }
         if !write_fd(watchdog.pipe, bytes) { return false }
         if known.last is .Some(_) {
             outbox.written()
@@ -127,8 +157,16 @@ priv fn send_notes(outbox: Outbox, watchdog: Watchdog, mut known: Known) -> bool
     false
 }
 
+priv fn warn_of_large_file(mut known: Known) needs { std.sys.Stdio } {
+    if known.warned { return }
+    known.warned = true
+    std.sys.Stdio.eprintln("The layout is too large for the watchdog, so a crash would lose what changed last")
+}
+
 /// What a new watchdog has to be told.
 priv struct Known {
+    /// About a crash file that is too large.
+    warned: bool = false
     homes: Map<u32, Home> = Map.new()
     areas: Option<Note> = .None
     crash_file: Option<Note> = .None
@@ -240,14 +278,32 @@ priv fn release_waiter(move w: Waiter) {
     Outbox.release(move outbox)
 }
 
+priv const P_PID: i32 = 1
+/// WEXITED and WNOWAIT
+priv const ENDED_BUT_KEEP: i32 = 0x4 | 0x20
+priv const CLD_STOPPED: i32 = 5
+
+/// Waits for the end of the process, but doesn't collect it, so that its id isn't free before everybody knows.
+fn tell_of_end(outbox: Outbox, pid: i32) needs { LinkSys } {
+    while true {
+        let info = SignalInfo {}
+        match try LinkSys.waitid(P_PID, pid.to_u32(), mut info, ENDED_BUT_KEEP) {
+            // macOS also returns for a process that is only stopped, and does so at once every time.
+            .Ok(_) => if info.code == CLD_STOPPED { let _ = LinkSys.usleep(100_000) } else { break },
+            .Err(e) => if e.code != std.os.EINTR { break },
+        }
+    }
+    outbox.watchdog_ended(pid)
+}
+
 @export("bs_watchdog_waiter")
 fn on_waiter(handle: u64) -> u64 {
     provide { LinkSys, Threads } {
         let _ = Threads.set_name(c"watchdog waiter")
         if std.hot.try_box_into_inner<Waiter>(handle) is .Some(w) {
+            tell_of_end(w.outbox, w.pid)
             let status: i32 = 0
             while (try LinkSys.waitpid(w.pid, mut status, 0)) is .Err(e) && e.code == std.os.EINTR {}
-            w.outbox.watchdog_ended(w.pid)
             release_waiter(move w)
         }
     }

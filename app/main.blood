@@ -40,7 +40,7 @@ fn on_core(handle: u64) -> u64 {
                 mac.ChildStderr.Saved(stderr), mac.System.Live(start.hub.share(), start.outbox.share())
                 mac.Ax.Live(start.hub.share(), start.outbox.share()), mac.Ui.Live(start.hub.share())
                 mac.Live(start.hub.share(), start.outbox.share())
-                AppHost(program_and_args(), move setup, start.outbox.share())
+                Steps.Live(move setup, start.outbox.share()), AppHost(program_and_args())
             } { server.run() }
             mac.CoreStart.finish(move start, status)
         }
@@ -55,21 +55,37 @@ priv fn program_and_args() -> Vec<str> needs { std.sys.Env } {
     all
 }
 
-layer AppHost(move args: Vec<str>, move setup: mac.WatchdogSetup, move outbox: mac.Outbox): server.Host
-    needs {
-        mac.CrashSys, mac.LinkSys, mac.System, mac.Threads, mac.Ui, std.sys.Clock, std.sys.Fs
-        std.sys.Process, std.sys.Stdio
-    } {
+/// What the app does between the check of its arguments and the first look at windows.
+shareable service Steps {
+    fn wait_for_permission() -> bool
+    fn start_watchdog()
+    fn go_without_watchdog()
+    fn start_system()
+}
+
+layer Steps.Live(move setup: mac.WatchdogSetup, move outbox: mac.Outbox): Steps needs {
+    mac.CrashSys, mac.LinkSys, mac.System, mac.Threads, mac.Ui, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} {
     defer mac.Outbox.release(move outbox)
 
+    fn wait_for_permission() -> bool { mac.Ui.wait_for_accessibility() }
+    fn start_watchdog() { mac.start_watchdog(outbox, setup) }
+    // Otherwise it would keep every note, because nobody takes them.
+    fn go_without_watchdog() { outbox.close() }
+    fn start_system() { mac.System.start() }
+}
+
+priv fn take_steps(read_only: bool) -> bool needs { Steps } {
+    if !Steps.wait_for_permission() { return false }
+    // Without window management there is nothing to bring back.
+    if read_only { Steps.go_without_watchdog() } else { Steps.start_watchdog() }
+    Steps.start_system()
+    true
+}
+
+layer AppHost(move args: Vec<str>): server.Host needs { Steps, mac.Ui } {
     fn args() -> Vec<str> { args.clone() }
-    fn wait_for_accessibility() -> bool {
-        if !mac.Ui.wait_for_accessibility() { return false }
-        // Without window management there is nothing to bring back.
-        if !is_read_only(args) { mac.start_watchdog(outbox, setup) }
-        mac.System.start()
-        true
-    }
+    fn wait_for_accessibility() -> bool { take_steps(is_read_only(args)) }
     fn is_running(bundle_id: str) -> bool { mac.Ui.is_running(bundle_id) }
     fn show_error(text: str) { mac.Ui.show_error(text) }
 }

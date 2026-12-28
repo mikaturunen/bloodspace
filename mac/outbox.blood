@@ -34,7 +34,8 @@ priv struct OutboxState {
     writing: bool = false
     /// There will never be a watchdog again.
     closed: bool = false
-    ended: Option<i32> = .None
+    /// The process id of the watchdog. As long as it is here, nobody has collected that process, so the id is its own.
+    watchdog: Option<i32> = .None
 }
 
 pub fn Outbox.new() -> Outbox {
@@ -76,17 +77,19 @@ pub fn Outbox.start_writing(o: Outbox) -> bool {
 }
 
 /// Waits for notes and takes all of them, in order.
-pub fn Outbox.take(o: Outbox) -> Vec<Note> { o.take_for(NO_WATCHDOG) ?? [] }
-
-priv const NO_WATCHDOG: i32 = 0
+pub fn Outbox.take(o: Outbox) -> Vec<Note> { o.take_while { _ => true } ?? [] }
 
 /// Like `take`, for the writer. The notes of the call before count as written now. `.None` once the watchdog
 /// with the process id `watchdog` has ended.
 pub fn Outbox.take_for(o: Outbox, watchdog: i32) -> Option<Vec<Note>> {
+    o.take_while { s => s.watchdog == .Some(watchdog) }
+}
+
+priv fn Outbox.take_while(o: Outbox, wanted: OutboxState -> bool) -> Option<Vec<Note>> {
     o.written()
     while true {
         let all: Option<Vec<Note>> = o.state.with_mutex { mut s =>
-            if s.ended == .Some(watchdog) { return .None }
+            if !wanted(s) { return .None }
             s.writing = s.notes.len() > 0
             .Some(std.mem.replace(mut s.notes, []))
         }
@@ -102,14 +105,24 @@ pub fn Outbox.written(o: Outbox) {
     o.empties.with { e => e.release(1) }
 }
 
-/// Tells the writer that this watchdog has ended.
+/// For the writer, before it writes to a new watchdog. False if the outbox is closed.
+pub fn Outbox.watchdog_started(o: Outbox, pid: i32) -> bool {
+    o.state.with_mutex { mut s =>
+        if !s.closed { s.watchdog = .Some(pid) }
+        !s.closed
+    }
+}
+
+/// Tells the writer that the watchdog has ended. Call it before the process is collected.
 pub fn Outbox.watchdog_ended(o: Outbox, pid: i32) {
-    o.state.with_mutex { mut s => s.ended = .Some(pid) }
+    o.state.with_mutex { mut s => if s.watchdog == .Some(pid) { s.watchdog = .None } }
     o.wakes.with { w => w.release(1) }
 }
 
-/// Whether this watchdog is gone. Its process id can belong to another program then.
-pub fn Outbox.has_ended(o: Outbox, pid: i32) -> bool { o.state.with_mutex { mut s => s.ended == .Some(pid) } }
+/// Calls `f` with the process id of the watchdog, unless that has ended. The id stays its own until `f` returns.
+pub fn Outbox.with_watchdog(o: Outbox, f: i32 -> ()) {
+    o.state.with_mutex { mut s => if s.watchdog is .Some(pid) { f(pid) } }
+}
 
 /// There is no watchdog anymore, so nobody waits for one and further notes are dropped.
 pub fn Outbox.close(o: Outbox) {

@@ -4,10 +4,11 @@
 /// Arguments: MODE, the path for the crash file, the path of the socket, which only gives the lock its name.
 namespace app_test
 
-extern service TestCalls {
+shareable extern service TestCalls {
     fn usleep(us: u32) -> i32 = "usleep"
     @objc_class("NSObject") fn ns_object() -> mac.Class
     @c_symbol("bs_app_test_core") fn on_core() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("bs_app_test_moves") fn on_moves() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("bs_app_test_nested") fn on_nested() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, u64) -> ()>
     @c_symbol("NSModalPanelRunLoopMode") fn modal_mode() -> std.ffi.Ptr<u8>
     fn load(mut to: u64, from: std.ffi.Ptr<u8>, size: u64) -> u64 = "memcpy"
@@ -39,36 +40,60 @@ pub fn main() -> u8 {
 // ---- The watchdog ----
 
 priv fn be_watchdog(args: mac.WatchdogArgs) -> u8 needs {
-    mac.CrashSys, mac.HostSys, mac.Rt, mac.SystemFfi, std.sys.Clock, std.sys.Env, std.sys.Fs,
+    mac.CrashSys, mac.HostSys, mac.Rt, mac.SystemFfi, mac.Threads, TestCalls, std.sys.Clock, std.sys.Env, std.sys.Fs,
     std.sys.Process, std.sys.Stdio
 } {
     std.sys.Stdio.eprintln("watchdog: pid ${std.sys.Process.pid()}")
     if std.sys.Env.var("APP_TEST_WATCHDOG_DIES") is .Some(_) { return 1 }
     let slow = std.sys.Env.var("APP_TEST_SLOW_RESTORE") is .Some(_)
-    provide { FakeRestorer(slow), FakeReport } { mac.run_watchdog(args) }
+    let moves = std.sys.Env.var("APP_TEST_MOVES")
+    provide { FakeRestorer(slow, moves), FakeReport } { mac.run_watchdog(args) }
 }
 
-layer FakeRestorer(slow: bool): mac.Restorer needs { std.sys.Clock, std.sys.Stdio } {
+/// `moves` is a file that a thread writes to from the restoring on, as if an app was slow to move its windows.
+layer FakeRestorer(slow: bool, move moves: Option<str>): mac.Restorer needs {
+    mac.Threads, TestCalls, std.sys.Clock, std.sys.Stdio
+} {
     fn found(home: mac.Home) {
         std.sys.Stdio.eprintln("restorer: found ${home.at.pid}/${home.at.id} ${home.size.width}x${home.size.height}")
     }
     fn gone(w: wm.NativeWindow) { std.sys.Stdio.eprintln("restorer: gone ${w.pid}/${w.id}") }
     fn restore(areas: Vec<mac.Area>, limit_ms: u64) {
         std.sys.Stdio.eprintln("restorer: restore on ${areas.len()} screens within $limit_ms ms")
+        if moves is .Some(_) { let _ = mac.start_thread(TestCalls.on_moves(), 0) }
         if slow { std.sys.Clock.sleep(std.time.millis(1500)) }
         std.sys.Stdio.eprintln("restorer: done")
     }
 }
 
-layer FakeReport: mac.CrashReport needs { std.sys.Stdio } {
-    fn publish(report: str) { std.sys.Stdio.eprintln("report: ${report.replace("\n", " | ")}") }
+@export("bs_app_test_moves")
+fn on_moves(_argument: u64) -> u64 {
+    provide { std.sys.Host } {
+        let path = std.sys.Env.var("APP_TEST_MOVES") ?? ""
+        for n in 1..=1000 {
+            let _ = (try std.sys.write_text(path, "$n")).is_ok()
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+    0
+}
+
+layer FakeReport: mac.CrashReport needs { std.sys.Process, std.sys.Stdio } {
+    fn publish(report: str) {
+        std.sys.Stdio.eprintln("report: ${report.replace("\n", " | ")}")
+        // Like the real one, which starts `open`.
+        let look = std.sys.command("/bin/sh")
+        look.args = ["-c", "! [ -e /dev/fd/3 ]"]
+        let ok = (try std.sys.Process.run_status(look)) is .Ok(out) && out.status == .Code(0)
+        if !ok { std.sys.Stdio.eprintln("report: a started program gets the log") }
+    }
 }
 
 /// What an app would send, for a test that cuts it off.
 priv fn print_messages() -> u8 needs { std.sys.Stdio } {
     let bytes = std.bytes.Bytes.new()
-    for n in sample_notes("/nonexistent/world") { mac.write_note(n, mut bytes) }
-    mac.write_note(.Clean, mut bytes)
+    for n in sample_notes("/nonexistent/world") { let _ = mac.write_note(n, mut bytes) }
+    let _ = mac.write_note(.Clean, mut bytes)
     if (try std.sys.Stdio.write_out(bytes)).is_ok() { 0 } else { 1 }
 }
 
@@ -99,7 +124,17 @@ fn on_core(handle: u64) -> u64 {
             for n in sample_notes(args[1]) { start.outbox.post(n) }
             std.sys.Stdio.eprintln("core: a line on stderr")
             if args[0] == "child" { start_child(start.hub, start.outbox, original_stderr) }
+            if args[0] == "big-log" { for i in 0..5000 { std.sys.Stdio.eprintln("line $i of a long log that fills a pipe") } }
+            if args[0] == "big-file" {
+                start.outbox.post(.CrashFile { path: args[1].clone(), text: std.text.repeat("x", 17 << 20) })
+            }
             let status = run_mode(args[0], start.hub)
+            if args[0] is "flood" | "flood-hang" {
+                // More than the pipe to the watchdog takes.
+                let size = common.Size { width: 1.0, height: 1.0 }
+                for id in 0u32..5000 { start.outbox.post(.Found(mac.Home { at: wm.NativeWindow { pid: 8, id }, size })) }
+                while args[0] == "flood-hang" { std.sys.Clock.sleep(std.time.seconds(10)) }
+            }
             mac.CoreStart.finish(move start, status)
         }
     }
@@ -144,7 +179,7 @@ priv fn run_mode(mode: str, hub: mac.Hub) -> i32 needs {
                 bad.join_ok()
             }
         }
-        "wait" | "read-only" | "child" => {
+        "wait" | "read-only" | "child" | "big-log" | "big-file" | "flood" | "flood-hang" => {
             wait_for_quit(hub)
             0
         }

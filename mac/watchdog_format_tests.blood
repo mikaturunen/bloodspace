@@ -48,7 +48,7 @@ test "any notes arrive in order, however the pipe cuts them" {
         let sent: Vec<Note> = []
         for _ in 0..d.pick(8) { sent.push(draw_note(mut d)) }
         let bytes = std.bytes.Bytes.new()
-        for n in sent { write_note(n, mut bytes) }
+        for n in sent { let _ = write_note(n, mut bytes) }
         (try read_pieces(bytes, mut d)) is .Ok(got) && got == sent
     }
 }
@@ -57,9 +57,9 @@ test "of a message that was cut off, nothing arrives" {
     verify.property(seed: 62, trials: 300) { mut d =>
         let first = draw_note(mut d)
         let bytes = std.bytes.Bytes.new()
-        write_note(first, mut bytes)
+        let _ = write_note(first, mut bytes)
         let whole = bytes.len()
-        write_note(draw_note(mut d), mut bytes)
+        let _ = write_note(draw_note(mut d), mut bytes)
         let cut = whole + d.pick(bytes.len() - whole)
         (try read_pieces(bytes.view_of()[..cut], mut d)) is .Ok(got) && got == [first]
     }
@@ -87,7 +87,7 @@ test "messages that are too large, too long or unknown are refused" {
     assert refused([1, 0, 0, 0, 99])
     // A message with a byte too many.
     let bytes = std.bytes.Bytes.new()
-    write_note(.Clean, mut bytes)
+    assert write_note(.Clean, mut bytes)
     let longer: Vec<u8> = bytes.into_vec()
     longer[0] += 1
     longer.push(0)
@@ -96,6 +96,6 @@ test "messages that are too large, too long or unknown are refused" {
 
 test "a crash file that is too large is left out" {
     let bytes = std.bytes.Bytes.new()
-    write_note(.CrashFile { path: "a", text: std.text.repeat("x", 17 << 20) }, mut bytes)
+    assert !write_note(.CrashFile { path: "a", text: std.text.repeat("x", 17 << 20) }, mut bytes)
     assert bytes.len() == 0
 }

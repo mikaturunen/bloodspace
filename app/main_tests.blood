@@ -11,3 +11,27 @@ test "read-only starts no watchdog" {
 test "the first argument is the program" {
     provide { std.sys.Host } { assert program_and_args().len() == std.os.args().len() + 1 }
 }
+
+layer Steps.Noted(granted: bool, notes: Shared<Mutex<Vec<str>>>): Steps {
+    fn wait_for_permission() -> bool {
+        notes.with_mutex { mut n => n.push("permission") }
+        granted
+    }
+    fn start_watchdog() { notes.with_mutex { mut n => n.push("watchdog") } }
+    fn go_without_watchdog() { notes.with_mutex { mut n => n.push("no watchdog") } }
+    fn start_system() { notes.with_mutex { mut n => n.push("system") } }
+}
+
+priv fn steps_taken(granted: bool, read_only: bool) -> Vec<str> {
+    let notes: Shared<Mutex<Vec<str>>> = Shared.new_mutex<Vec<str>>([])
+    defer Shared.release_mutex(move notes)
+    provide { Steps.Noted(granted, notes) } { assert take_steps(read_only) == granted }
+    notes.with_mutex { mut n => n.clone() }
+}
+
+test "the watchdog runs before the first event, and nothing starts without the permission" {
+    assert steps_taken(true, false) == ["permission", "watchdog", "system"]
+    assert steps_taken(true, true) == ["permission", "no watchdog", "system"]
+    assert steps_taken(false, false) == ["permission"]
+    assert steps_taken(false, true) == ["permission"]
+}
