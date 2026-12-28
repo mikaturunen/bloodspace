@@ -23,7 +23,8 @@ nothing here says how it feels in daily use.
    sequence of commands keeps the tree whole"). They run with all other tests. We have no record of a
    bug that only they caught.
 4. **Quick feedback.** `blood check` over everything takes 2.5 s from nothing, and 0.03 s when nothing
-   changed. All 910 tests take 15 s without any cache. The client builds in 1.9 s and is 1.2 MB.
+   changed. All 910 tests take 15 s without cached
+   results (compiled code may have been reused). After a check, the client builds in 1.9 s; it is 1.2 MB.
 5. **Branches that don't fit together fail at once.** Several agents worked in parallel, and twice two
    of them defined the same name. The check refused the merge with both places. Any compiled
    language would do this; it is quick enough here to run in a git hook.
