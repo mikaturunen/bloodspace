@@ -4,8 +4,8 @@ Bloodspace is a tiling window manager for macOS on Apple Silicon. It places your
 without overlap, groups them in workspaces, and is controlled with keyboard shortcuts, a text file
 with your settings and a command line tool.
 
-It is a port of [AeroSpace](https://github.com/nikitabobko/AeroSpace) to the programming language
-[Blood](https://github.com/anomalyco/blood). It aims to have all of AeroSpace's
+It is written in the programming language [Blood](https://github.com/anomalyco/blood), as a port of
+[AeroSpace](https://github.com/nikitabobko/AeroSpace). It aims to have all of AeroSpace's
 commands, settings and behaviour. [docs/BEHAVIOR.md](docs/BEHAVIOR.md#differences-from-aerospace) lists
 every deliberate difference.
 
@@ -13,7 +13,8 @@ every deliberate difference.
 
 Bloodspace is built and tested against a fake macOS: a stand-in in memory with windows, screens and
 apps. It **has not yet run on a real desktop**. The first real run can show problems with the
-parts that only macOS has, such as moving windows, hotkeys and the permission dialog.
+parts that only macOS has, such as moving windows, hotkeys and the permission dialog. It is also untested
+whether your windows come back after a crash, although the code for that exists.
 
 Blood is young and changes often. The build needs exactly the version in `workspace.blood`.
 
@@ -42,7 +43,7 @@ For users:
 
 For developers:
 
-- [Architecture](docs/ARCHITECTURE.md): start here
+- [Architecture](docs/ARCHITECTURE.md): the parts and how they work together. Start here
 - [Design](docs/DESIGN.md): the decisions and their reasons
 - [Behaviour](docs/BEHAVIOR.md): what it does, and the differences from AeroSpace
 - [Conformance](docs/CONFORMANCE.md): the comparison with AeroSpace, file by file

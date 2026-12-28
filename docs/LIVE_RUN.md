@@ -23,6 +23,10 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] Open a window while its app is slow, move it to a hidden workspace, wait ten seconds, then `kill -9`. It comes back too.
 - [ ] `ps -axo pid,ppid,command | grep Bloodspace` shows two processes while the app runs and none after quitting. Kill the
       second one: a new one appears.
+- [ ] Start with `--read-only`: `ps` shows only one process.
+- [ ] `kill -9` and start again at once. The new app waits until the windows are back, at most five seconds.
+- [ ] `kill -9` when started from a terminal. If a report opens in Console, note its text: a kill isn't a crash, but here the watchdog
+      can't read the terminal.
 - [ ] Log out with windows on hidden workspaces. After login they are at reachable places.
 - [ ] Quit while the menu is open, while the message window is open and while an alert is open.
 - [ ] Stop an app with `kill -STOP`, then quit Bloodspace. It ends within about three seconds. `kill -CONT` the app.
@@ -39,6 +43,7 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] Tiles fill the screen exactly, with and without gaps, also with Chrome or an Electron app such as VS Code.
 - [ ] New windows, closed windows, dialogs, an app that starts slowly, and an app that quits and is started again.
 - [ ] `bloodspace list-windows --all` shows the right title for a window with an emoji in its title.
+- [ ] Moving windows of an app with its own accessibility code, such as Chrome, Electron and Java apps, isn't animated.
 - [ ] Minimize, hide (cmd-h), macOS fullscreen, and back.
 - [ ] Native tabs in Finder, Safari and Terminal: open, switch, drag one out.
 - [ ] `kill -STOP` an app: hotkeys and other apps still react at once. After `kill -CONT` its windows are handled again.
@@ -87,5 +92,6 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 ## 8. Removal
 
 - [ ] `tools/uninstall.sh` as in [UNINSTALL.md](UNINSTALL.md). The login item and the permission are gone, and no process is left.
+      Turn on start at login before, and look for it in System Settings afterwards.
 
 Not testable on macOS 26: the permission prompt of macOS 27.3 and later.

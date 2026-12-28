@@ -47,8 +47,8 @@ This rule replaces a rollback, and a test tries every place (`wm/refresh_tests.b
 
 ## macOS never calls the core
 
-Every callback from macOS becomes an event in a queue. This avoids two threads in the model, calls into the
-core while it is busy, and traps inside a callback, which would end the process at once.
+Every callback from macOS that reports something becomes an event in a queue. This avoids two threads in the model
+and calls into the core while it is busy.
 
 Events can be old when the core sees them. That is why a drag reads the mouse as it is now
 (`wm/mouse.blood`), and why equal events are merged.
@@ -82,8 +82,8 @@ possible to test the rules against 139 real windows from AeroSpace's collection.
 
 ## The app is a package of its own
 
-`server` doesn't depend on `mac`. Only `app` puts the two together. Then no test program can reach real windows
-by accident, and the build refuses a library that contains test code (`tools/build-app.sh`).
+`server` doesn't depend on `mac`. Only `app` puts the two together. Then no test of the server can reach real windows
+by accident, and the build refuses an app that contains test code (`tools/build-app.sh`).
 
 ## Screens are a copy
 
@@ -109,10 +109,23 @@ A command that changes the layout makes the saved tree useless and has to delete
 Windows of invisible workspaces are nearly off the screen. If Bloodspace ended without putting them back, the
 user would have to search for them. So:
 
-- Every normal way to quit goes through the core, which restores all windows before it saves the layout.
-- After a trap, no code of the core can run. The host therefore has its own records and doesn't use the core.
-- The host sets a limit for a core that hangs.
-- A layout from before a trap is restored only if the user agrees, because it may have caused the trap.
+- Every normal way to quit goes through the core, which restores all windows before it saves the layout. That
+  includes logout: macOS is told to wait.
+- **A second process restores after a crash.** A trap ends the whole process at once, and so do a force quit and `kill -9`.
+  So nothing inside the app can do it. The [watchdog](ARCHITECTURE.md#the-watchdog) can, whatever ended the app.
+- The app stays the process that macOS starts, and the watchdog is its child. So the Dock, logout, the login item and the
+  permission see one normal app.
+- The watchdog waits for the end of the pipe before it moves anything. Until then the app could still move windows.
+- The host sets a limit for a core that hangs. It ends the process and leaves the restoring to the watchdog, because the
+  threads of a hanging core could still move windows.
+- The watchdog has a lock of its own, so that a new app doesn't start in the middle of the restoring. The new app waits
+  for it only 5 seconds, because a watchdog that hangs must not keep the user from starting Bloodspace.
+- stderr goes to a file and not to the watchdog through a pipe. If the reader of a pipe dies, the next message
+  would end the app or a program that it started (`mac/crash.blood`).
+- A layout from before a crash is restored only if the user agrees, because it may have caused the crash.
+
+Whether the watchdog keeps the Accessibility permission after the app's death is untested until the first run on a real
+desktop.
 
 ## One task for all clients
 
@@ -133,22 +146,29 @@ names.
 
 It refuses to start while AeroSpace runs, because both would move the same windows.
 
-## The Objective-C layer
+## The macOS layer in Blood
 
-**This layer is being replaced.** Version one will have the macOS layer and the host in Blood
-([Q17](QUESTIONS.md#q17-may-the-macos-layer-stay-in-objective-c), "Phase 6" in the [plan](PLAN.md)). Until then, this
-section describes what is there now.
+The first version of this layer was in Objective-C. It was replaced because the whole app should be in Blood
+([Q17](QUESTIONS.md#q17-may-the-macos-layer-stay-in-objective-c),
+[Q20](QUESTIONS.md#q20-are-bloods-gaps-and-its-age-a-reason-to-keep-objective-c-or-to-use-another-language)). "Phase 6" in the
+[plan](PLAN.md) has the experiments behind these decisions.
 
-- **Why Objective-C.** Blood has no bindings for the Accessibility API, the menu bar, hotkeys or watching the
-  mouse.
-- **Bytes instead of structures.** Lists and structures pass between Blood and the shim as bytes with a fixed
-  format. Both sides are tested against the same file, `mac/test/golden.txt`.
-- **The host is the main program.** The first prototype showed that a trap makes the call of a Blood library
-  return, while it would end a Blood program. So `app/main.m` is the program, and the core is a library in it.
+- **One package calls macOS.** `mac/package.blood` allows foreign functions and lists the libraries of macOS.
+- **AppKit runs the main loop.** A main loop of our own hangs when macOS waits for the app to quit.
+- **Two kinds of callbacks.** One that reports something only posts to the `Hub`. One that must answer at once copies
+  what it needs first. Neither holds a lock while macOS can call back, because the second call would find it taken and
+  lose its event.
+- **Constants come from their symbols.** The name of a constant isn't always its value, and macOS doesn't complain about a
+  wrong one.
+- **Work for the main thread doesn't use the main queue of macOS**, because that stands still while an alert is open
+  (`mac/main_thread.blood`).
+- **A fake under the app threads.** `mac/jobs.blood` reaches apps only through the service `Backend`. So its tests can use
+  apps that hang or answer late.
 - **Hotkeys through Carbon.** It is the only API that keeps a key away from the app in front without another
   permission.
 - **A private function.** `_AXUIElementGetWindow` gives the id of a window. macOS has no public way, and AeroSpace
   uses it too. A new macOS could change it.
+- **A separate program for the login item.** An older app wouldn't know an argument for it, and would simply start.
 
 ## Decided differently from the plan
 
@@ -158,10 +178,9 @@ A reason is given only where a comment, a question or a test records it.
 |---|---|---|
 | Nodes | The enum of kinds holds data that rarely changes | `NodeKind` holds nothing, and all data is in `Node` |
 | Interface to macOS | One service `Mac` | Events have a service of their own, `MacEvents`, and it is the only one of the two that the socket task uses |
-| Late answers | Reads carry a number, and answers with an old number are dropped | There are no numbers. A late answer about an app's windows counts for the next read, because an app that is always too slow would otherwise never get its windows managed (`end_batch` in `mac/shim_ax_jobs.m`, [QUESTIONS.md](QUESTIONS.md) Q18). Other late answers are dropped |
+| Late answers | Reads carry a number, and answers with an old number are dropped | There are no numbers. A late answer about an app's windows counts for the next read, because an app that is always too slow would otherwise never get its windows managed (`JobsState.answer_with_late_windows` in `mac/jobs.blood`, [QUESTIONS.md](QUESTIONS.md) Q18). Other late answers are dropped |
 | Clients | Several workers for requests, and subscribers apart from them | One task and one loop for all, so that a slow or silent client holds up neither the others nor the core (`server/sockets.blood`) |
-| Layout after a crash | Not planned. The host only restores the windows | The core leaves a layout with the host after each session, and the next start asks whether to restore it, as AeroSpace does ([QUESTIONS.md](QUESTIONS.md) Q10) |
-| Logout | A notification waits for the core | macOS is told to wait, and gets its answer when the core is done (`applicationShouldTerminate` in `app/main.m`) |
-| Sizes that the host restores | The sizes of floating windows | The size that each window had when it was found |
-| Frameworks of macOS | Named when the app is linked | Named in each file that needs them (`BS_LINK` in `mac/shim.h`), because Blood can't build a static library from a package that lists them (`mac/package.blood`) |
+| Layout after a crash | Design item 8 only restores the windows | The app leaves a layout with the watchdog after each session, and the next start asks whether to restore it, as AeroSpace does ([QUESTIONS.md](QUESTIONS.md) Q10) |
+| Crash and host | Design item 8: an Objective-C program survives a trap of the core and restores the windows | "Phase 6" replaces that: a trap ends the app, and the watchdog restores |
+| Sizes after a crash | Design item 8: the sizes of floating windows | The size that each window had when it was found |
 | `--read-only` | Not described | The layer `ReadOnlyMac` drops the calls that AeroSpace guards with checks ([QUESTIONS.md](QUESTIONS.md) Q14) |
