@@ -126,7 +126,7 @@ test "only a label with an emoji changes its colour in the dark" {
 test "the picture of a label goes away with its image" {
     provide { UiTest, std.sys.Host } {
         let _ = ui_app()
-        let handle = std.hot.box_new_shared<UiPicture>(UiPicture { row: [], height: 4.0, emoji: false })
+        let handle = std.hot.box_new_shared<UiPicture>(UiPicture { row: [], height: 4.0, colored: false })
         let pool = Rt.pool_push()
         let block = ui_make_block(UiKit.on_draw_label().raw(), UiKit.on_label_disposed().raw(), handle)
         let image = UiKit.image_with_block(UiKit.ns_image(), UiSize { width: 10.0, height: 4.0 }, false, block)

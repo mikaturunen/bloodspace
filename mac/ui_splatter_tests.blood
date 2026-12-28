@@ -1,0 +1,49 @@
+namespace mac
+
+test "the logo is square and stays crimson, and the label beside it fits the menu bar" {
+    for row in SPLATTER { assert row.len() == SPLATTER.len() }
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        defer UiProbe.set_current_appearance(UiKit.ns_appearance(), .None)
+        let model = UiModel { tray: wm.Tray { text: "1" } }
+        let side = SPLATTER.len() * 2
+        for dark in [false, true] {
+            UiProbe.set_current_appearance(UiKit.ns_appearance(), .Some(ui_test_appearance(dark)))
+            for style in UI_STYLES {
+                let image = ui_label_with_logo(model, style)
+                assert image is .Some(_)
+                if image is .Some(i) {
+                    assert !UiProbe.is_template(i)
+                    let drawn = ui_image_pixels(i, "logo-${ui_style_name(style)}-$dark")
+                    // Row 9 is blood from its second to its fifteenth point.
+                    let middle = (drawn.high - side) / 2 + 9 * 2
+                    assert (ui_colour(drawn, 20, middle, 0) - 200.0 / 255.0).abs() < 0.05
+                    assert ui_colour(drawn, 20, middle, 1) < 0.15 && ui_alpha(drawn, 0, middle) < 0.01
+                }
+            }
+            let plain = ui_label_with_logo(model, .SystemText)
+            if plain is .Some(i) {
+                let drawn = ui_image_pixels(i, "logo-text-$dark")
+                assert drawn.wide > side + 6
+                let light: f64 = 0.0
+                for y in 0..drawn.high {
+                    for x in side..drawn.wide {
+                        if ui_alpha(drawn, x, y) > 0.9 { light = std.f64.max(light, ui_colour(drawn, x, y, 1)) }
+                    }
+                }
+                assert (light > 0.9) == dark && (light < 0.1) == !dark
+            }
+        }
+    }
+}
+
+test "the logo is there while no workspace is known" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        assert ui_label_with_logo(UiModel {}, .SystemText) is .Some(_)
+    }
+}

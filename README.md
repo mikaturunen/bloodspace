@@ -17,7 +17,7 @@ part that talks to macOS.
 
 ## Status
 
-The current version is 0.2.0. The [release notes](docs/RELEASE_NOTES.md) say what it does and why you might want it.
+The current version is 0.2.1. The [release notes](docs/RELEASE_NOTES.md) say what it does and why you might want it.
 
 Bloodspace is built and tested against a fake macOS: a stand-in in memory with windows, screens and
 apps. It has run on one real desktop since 2026-12-28, where it works well, but the [checklist](docs/LIVE_RUN.md) for that

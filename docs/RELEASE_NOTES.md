@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.2.1 (2026-12-28)
+
+- A crimson splatter of blood marks Bloodspace in the menu bar. The workspaces stand beside it as before.
+
 ## 0.2.0 (2026-12-28)
 
 The first release of Bloodspace, a tiling window manager for macOS on Apple Silicon.

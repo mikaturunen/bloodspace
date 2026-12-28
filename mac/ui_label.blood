@@ -34,6 +34,8 @@ priv enum UiInk {
     Box { name: str, active: bool }
     /// Between the visible workspaces and the others.
     Bar
+    /// The logo.
+    Splatter
 }
 
 /// One thing in the row.
@@ -42,12 +44,13 @@ priv struct UiPiece {
     size: UiSize
     ink: UiInk
     alpha: f64 = 1.0
-    emoji: bool = false
+    /// It has colors of its own, as an emoji does.
+    colored: bool = false
     /// The dashed border of a workspace with fullscreen windows.
     bordered: bool = false
 }
 
-priv struct UiPicture { row: Vec<UiPiece>, height: f64, emoji: bool }
+priv struct UiPicture { row: Vec<UiPiece>, height: f64, colored: bool }
 
 // ---- What is in the row ----
 
@@ -73,7 +76,7 @@ priv fn ui_text_size(s: str, font: Obj) -> UiSize needs { UiMac } {
 
 priv fn ui_text_piece(s: str, monospaced: bool, bold: bool) -> UiPiece needs { UiMac } {
     UiPiece {
-        size: ui_text_size(s, ui_large_title(monospaced, bold)), emoji: ui_contains_emoji(s)
+        size: ui_text_size(s, ui_large_title(monospaced, bold)), colored: ui_contains_emoji(s)
         ink: .Text { text: s.clone(), monospaced, bold }
     }
 }
@@ -227,6 +230,7 @@ priv fn ui_draw_ink(cg: Obj, ink: UiInk, color: Obj, r: UiRect) needs { UiMac } 
         .Text { text, monospaced, bold } => ui_draw_text(text, ui_large_title(monospaced, bold), color, r),
         .Symbol(name) => ui_draw_symbol(name, color, r),
         .Box { name, active } => ui_draw_box(cg, name, active, color, r),
+        .Splatter => ui_draw_splatter(r),
         .Bar => ui_draw_text("|", ui_large_title(false, true), color, UiRect { y: r.y + 3.0, ..r }),
     }
 }
@@ -253,7 +257,7 @@ priv fn ui_draw_picture(picture: UiPicture) needs { UiMac } {
     let .Some(cg) = ui_cg_context() else { return }
     let dark = ui_is_dark(UiKit.drawing_appearance(UiKit.ns_appearance()))
     // A template image only needs the shape. macOS picks its colour.
-    let color = if picture.emoji && dark { UiKit.white(UiKit.ns_color()) } else { UiKit.black(UiKit.ns_color()) }
+    let color = if picture.colored && dark { UiKit.white(UiKit.ns_color()) } else { UiKit.black(UiKit.ns_color()) }
     UiKit.scale(cg, 0.5, 0.5)
     let x: f64 = 0.0
     for p in picture.row {
@@ -302,22 +306,32 @@ fn ui_label_disposed(block: Block) {
 
 /// The picture of the menu bar item, or `.None` if there is nothing to draw.
 priv fn ui_label(model: UiModel, style: UiStyle) -> Option<Obj> needs { UiMac } {
-    let row = ui_row(model, style)
+    ui_row_image(ui_row(model, style), model.tray.text)
+}
+
+/// The same with the logo in front.
+priv fn ui_label_with_logo(model: UiModel, style: UiStyle) -> Option<Obj> needs { UiMac } {
+    let row: Vec<UiPiece> = [ui_splatter_piece()]
+    row.append_move(ui_row(model, style))
+    ui_row_image(move row, model.tray.text)
+}
+
+priv fn ui_row_image(move row: Vec<UiPiece>, description: str) -> Option<Obj> needs { UiMac } {
     if row.len() == 0 { return .None }
     let size = UiSize { width: UI_SPACING * (row.len() - 1).to_f64() }
-    let emoji = false
+    let colored = false
     for p in row {
         size.width += p.size.width
         size.height = std.f64.max(size.height, p.size.height)
-        emoji = emoji || p.emoji
+        colored = colored || p.colored
     }
-    let handle = std.hot.box_new_shared<UiPicture>(UiPicture { row: move row, height: size.height, emoji })
+    let handle = std.hot.box_new_shared<UiPicture>(UiPicture { row: move row, height: size.height, colored })
     let block = ui_make_block(UiKit.on_draw_label().raw(), UiKit.on_label_disposed().raw(), handle)
     let half = UiSize { width: size.width / 2.0, height: size.height / 2.0 }
     let image = UiKit.image_with_block(UiKit.ns_image(), half, false, block)
     UiKit.release_block(block)
-    // A template would turn an emoji into a blob of one colour.
-    UiKit.set_template(image, !emoji)
-    UiKit.set_description(image, text(model.tray.text))
+    // A template would lose the colours.
+    UiKit.set_template(image, !colored)
+    UiKit.set_description(image, text(description))
     .Some(image)
 }

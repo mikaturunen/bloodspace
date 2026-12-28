@@ -76,7 +76,7 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 
 ## 6. Menu and messages
 
-- [ ] The label in light and dark mode, in all styles, also with an emoji as the name of a workspace. The style survives a restart.
+- [ ] The splatter and the label in light and dark mode, also with a light wallpaper in dark mode, in all styles, also with an emoji as the name of a workspace. The style survives a restart.
 - [ ] Workspaces and shortcuts in the menu. The label goes on changing while the menu is open.
 - [ ] A config with an error: the message window lists it and comes to the front. Try cmd-c, cmd-a, cmd-r, cmd-comma, cmd-w and Enter.
       Its "Reload" button goes away while Bloodspace is disabled.

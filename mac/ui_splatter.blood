@@ -1,0 +1,50 @@
+/// The logo in the menu bar: a splatter of blood, as pixels like the picture in the README.
+namespace mac
+
+/// `#` is blood and `o` the light on it. Each sign is one point, so that the edges are sharp on every display.
+priv const SPLATTER: [str; 18] = [
+    "......#...........",
+    "......#......##...",
+    ".#....##.....##...",
+    ".##...##...#......",
+    "...#.####.##....#.",
+    "....###########...",
+    "....#oo########...",
+    ".#.#oo#########...",
+    "...#o##########...",
+    ".##############...",
+    "####.###########..",
+    ".....###########.#",
+    "....############..",
+    "...##.########....",
+    "..##..##..##.##...",
+    ".....##...##...#..",
+    "..........#.......",
+    ".....#....#.......",
+]
+/// The label is drawn at double size.
+priv const SPLATTER_PIXEL: f64 = 2.0
+priv const SPLATTER_BLOOD: u32 = 0xc8102eff
+priv const SPLATTER_LIGHT: u32 = 0xff5a68ff
+
+priv fn ui_splatter_piece() -> UiPiece {
+    let side = SPLATTER.len().to_f64() * SPLATTER_PIXEL
+    UiPiece { size: UiSize { width: side, height: side }, ink: .Splatter, colored: true }
+}
+
+priv fn ui_draw_splatter(r: UiRect) needs { UiMac } {
+    for (sign, color) in [("#", SPLATTER_BLOOD), ("o", SPLATTER_LIGHT)] {
+        UiKit.set_color(ui_color(color))
+        for y in 0..SPLATTER.len() {
+            for x in 0..SPLATTER[y].len() {
+                if SPLATTER[y].byte(x) != sign.byte(0) { continue }
+                // Rows count from the top, and y from the bottom.
+                let up = (SPLATTER.len() - 1 - y).to_f64()
+                UiKit.fill_rect(UiRect {
+                    x: r.x + x.to_f64() * SPLATTER_PIXEL, y: r.y + up * SPLATTER_PIXEL
+                    width: SPLATTER_PIXEL, height: SPLATTER_PIXEL
+                })
+            }
+        }
+    }
+}

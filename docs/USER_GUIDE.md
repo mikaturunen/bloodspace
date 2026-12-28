@@ -1541,7 +1541,7 @@ The first four also exist with `AEROSPACE_` in front, for scripts from there. If
 
 ## Menu
 
-The menu bar shows the workspace of each monitor, with `*` at the focused one if there are several
+The splatter of blood in the menu bar is Bloodspace. Beside it, the menu bar shows the workspace of each monitor, with `*` at the focused one if there are several
 monitors. `[1]` means that the workspace has a fullscreen window, and `(R)` in front is the first letter of
 the active [mode](#modes). A pause sign means that Bloodspace is disabled. A warning triangle means that it
 has no permission to move windows.

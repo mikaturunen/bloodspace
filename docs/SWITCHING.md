@@ -135,7 +135,7 @@ For developers: a row here also needs a row in [CONFORMANCE.md](CONFORMANCE.md) 
 | An open menu | Follows changes | Shows them when it is opened again | `mac/ui_menu.blood` |
 | Editor named in "Open config in ..." | The one for the config file that was found | The one for TOML files in general | `mac/ui_app.blood` |
 | Names for which macOS has no symbol, such as `+5` | Asks macOS for a symbol that doesn't exist | Drawn as a box with text | `mac/ui_label.blood` |
-| Colour of the label | White in dark mode, black in light mode | Set by macOS to fit the menu bar, except for a label with an emoji | `mac/ui_label.blood` |
+| Label in the menu bar | Only the workspaces | A crimson splatter of blood in front of them | `mac/ui_splatter.blood` |
 | Text in the message window | Can be edited | Can only be read and copied | `mac/ui_windows.blood` |
 
 ### Clients and the socket

@@ -38,7 +38,7 @@ priv fn ui_show_status_item(ui: UiParts) needs { UiMac } {
 priv fn ui_status_image(model: UiModel, style: UiStyle) -> Option<Obj> needs { UiMac } {
     if !model.granted { return ui_symbol(UI_WARNING) }
     if !model.tray.enabled { return ui_symbol("pause.circle.fill") }
-    ui_label(model, style)
+    ui_label_with_logo(model, style)
 }
 
 priv fn ui_update_status_item(ui: UiParts) needs { UiMac } {

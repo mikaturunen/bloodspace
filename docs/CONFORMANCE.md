@@ -187,7 +187,7 @@ the file" means that the rest of the file is the same.
 | `AppBundle/ui/MenuBar.swift` | Name of the editor in "Open config in ..." | `mac/ui_app.blood` | deliberate difference: the editor for `.toml` in general, not for the found file (decided in a comment) |
 | `AppBundle/ui/MenuBar.swift` | everything else | `mac/ui_menu.blood`, `mac/ui_app.blood` | same |
 | `AppBundle/ui/MenuBarLabel.swift` | Names that Swift reads as a number but have no symbol, such as `+5` | `mac/ui_label.blood` | deliberate difference: drawn as a box with text; upstream asks macOS for a symbol called `+5.square` |
-| `AppBundle/ui/MenuBarLabel.swift` | Colour of the label | `mac/ui_label.blood` | deliberate difference: macOS colours it to fit the menu bar, except when it has an emoji |
+| `AppBundle/ui/MenuBarLabel.swift` | Logo | `mac/ui_splatter.blood` | deliberate difference: a crimson splatter of blood in front of the workspaces |
 | `AppBundle/ui/MenuBarLabel.swift` | everything else | `mac/ui_label.blood` | same |
 | `AppBundle/ui/MessageView.swift` | Text of the message window can be edited | `mac/ui_windows.blood` | deliberate difference: read-only |
 | `AppBundle/ui/MessageView.swift` | Largest width of the message window | `mac/ui_windows.blood` | same |
