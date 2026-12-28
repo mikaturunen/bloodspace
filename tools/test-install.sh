@@ -193,9 +193,12 @@ run 0 "Bloodspace is removed" uninstall --prefix "$prefix"
 mkdir -p "$prefix/share/bloodspace" "$tmp/victim/Bloodspace.app/Contents"
 ln -s "$tmp/victim" "$prefix/out"
 cp "$app/Contents/Info.plist" "$tmp/victim/Bloodspace.app/Contents/"
+mkdir "$tmp/victim/.Bloodspace.app.old" "$tmp/victim/.Bloodspace.app.new"
 printf 'app\t%s\napp\t%s\n' "$tmp/victim/Bloodspace.app" "$prefix/out/Bloodspace.app" >"$prefix/share/bloodspace/installed"
 run 1 "not the app that was installed" uninstall --prefix "$prefix"
 [ -d "$tmp/victim/Bloodspace.app" ] || fail "a damaged record deletes an app outside of the prefix"
+{ [ -d "$tmp/victim/.Bloodspace.app.old" ] && [ -d "$tmp/victim/.Bloodspace.app.new" ]; } ||
+  fail "a damaged record repairs an app outside of the prefix"
 
 section "without a prefix"
 # The folders are in the temporary home, and the removal is only a dry run.
@@ -219,7 +222,7 @@ Would run: rm -f $home/bash/bloodspace
 Would run: rm -f $home/fish/bloodspace.fish
 Would run: rm -f $home/Library/Application Support/bloodspace/installed"
 # This Mac may have a crash report of a real Bloodspace.
-actions() { grep '^Would run' "$tmp/out" | grep -v ' /tmp/bloodspace$'; }
+actions() { grep '^Would run' "$tmp/out" | grep -vE ' /tmp/bloodspace(/bloodspace-runtime-error.txt)?$'; }
 run 0 "Your config stays: $home/.bloodspace.toml" uninstall --dry-run
 [ "$(actions)" = "$expected" ] || fail "other actions: $(diff <(echo "$expected") <(actions))"
 run 0 "Would run" uninstall --dry-run --config
@@ -236,6 +239,7 @@ unchanged "$home" "$installed" "a dry run"
 run 1 "doesn't work with --prefix" uninstall --config --prefix "$prefix"
 loose=$(grep -nE '(^|[^a-z-])(tccutil|defaults|rm) ' "$repo/tools/uninstall.sh" | grep -vE 'act (tccutil|defaults|rm) |^[0-9]+: *#')
 [ -z "$loose" ] || fail "uninstall.sh changes something without act, so a dry run would too: $loose"
+! grep -nE "(remove_own|rm -rf) /tmp/bloodspace *$" "$repo/tools/uninstall.sh" || fail "uninstall.sh deletes a folder that can have other files"
 run 0 "  $home/Applications/Bloodspace.app" install --dry-run
 
 [ "$(outside)" = "$before" ] || fail "something outside of the temporary folder changed: $(diff <(echo "$before") <(outside))"

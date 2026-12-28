@@ -67,7 +67,8 @@ installation.
 
    ```sh
    rm -rf ~/Library/Application\ Support/bloodspace ~/Library/Caches/bloodspace
-   rm -rf ~/Library/Saved\ Application\ State/bloodspace.savedState /tmp/bloodspace
+   rm -rf ~/Library/Saved\ Application\ State/bloodspace.savedState
+   rm -f /tmp/bloodspace/bloodspace-runtime-error.txt
    rm -f "/tmp/bloodspace-$USER.sock" "/tmp/bloodspace-$USER.sock.lock"
    rm -f "/tmp/bloodspace-$USER.sock.restoring" "/tmp/bloodspace-$USER.world.json"
    ```

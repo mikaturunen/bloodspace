@@ -37,7 +37,6 @@ leave() { left="$left
 
 # MARK: Quit
 
-[ -n "$dry_run" ] || recorded app | while IFS= read -r app; do [ ! -d "${app%/*}" ] || repair_app "${app%/*}"; done
 apps=$(recorded app)
 app=$(say "$apps" | tail -1)
 pids() { running "$app"; }
@@ -69,6 +68,11 @@ if [ -n "$(pids)" ]; then
     [ -z "$(pids)" ] || die "Bloodspace still runs (process $(pids | tr '\n' ' ')). Quit it in its menu or in Activity Monitor, then try again. Nothing was removed"
   fi
 fi
+
+# After the check above, which says that nothing was removed. A damaged record can name other folders.
+[ -n "$dry_run" ] || recorded app | while IFS= read -r a; do
+  [ ! -d "${a%/*}" ] || [ "${a##*/}" != Bloodspace.app ] || ! inside_prefix "$a" || repair_app "${a%/*}"
+done
 
 # MARK: What macOS keeps about the app
 
@@ -128,7 +132,11 @@ if [ -z "$prefix" ]; then
   remove_own "/tmp/bloodspace-$user.sock.lock"
   remove_own "/tmp/bloodspace-$user.sock.restoring"
   remove_own "/tmp/bloodspace-$user.world.json"
-  remove_own /tmp/bloodspace
+  # Only the report. The folder has a plain name, so somebody else may keep things in it.
+  if [ -d /tmp/bloodspace ] && [ ! -L /tmp/bloodspace ]; then
+    remove_own /tmp/bloodspace/bloodspace-runtime-error.txt
+    act rmdir /tmp/bloodspace 2>/dev/null || say "This folder stays, because it isn't empty: /tmp/bloodspace"
+  fi
   remove_own "$HOME/Library/Caches/bloodspace"
   remove_own "$HOME/Library/Saved Application State/bloodspace.savedState"
   config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/bloodspace
