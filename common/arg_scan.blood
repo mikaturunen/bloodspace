@@ -1,0 +1,146 @@
+/// The part of argument parsing that all commands share: walking over flags and positional
+/// arguments, and collecting errors. `parse_cmd.blood` says what each command accepts.
+namespace common
+
+/// How many arguments a reader used, and what was wrong with them.
+priv struct Step { used: u64, error: Option<str> = .None }
+
+/// `read` gets all arguments and the index to read from, and stores the value in `Raw`.
+priv struct Flag { name: str, read: fn(mut Raw, Vec<str>, u64) -> Step }
+
+/// `placeholder` is `.None` if the argument is optional.
+priv struct Positional { placeholder: Option<str>, read: fn(mut Raw, Vec<str>, u64) -> Step }
+
+priv struct Spec {
+    flags: Vec<Flag> = []
+    positional: Vec<Positional> = []
+    conflicts: Vec<Vec<str>> = []
+    /// A flag that allows no other flags.
+    exclusive: Option<str> = .None
+    /// Whether `-10` is a positional argument.
+    negative_numbers: bool = false
+}
+
+/// The values of all arguments that any command takes. Flags without a value are only in `seen`.
+priv struct Raw {
+    seen: Vec<str> = []
+    /// The flag being read.
+    flag: str = ""
+    after_dashes: bool = false
+
+    window: Option<WindowId> = .None
+    workspace: Option<WorkspaceName> = .None
+    /// Values of flags such as `--visible [no]`.
+    yes_no: Map<str, bool> = Map.new()
+    /// Values of flags that take any text.
+    text: Map<str, str> = Map.new()
+    dfs_index: Option<u32> = .None
+    pid: Option<i32> = .None
+    boundaries: Option<Boundaries> = .None
+    focus_action: Option<FocusBoundariesAction> = .None
+    move_action: Option<MoveBoundariesAction> = .None
+    format: Vec<FormatToken> = []
+    monitors: Vec<MonitorId> = []
+    workspaces: Vec<WorkspaceFilter> = []
+
+    direction: Option<DirectionOrDfs> = .None
+    toggle: Option<Toggle> = .None
+    monitor_target: Option<MonitorTarget> = .None
+    workspace_target: Option<WorkspaceTarget> = .None
+    layouts: Vec<LayoutDescription> = []
+    dimension: Option<ResizeDimension> = .None
+    units: Option<ResizeUnits> = .None
+    argument: Option<str> = .None
+    strings: Vec<Vec<FormatToken>> = []
+    mouse: Option<MouseTarget> = .None
+    callback: Option<CallbackKind> = .None
+    split: Option<SplitArg> = .None
+    events: Vec<EventType> = []
+    test_lhs: Option<FormatVar> = .None
+    test_operator: Option<TestOperator> = .None
+    volume: Option<VolumeAction> = .None
+}
+
+/// Why parsing ended without a command.
+priv enum Stop { Help, Failure(str) }
+
+priv fn has(raw: Raw, flag: str) -> bool { raw.seen.contains(flag) }
+
+/// Whether the argument looks like a flag. `-` and `--` don't.
+priv fn is_flag(arg: str) -> bool { arg.starts_with("-") && arg != "-" && arg != "--" }
+
+priv fn is_negative_number(arg: str) -> bool {
+    arg.starts_with("-") && arg.len() > 1 && std.text.is_ascii_digit(arg.byte(1))
+}
+
+priv fn scan(args: Vec<str>, spec: Spec) -> Raw fails { Stop } {
+    let raw = Raw {}
+    let errors: Vec<str> = []
+    let next: u64 = 0
+    let at: u64 = 0
+    while at < args.len() {
+        let arg = args[at].clone()
+        if !raw.after_dashes && (arg == "-h" || arg == "--help") { fail Stop.Help }
+        let negative = spec.negative_numbers && is_negative_number(arg)
+        let step = if !raw.after_dashes && is_flag(arg) && !negative {
+            let .Some(i) = spec.flags.find_index({ f => f.name == arg }) else {
+                errors.push("Unknown flag '$arg'")
+                break
+            }
+            at += 1
+            if has(raw, arg) { errors.push("Duplicated flag '$arg'") } else { raw.seen.push(arg.clone()) }
+            raw.flag = arg
+            let read = spec.flags[i].read
+            read(mut raw, args, at)
+        } else {
+            if arg == "--" { raw.after_dashes = true }
+            if next == spec.positional.len() {
+                errors.push("Unknown argument '$arg'")
+                break
+            }
+            let read = spec.positional[next].read
+            next += 1
+            read(mut raw, args, at)
+        }
+        at += step.used
+        if step.error is .Some(e) { errors.push(e.clone()) }
+    }
+    for i in next..spec.positional.len() {
+        if spec.positional[i].placeholder is .Some(p) { errors.push("Argument '$p' is mandatory") }
+    }
+    check_conflicts(raw, spec, mut errors)
+    if !errors.is_empty() { fail Stop.Failure(join_errors(errors)) }
+    raw
+}
+
+/// Reports only the first conflict of each kind.
+priv fn check_conflicts(raw: Raw, spec: Spec, mut errors: Vec<str>) {
+    for conflict in spec.conflicts {
+        let used = [f.clone() for f in conflict if has(raw, f)]
+        if used.len() > 1 {
+            used.sort()
+            errors.push("Conflicting flags: ${std.text.join(used, ", ")}")
+            break
+        }
+    }
+    let .Some(flag) = spec.exclusive else { return }
+    if !has(raw, flag) { return }
+    let others = [f.clone() for f in raw.seen if f != flag]
+    if others.is_empty() { return }
+    others.sort()
+    errors.push(
+        "Conflicting flags. This flag: '$flag' conflicts with these flags: ${std.text.join(others, ", ")}",
+    )
+}
+
+/// The argument at `at` unless it is a flag.
+priv fn value_at(args: Vec<str>, at: u64) -> Option<str> {
+    if at < args.len() && !is_flag(args[at]) { .Some(args[at].clone()) } else { .None }
+}
+
+/// The arguments from `at` up to the next flag.
+priv fn values_at(args: Vec<str>, at: u64) -> Vec<str> {
+    let end = at
+    while end < args.len() && !is_flag(args[end]) { end += 1 }
+    args.slice(at, end)
+}

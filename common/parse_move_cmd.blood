@@ -1,0 +1,227 @@
+/// Commands that focus or move something to a direction, monitor or workspace.
+namespace common
+
+priv const ONLY_WINDOW_ID: str = "--window-id is incompatible with other options"
+priv const ONLY_DFS_INDEX: str = "--dfs-index is incompatible with other options"
+priv const FULLSCREEN_WITH_DIRECTION: str = "--fail-if-fullscreen/--fail-if-macos-native-fullscreen require using (left|down|up|right) argument"
+priv const NO_TARGET: str = "Mandatory argument is missing. (left|down|up|right|dfs-next|dfs-prev), --window-id or --dfs-index is required"
+priv const WRAP_WITH_PATTERN: str = "--wrap-around is incompatible with <monitor-pattern> argument"
+priv const STDIN_WITH_NAME: str = "--stdin and --no-stdin require using (next|prev) argument"
+
+priv fn build_focus(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [
+            switch("--ignore-floating"),
+            window_flag(),
+            Flag { name: "--dfs-index", read: read_dfs_index },
+            Flag { name: "--boundaries", read: read_boundaries },
+            Flag { name: "--boundaries-action", read: read_focus_action },
+            switch("--fail-if-fullscreen"),
+            switch("--fail-if-macos-native-fullscreen"),
+            switch("--wrap-around"),
+        ]
+        positional: [Positional { placeholder: .None, read: read_direction_or_dfs }]
+        conflicts: [["--wrap-around", "--boundaries-action"], ["--wrap-around", "--boundaries"]]
+    })?
+    let boundaries = raw.boundaries ?? .Workspace
+    let action: FocusBoundariesAction = if has(raw, "--wrap-around") { .WrapAroundTheWorkspace } else {
+        raw.focus_action ?? .Stop
+    }
+    rule(
+        !(boundaries == .Workspace && action == .WrapAroundAllMonitors),
+        "${boundaries.raw()} and ${action.raw()} is an invalid combination of values",
+    )?
+    let target = focus_target(raw)?
+    let fail_if_fullscreen = has(raw, "--fail-if-fullscreen")
+    let fail_if_macos_native_fullscreen = has(raw, "--fail-if-macos-native-fullscreen")
+    let fail_flag = fail_if_fullscreen || fail_if_macos_native_fullscreen
+    rule(!fail_flag || target is .Direction(_), FULLSCREEN_WITH_DIRECTION)?
+    rule(
+        !(target is .Dfs(_)) || boundaries == .Workspace,
+        "(dfs-next|dfs-prev) only supports --boundaries workspace",
+    )?
+    Cmd {
+        args: .Focus(FocusArgs {
+            target
+            boundaries
+            action
+            fail_if_fullscreen
+            fail_if_macos_native_fullscreen
+            floating_as_tiling: !has(raw, "--ignore-floating")
+        })
+    }
+}
+
+/// A window id or index must be the only argument.
+priv fn focus_target(raw: Raw) -> FocusTarget fails { Stop } {
+    let alone = raw.direction is .None && raw.seen.len() == 1
+    if raw.window is .Some(id) {
+        rule(alone, ONLY_WINDOW_ID)?
+        return .Window(id)
+    }
+    if raw.dfs_index is .Some(i) {
+        rule(alone, ONLY_DFS_INDEX)?
+        return .DfsIndex(i)
+    }
+    match raw.direction {
+        .Some(.Direction(d)) => .Direction(d)
+        .Some(.Dfs(d)) => .Dfs(d)
+        .None => fail Stop.Failure(NO_TARGET)
+    }
+}
+
+priv fn build_move(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [
+            window_flag(),
+            Flag { name: "--boundaries", read: read_boundaries },
+            Flag { name: "--boundaries-action", read: read_move_action },
+            switch("--fail-if-fullscreen"),
+            switch("--fail-if-macos-native-fullscreen"),
+        ]
+        positional: [mandatory(directions(), read_direction)]
+    })?
+    command(raw, .Move(MoveArgs {
+        direction: plain_direction(raw)?
+        boundaries: raw.boundaries ?? .Workspace
+        action: raw.move_action ?? .CreateImplicitContainer
+        fail_if_fullscreen: has(raw, "--fail-if-fullscreen")
+        fail_if_macos_native_fullscreen: has(raw, "--fail-if-macos-native-fullscreen")
+    }))
+}
+
+priv fn build_move_mouse(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--fail-if-noop")]
+        positional: [mandatory("<mouse-position>", read_mouse_target)]
+    })?
+    let target = need(raw.mouse)?
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    rule(
+        !fail_if_noop || target is .WindowLazyCenter | .MonitorLazyCenter,
+        "--fail-if-noop is only compatible with window-lazy-center or monitor-lazy-center",
+    )?
+    command(raw, .MoveMouse { target, fail_if_noop })
+}
+
+priv fn monitor_target_args() -> Vec<Positional> {
+    [optional_dashes(), mandatory(MONITOR_TARGETS, read_monitor_target)]
+}
+
+priv fn build_focus_monitor(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--wrap-around")]
+        positional: monitor_target_args()
+    })?
+    let target = need(raw.monitor_target)?
+    let wrap_around = has(raw, "--wrap-around")
+    rule(!(wrap_around && target is .Patterns(_)), WRAP_WITH_PATTERN)?
+    command(raw, .FocusMonitor { target, wrap_around })
+}
+
+priv fn build_node_to_monitor(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [
+            switch("--wrap-around"),
+            window_flag(),
+            switch("--focus-follows-window"),
+            switch("--fail-if-noop"),
+        ]
+        positional: monitor_target_args()
+    })?
+    let target = need(raw.monitor_target)?
+    let by_pattern = target is .Patterns(_)
+    let wrap_around = has(raw, "--wrap-around")
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    rule(!(wrap_around && by_pattern), WRAP_WITH_PATTERN)?
+    rule(
+        !fail_if_noop || by_pattern,
+        "--fail-if-noop is incompatible with (left|down|up|right|next|prev)",
+    )?
+    command(raw, .MoveNodeToMonitor {
+        target
+        wrap_around
+        focus_follows_window: has(raw, "--focus-follows-window")
+        fail_if_noop
+    })
+}
+
+priv fn build_workspace_to_monitor(args: Vec<str>, check_wrap_around: bool) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--wrap-around"), workspace_flag()]
+        positional: monitor_target_args()
+    })?
+    let target = need(raw.monitor_target)?
+    let wrap_around = has(raw, "--wrap-around")
+    rule(!(check_wrap_around && wrap_around && target is .Patterns(_)), WRAP_WITH_PATTERN)?
+    command(raw, .MoveWorkspaceToMonitor { target, wrap_around })
+}
+
+priv fn build_node_to_workspace(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [
+            switch("--wrap-around"),
+            switch("--fail-if-noop"),
+            window_flag(),
+            switch("--focus-follows-window"),
+            switch("--stdin"),
+            switch("--no-stdin"),
+        ]
+        positional: [optional_dashes(), mandatory(WORKSPACE_TARGETS, read_workspace_target)]
+        conflicts: [["--stdin", "--no-stdin"]]
+    })?
+    let target = need(raw.workspace_target)?
+    let relative = target is .Relative(_)
+    let wrap_around = has(raw, "--wrap-around")
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    rule(!wrap_around || relative, "--wrapAround requires using (prev|next) argument")?
+    rule(!(fail_if_noop && relative), "--fail-if-noop is incompatible with (next|prev)")?
+    rule(!(raw.window is .Some(_) && relative), "--window-id is incompatible with (next|prev)")?
+    rule(!uses_stdin_flag(raw) || relative, STDIN_WITH_NAME)?
+    command(raw, .MoveNodeToWorkspace {
+        target
+        wrap_around
+        focus_follows_window: has(raw, "--focus-follows-window")
+        fail_if_noop
+    })
+}
+
+priv fn build_workspace(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [
+            switch("--auto-back-and-forth"),
+            switch("--wrap-around"),
+            switch("--fail-if-noop"),
+            switch("--stdin"),
+            switch("--no-stdin"),
+        ]
+        positional: [optional_dashes(), mandatory(WORKSPACE_TARGETS, read_workspace_target)]
+        conflicts: [["--stdin", "--no-stdin"]]
+    })?
+    let target = need(raw.workspace_target)?
+    let relative = target is .Relative(_)
+    let auto_back_and_forth = has(raw, "--auto-back-and-forth")
+    let wrap_around = has(raw, "--wrap-around")
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    rule(!wrap_around || relative, "--wrapAround requires using (next|prev) argument")?
+    rule(!(auto_back_and_forth && relative), "--auto-back-and-forth is incompatible with (next|prev)")?
+    rule(!(fail_if_noop && relative), "--fail-if-noop is incompatible with (next|prev)")?
+    rule(
+        !(auto_back_and_forth && fail_if_noop),
+        "--fail-if-noop is incompatible with --auto-back-and-forth",
+    )?
+    rule(!uses_stdin_flag(raw) || relative, STDIN_WITH_NAME)?
+    command(raw, .Workspace { target, auto_back_and_forth, wrap_around, fail_if_noop })
+}
+
+priv fn uses_stdin_flag(raw: Raw) -> bool { has(raw, "--stdin") || has(raw, "--no-stdin") }
+
+priv fn build_summon_workspace(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--fail-if-noop")]
+        positional: [optional_dashes(), mandatory("<workspace>", read_workspace_name)]
+    })?
+    let target = need(raw.workspace)?
+    // The workspace is the target here and not a `--workspace` option.
+    Cmd { args: .SummonWorkspace { target, fail_if_noop: has(raw, "--fail-if-noop") } }
+}

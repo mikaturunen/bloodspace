@@ -1,0 +1,34 @@
+/// Case-insensitive substring search with the regexes that users write in commands and the config.
+namespace common
+
+/// Most patterns run on the Unicode engine. The backtracking one is for what it refuses, such as
+/// backreferences and lookahead.
+priv enum Engine { Unicode(regex.Matcher), Backtracking(regex.PcreMatcher) }
+
+priv fn compile(pattern: str) -> Engine fails { regex.Refused } {
+    // `(?i:` would hide a stray `)` in the pattern, so the flag goes in front.
+    let options = regex.CompileOptions { budget: .Runtime, ucp: true }
+    let unicode = try regex.Matcher.compile("(?i)$pattern", options)
+    match move unicode {
+        .Ok(m) => .Unicode(m)
+        .Err(_) => .Backtracking(
+            regex.compile_pcre_with(pattern, regex.PcreOptions { case_insensitive: true })?,
+        )
+    }
+}
+
+pub fn regex_is_valid(s: str) -> Result<(), str> {
+    match try compile(s) {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err("Can't parse '$s' regex: ${e.why}")
+    }
+}
+
+/// An invalid pattern matches nothing.
+pub fn regex_contains(text: str, pattern: str) -> bool {
+    match try compile(pattern) {
+        .Ok(.Unicode(m)) => regex.is_match(m, text)
+        .Ok(.Backtracking(m)) => m.is_match(std.bytes.of_str(text))
+        .Err(_) => false
+    }
+}
