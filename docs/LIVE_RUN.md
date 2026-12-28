@@ -33,7 +33,7 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 ## 3. Windows
 
 - [ ] Tiles fill the screen exactly, with and without gaps, also with Chrome or an Electron app such as VS Code.
-- [ ] New windows, closed windows, dialogs, and an app that starts slowly.
+- [ ] New windows, closed windows, dialogs, an app that starts slowly, and an app that quits.
 - [ ] Minimize, hide (cmd-h), macOS fullscreen, and back.
 - [ ] Native tabs in Finder, Safari and Terminal: open, switch, drag one out.
 - [ ] `kill -STOP` an app: hotkeys and other apps still react at once. After `kill -CONT` its windows are handled again.
@@ -45,9 +45,11 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] Shortcuts with each modifier: alt, ctrl, cmd, shift. Also while a menu is open.
 - [ ] A mode: press its key and, quickly, a key of that mode.
 - [ ] `reload-config` with changed shortcuts: the old ones are free again.
+- [ ] A shortcut that another app already holds: the log says "Can't register the hotkey", and the other shortcuts work.
 - [ ] A password field in Terminal or a browser: the lock appears, and goes away.
 - [ ] Drag a tile onto another, onto another monitor, and drag its edge. Drag a floating window.
-- [ ] `move-mouse`, `focus-follows-mouse`, and `on-focus-changed = 'move-mouse window-lazy-center'`.
+- [ ] `focus-follows-mouse`, then turn it off and reload: moving the mouse has no effect anymore.
+- [ ] `move-mouse`, and `on-focus-changed = 'move-mouse window-lazy-center'`.
 - [ ] A click on the empty desktop of another monitor.
 
 ## 5. Monitors and the lock screen
@@ -60,14 +62,15 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 
 - [ ] The label in light and dark mode, in all styles. Workspaces and shortcuts in the menu.
 - [ ] A config with an error: the message window lists it, the text can be copied, "Reload" works.
-- [ ] `volume up`, `down`, `mute-toggle`, also with an output that has no volume, such as some HDMI monitors.
+- [ ] `volume up`, `down`, `set 50`, `set 0`, `mute-toggle`, also with an output that has no volume, such as some HDMI monitors.
 - [ ] `start-at-login` on and off, seen in System Settings.
 - [ ] "Open config".
 
 ## 7. Programs and files
 
 - [ ] `exec-and-forget` starts a program and leaves no zombie: `ps -axo stat,command | grep '^Z'`. A program that was started this way
-      goes on after Bloodspace has quit, also when it prints errors.
+      goes on after Bloodspace has quit, also when it prints errors. Try it with the app started by `open` and
+      from a terminal.
 - [ ] `auto-reload-config` with vim, TextEdit and VS Code.
 
 ## 8. Removal

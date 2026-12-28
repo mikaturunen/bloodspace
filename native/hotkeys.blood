@@ -1,0 +1,105 @@
+/// Global hotkeys through Carbon, the only API that takes a key away from the focused app without the
+/// Input Monitoring permission.
+namespace native
+
+pub shareable extern service HotkeyCalls {
+    priv fn dispatcher() -> u64 = "GetEventDispatcherTarget"
+    priv fn install(target: u64, handler: std.ffi.CFn<fn(u64, u64, u64) -> i32>, count: u64, kinds: HotkeyEventKind, info: u64, handler_ref: u64) -> i32 = "InstallEventHandler"
+    priv fn parameter(event: u64, name: u32, kind: u32, actual_kind: u64, size: u64, actual_size: u64, mut out: HotkeyId) -> i32 = "GetEventParameter"
+    priv fn register(code: u32, modifiers: u32, move id: HotkeyId, target: u64, options: u32, mut registered: u64) -> i32 = "RegisterEventHotKey"
+    priv fn unregister(registered: u64) -> i32 = "UnregisterEventHotKey"
+    priv fn secure_input() -> u8 = "IsSecureEventInputEnabled"
+    @c_symbol("bs_system_hotkey") priv fn on_hotkey() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    priv fn log(text: Obj) = "NSLog"
+}
+
+/// `EventTypeSpec`
+@repr(C) @derive(Copy)
+priv struct HotkeyEventKind { class: u32, kind: u32 }
+/// `EventHotKeyID`
+@repr(C) @derive(Copy)
+priv struct HotkeyId { signature: u32, id: u32 }
+
+// 'bldS', 'keyb', '----' and 'hkid'
+priv const HOTKEY_SIGNATURE: u32 = 0x626c6453
+priv const KEYBOARD_EVENT: u32 = 0x6b657962
+priv const DIRECT_OBJECT: u32 = 0x2d2d2d2d
+priv const TYPE_HOTKEY_ID: u32 = 0x686b6964
+priv const HOTKEY_PRESSED: u32 = 5
+priv const EVENT_NOT_HANDLED: i32 = -9874
+
+@derive(Copy, Eq, Show)
+priv struct RegisteredKey { key: wm.Hotkey, id: u32, raw: u64 }
+
+/// Only the main thread changes them.
+priv struct HotkeyList { registered: Vec<RegisteredKey> = [], last_id: u32 = 0 }
+
+priv struct HotkeyChange { kept: Vec<RegisteredKey> = [], dropped: Vec<RegisteredKey> = [], added: Vec<wm.Hotkey> = [] }
+
+priv fn carbon_modifiers(m: wm.Modifiers) -> u32 {
+    let bits: u32 = 0
+    if m.command { bits |= 1 << 8 }
+    if m.shift { bits |= 1 << 9 }
+    if m.option { bits |= 1 << 11 }
+    if m.control { bits |= 1 << 12 }
+    bits
+}
+
+/// Leaves the keys alone that stay, so that no press of them slips through to an app in between.
+priv fn hotkey_change(registered: Vec<RegisteredKey>, keys: Vec<wm.Hotkey>) -> HotkeyChange {
+    let change = HotkeyChange {}
+    for r in registered {
+        if keys.contains(r.key) { change.kept.push(r) } else { change.dropped.push(r) }
+    }
+    for k in keys {
+        if !change.added.contains(k) && !change.kept.any({ r => r.key == k }) { change.added.push(k) }
+    }
+    change
+}
+
+priv fn register_hotkey(key: wm.Hotkey, id: u32) -> Option<RegisteredKey> needs { Rt, HotkeyCalls } {
+    let raw: u64 = 0
+    let own_id = HotkeyId { signature: HOTKEY_SIGNATURE, id }
+    let modifiers = carbon_modifiers(key.modifiers)
+    let e = HotkeyCalls.register(key.key_code.to_u32(), modifiers, own_id, HotkeyCalls.dispatcher(), 0, mut raw)
+    if e == 0 { return .Some(RegisteredKey { key, id, raw }) }
+    HotkeyCalls.log(text("Can't register the hotkey with key code ${key.key_code}: error $e"))
+    .None
+}
+
+/// Registers what `Hub.keys` says. Only on the main thread.
+priv fn apply_hotkeys(s: SystemState) needs { Rt, HotkeyCalls } {
+    let list = s.data.with_mutex { mut d => std.mem.replace(mut d.hotkeys, HotkeyList {}) }
+    let change = hotkey_change(list.registered, s.hub.keys())
+    for r in change.dropped { let _ = HotkeyCalls.unregister(r.raw) }
+    let now = HotkeyList { registered: change.kept.clone(), last_id: list.last_id }
+    for key in change.added {
+        now.last_id += 1
+        if register_hotkey(key, now.last_id) is .Some(r) { now.registered.push(r) }
+    }
+    s.data.with_mutex { mut d => d.hotkeys = now.clone() }
+}
+
+priv fn hotkey_pressed(s: SystemState, pressed: HotkeyId) {
+    let registered = s.data.with_mutex { mut d => d.hotkeys.registered.clone() }
+    for r in registered {
+        if r.id == pressed.id { s.hub.key_pressed(r.key) }
+    }
+}
+
+@export("bs_system_hotkey")
+fn on_hotkey(_next: u64, event: u64, info: u64) -> i32 {
+    provide { Rt, HotkeyCalls } {
+        let pressed = HotkeyId { signature: 0, id: 0 }
+        let e = HotkeyCalls.parameter(event, DIRECT_OBJECT, TYPE_HOTKEY_ID, 0, 8, 0, mut pressed)
+        if e != 0 || pressed.signature != HOTKEY_SIGNATURE { return EVENT_NOT_HANDLED }
+        with_system(info) { s => hotkey_pressed(s, pressed) }
+        0
+    }
+}
+
+/// `handle` is the one of the `SystemState`.
+priv fn listen_for_hotkeys(handle: u64) needs { HotkeyCalls } {
+    let pressed = HotkeyEventKind { class: KEYBOARD_EVENT, kind: HOTKEY_PRESSED }
+    let _ = HotkeyCalls.install(HotkeyCalls.dispatcher(), HotkeyCalls.on_hotkey(), 1, pressed, handle, 0)
+}

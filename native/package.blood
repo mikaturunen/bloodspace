@@ -8,8 +8,8 @@ Package {
         symbols: ["*"]
         macos: Link {
             frameworks: [
-                "AppKit", "ApplicationServices", "Carbon", "CoreAudio", "IOKit", "ServiceManagement"
-                "UniformTypeIdentifiers"
+                "AppKit", "ApplicationServices", "Carbon", "CoreAudio", "IOKit", "Security"
+                "ServiceManagement", "UniformTypeIdentifiers"
             ]
         }
     }

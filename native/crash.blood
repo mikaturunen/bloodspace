@@ -33,7 +33,6 @@ pub shareable extern service CrashSys {
     priv fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"
     priv fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
     priv fn write(fd: i32, bytes: [u8]) -> i64 fails { std.os.Errno } = "write"
-    priv fn sysctl(name: std.ffi.CStr, @ptr mut out: [u8], mut size: u64, value: u64, value_size: u64) -> i32 = "sysctlbyname"
 }
 
 priv const STDERR: i32 = 2
@@ -150,13 +149,4 @@ fn crash_report(message: str, date: str, macos: str) -> str {
     macOS version: $macos
 
     """
-}
-
-fn macos_version() -> str needs { CrashSys } {
-    let out = std.bytes.Bytes.new()
-    out.resize(64, 0)
-    let size: u64 = 64
-    if CrashSys.sysctl(c"kern.osproductversion", mut out.slice_mut(0, 64), mut size, 0, 0) != 0 { return "" }
-    out.truncate(std.num.max(size, 1) - 1)
-    out.to_str() ?? ""
 }

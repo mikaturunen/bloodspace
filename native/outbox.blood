@@ -75,9 +75,14 @@ pub fn Outbox.start_writing(o: Outbox) -> bool {
     }
 }
 
-/// Waits for notes and takes all of them, in order. The notes of the call before count as written then.
-/// `.None` once the watchdog with the process id `watchdog` has ended.
-pub fn Outbox.take(o: Outbox, watchdog: i32) -> Option<Vec<Note>> {
+/// Waits for notes and takes all of them, in order.
+pub fn Outbox.take(o: Outbox) -> Vec<Note> { o.take_for(NO_WATCHDOG) ?? [] }
+
+priv const NO_WATCHDOG: i32 = 0
+
+/// Like `take`, for the writer. The notes of the call before count as written now. `.None` once the watchdog
+/// with the process id `watchdog` has ended.
+pub fn Outbox.take_for(o: Outbox, watchdog: i32) -> Option<Vec<Note>> {
     o.written()
     while true {
         let all: Option<Vec<Note>> = o.state.with_mutex { mut s =>

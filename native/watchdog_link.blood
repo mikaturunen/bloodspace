@@ -112,7 +112,7 @@ priv fn send_notes(outbox: Outbox, watchdog: Watchdog, mut known: Known) -> bool
             outbox.written()
             return true
         }
-        notes = outbox.take(watchdog.pid) ?? { return false }
+        notes = outbox.take_for(watchdog.pid) ?? { return false }
         for n in notes { learn(mut known, n) }
     }
     false

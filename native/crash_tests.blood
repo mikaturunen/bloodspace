@@ -29,10 +29,3 @@ test "the report names the version and the system" {
     assert report.starts_with("##### Bloodspace Runtime Error #####\n\nMessage: m\nVersion: ${common.VERSION}\n")
     assert report.ends_with("\nDate: d\nmacOS version: 26.1\n")
 }
-
-test "the version of macOS is known" {
-    provide { CrashSys } {
-        let version = macos_version()
-        assert version.contains(".") && version.byte(version.len() - 1) != 0
-    }
-}

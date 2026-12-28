@@ -50,7 +50,7 @@ priv struct Watch {
 
 /// Runs until the app has ended, and returns the exit status.
 pub fn run_watchdog(args: WatchdogArgs) -> u8 needs {
-    CrashReport, CrashSys, HostSys, Restorer, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    CrashReport, CrashSys, HostSys, Restorer, Rt, SystemCalls, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } {
     // Only the app decides when this ends, and the system must not end it first at logout.
     for signal in [SIGTERM, SIGINT, SIGHUP, SIGPIPE] { do_nothing_on(signal) }
@@ -117,12 +117,14 @@ priv fn save_crash_file(watch: Watch) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 /// Without a trap message, the app was killed on purpose, and there is nothing to report.
-priv fn report_trap(has_log: bool) needs { CrashReport, CrashSys, std.sys.Clock, std.sys.Fs } {
+priv fn report_trap(has_log: bool) needs { CrashReport, Rt, SystemCalls, std.sys.Clock, std.sys.Fs } {
     let message = if has_log {
         trap_message_in(LOG_FD) ?? { return }
     } else {
         "If there is one, it is in the terminal where Bloodspace ran."
     }
     let date = std.time.format_rfc3339(std.sys.Clock.wall())
+    let pool = Rt.pool_push()
+    defer Rt.pool_pop(pool)
     CrashReport.publish(crash_report(message, date, macos_version()))
 }

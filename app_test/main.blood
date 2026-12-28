@@ -18,7 +18,7 @@ extern service TestCalls {
 fn say(text: str) needs { std.sys.Stdio } { let _ = (try std.sys.Stdio.write_out("$text\n")).is_ok() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, native.HostFfi, TestCalls } {
+    provide { std.sys.Host, native.HostFfi, native.SystemFfi, TestCalls } {
         native.do_nothing_on(native.SIGPIPE)
         let args = std.os.args()
         if native.watchdog_args(args) is .Some(watchdog) { return be_watchdog(watchdog) }
@@ -39,7 +39,8 @@ pub fn main() -> u8 {
 // ---- The watchdog ----
 
 priv fn be_watchdog(args: native.WatchdogArgs) -> u8 needs {
-    native.CrashSys, native.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+    native.CrashSys, native.HostSys, native.Rt, native.SystemFfi, std.sys.Clock, std.sys.Env, std.sys.Fs,
+    std.sys.Process, std.sys.Stdio
 } {
     std.sys.Stdio.eprintln("watchdog: pid ${std.sys.Process.pid()}")
     if std.sys.Env.var("APP_TEST_WATCHDOG_DIES") is .Some(_) { return 1 }
@@ -88,19 +89,33 @@ priv fn sample_notes(crash_file: str) -> Vec<native.Note> {
 
 @export("bs_app_test_core")
 fn on_core(handle: u64) -> u64 {
-    provide { std.sys.Host, std.tasks.PoolTasks, native.HostFfi, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, native.HostFfi, native.Foundation, native.SystemFfi, TestCalls } {
         if native.CoreStart.take(handle) is .Some(start) {
             let args = std.os.args()
-            if args[0] != "read-only" {
-                native.start_watchdog(start.outbox, args[2], native.save_stderr())
-            }
+            let original_stderr = native.save_stderr()
+            if args[0] != "read-only" { native.start_watchdog(start.outbox, args[2], original_stderr) }
             for n in sample_notes(args[1]) { start.outbox.post(n) }
             std.sys.Stdio.eprintln("core: a line on stderr")
+            if args[0] == "child" { start_child(start.hub, start.outbox, original_stderr) }
             let status = run_mode(args[0], start.hub)
             native.CoreStart.finish(move start, status)
         }
     }
     0
+}
+
+/// Starts a program that outlives the app and its watchdog. `System.start` must not run here, because it
+/// watches the user's mouse.
+priv fn start_child(hub: native.Hub, outbox: native.Outbox, original_stderr: i32) needs {
+    native.Foundation, native.MainThread, native.Rt, native.SystemFfi, native.Threads
+} {
+    provide {
+        native.ChildStderr.Saved(original_stderr)
+        native.System.Live(hub.share(), outbox.share())
+    } {
+        let script = "echo child: early >&2; sleep 2; echo child: late >&2 && echo child: fine >&2"
+        native.System.spawn("/bin/sh", ["-c", script], Map.new())
+    }
 }
 
 /// Returns the exit status.
@@ -127,7 +142,7 @@ priv fn run_mode(mode: str, hub: native.Hub) -> i32 needs {
                 bad.join_ok()
             }
         }
-        "wait" | "read-only" => {
+        "wait" | "read-only" | "child" => {
             wait_for_quit(hub)
             0
         }

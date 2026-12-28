@@ -15,7 +15,7 @@ before anything is posted, because the project keeps changing.
 
 ## Part 1: why, and the plan
 
-- The original: AeroSpace, 599 files, 301 of them Swift, 23,428 lines of Swift (counted at `fa7f7c0`).
+- The original: AeroSpace, 599 files (counted at `fa7f7c0`).
 - The user on the risk of a pre-alpha language: "that's the whole point of this excersise".
 - A fresh agent criticised the first plan and had 15 findings. All were accepted. The biggest: a crash in Blood
   runs no cleanup, so hidden windows would have stayed off screen (critique log in `PLAN.md`).
@@ -53,7 +53,6 @@ before anything is posted, because the project keeps changing.
 - Expected promise: "faster and smaller changes with agents". We didn't find that sentence in Blood's
   material. Checks after a one-line edit took 1.6 to 1.8 s in the main session's test and 0.35 to 1.0 s in an
   agent's. Smaller changes: not shown so far.
-- To do: compare the same small edits in Swift and Blood, if AeroSpace builds here.
 
 ## Log
 
@@ -76,3 +75,6 @@ Newest last. One line per event worth telling: date, what happened, why it matte
   started from Bloodspace, minutes later and without a trace. Now it is a file. (Measured by the critique agent: exit by SIGPIPE.)
 - 2026-12-28: macOS constants have traps for new languages. A run loop mode built from the text "kCFRunLoopCommonModes" compiles, runs and
   never fires; the real constant works. (Measured by the critique agent.)
+- 2026-12-28: The first part of the macOS layer is Blood: screens, apps, mouse, hotkeys, programs, volume and file watch, 1,087 lines and
+  25 new tests, also under the address and thread sanitizers. It took its agent 13 minutes. (Lines counted, tests run by the agent and the
+  orchestrator, time from the task record.)

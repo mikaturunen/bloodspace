@@ -84,6 +84,14 @@ start "quit without a watchdog" read-only
 expect "core: waiting"
 kill -TERM "$app"
 finish 0; clean; refuse "watchdog"
+# A program that the app started writes to stderr after the app and its watchdog have ended.
+start "a program that goes on" child
+expect "core: waiting" "child: early"
+kill -TERM "$app"
+finish 0; clean
+eventually unlocked || fail "the watchdog keeps its lock"
+refuse "child: late"
+expect "child: late" "child: fine"
 start "trap while quitting" trap-while-quitting
 expect "core: waiting"
 kill -TERM "$app"

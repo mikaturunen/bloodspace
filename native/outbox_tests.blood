@@ -17,9 +17,9 @@ test "only the last crash file and the last areas wait" {
         .Gone(home.at), .Clean,
     ]
     for n in all { o.post(n) }
-    assert o.take(1) == .Some([.Found(home), .CrashFile { path: "a", text: "2" }, .Areas([area]), .Gone(home.at), .Clean])
+    assert o.take() == [.Found(home), .CrashFile { path: "a", text: "2" }, .Areas([area]), .Gone(home.at), .Clean]
     o.post(.Restore)
-    assert o.take(1) == .Some([.Restore])
+    assert o.take() == [.Restore]
 }
 
 test "flushing waits until the notes are written, and only if somebody writes them" {
@@ -30,7 +30,7 @@ test "flushing waits until the notes are written, and only if somebody writes th
         assert o.flush(0)
         assert o.start_writing()
         assert !o.flush(10)
-        assert o.take(1) == .Some([.Clean])
+        assert o.take() == [.Clean]
         assert !o.flush(10)
         o.written()
         assert o.flush(0)
@@ -53,7 +53,7 @@ test "a flush ends when another thread writes" {
             o.post(.Clean)
             scope {
                 let writer = fork {
-                    let _ = o.take(1)
+                    let _ = o.take()
                     o.written()
                 }
                 // The pool starts a thread for a task only once another one is queued behind it.
@@ -71,6 +71,6 @@ test "the end of a watchdog ends only the wait of its own writer" {
     defer Outbox.release(move o)
     o.post(.Clean)
     o.watchdog_ended(7)
-    assert o.take(7) == .None
-    assert o.take(8) == .Some([.Clean])
+    assert o.take_for(7) == .None
+    assert o.take_for(8) == .Some([.Clean])
 }

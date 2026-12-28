@@ -1,0 +1,155 @@
+/// Running apps, and what `NSWorkspace` reports about them.
+namespace native
+
+pub shareable extern service WorkspaceCalls {
+    @objc_class("NSWorkspace") priv fn ns_workspace() -> Class
+    @objc("sharedWorkspace") priv fn shared(c: Class) -> Obj
+    @objc("runningApplications") priv fn running(workspace: Obj) -> Obj
+    @objc("frontmostApplication") priv fn frontmost(workspace: Obj) -> Option<Obj>
+    @objc("notificationCenter") priv fn center(workspace: Obj) -> Obj
+
+    @objc_class("NSRunningApplication") priv fn ns_running_application() -> Class
+    @objc("runningApplicationWithProcessIdentifier:") priv fn app_of(c: Class, pid: i32) -> Option<Obj>
+    @objc("processIdentifier") priv fn pid(app: Obj) -> i32
+    @objc("activationPolicy") priv fn policy(app: Obj) -> i64
+    @objc("isHidden") priv fn hidden(app: Obj) -> bool
+    @objc("bundleIdentifier") priv fn bundle_id(app: Obj) -> Option<Obj>
+    @objc("localizedName") priv fn name(app: Obj) -> Option<Obj>
+    @objc("executableURL") priv fn executable(app: Obj) -> Option<Obj>
+    @objc("bundleURL") priv fn bundle(app: Obj) -> Option<Obj>
+    @objc("path") priv fn path(url: Obj) -> Option<Obj>
+    @objc("unhide") priv fn unhide(app: Obj) -> bool
+    @objc("terminate") priv fn terminate(app: Obj) -> bool
+
+    @objc_class("NSBundle") priv fn ns_bundle() -> Class
+    @objc("bundleWithURL:") priv fn bundle_at(c: Class, url: Obj) -> Option<Obj>
+    @objc("objectForInfoDictionaryKey:") priv fn info(bundle: Obj, key: Obj) -> Option<Obj>
+
+    @objc_class("NSNotificationCenter") priv fn ns_notification_center() -> Class
+    @objc("defaultCenter") priv fn default_center(c: Class) -> Obj
+    @objc("addObserver:selector:name:object:")
+    priv fn observe(center: Obj, observer: Obj, method: Sel, name: Obj, sender: Option<Obj>)
+    @objc("name") priv fn notification_name(n: Obj) -> Obj
+    @objc("userInfo") priv fn user_info(n: Obj) -> Option<Obj>
+
+    @c_symbol("NSWorkspaceDidLaunchApplicationNotification") priv fn did_launch() -> std.ffi.Ptr<u8>
+    @c_symbol("NSWorkspaceDidActivateApplicationNotification") priv fn did_activate() -> std.ffi.Ptr<u8>
+    @c_symbol("NSWorkspaceDidHideApplicationNotification") priv fn did_hide() -> std.ffi.Ptr<u8>
+    @c_symbol("NSWorkspaceDidUnhideApplicationNotification") priv fn did_unhide() -> std.ffi.Ptr<u8>
+    @c_symbol("NSWorkspaceActiveSpaceDidChangeNotification") priv fn space_changed() -> std.ffi.Ptr<u8>
+    @c_symbol("NSWorkspaceDidTerminateApplicationNotification") priv fn did_terminate() -> std.ffi.Ptr<u8>
+    @c_symbol("NSWorkspaceApplicationKey") priv fn application_key() -> std.ffi.Ptr<u8>
+    @c_symbol("NSApplicationDidChangeScreenParametersNotification") priv fn screens_changed() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFBundleVersionKey") priv fn version_key() -> std.ffi.Ptr<u8>
+    priv fn load(mut to: Obj, at: std.ffi.Ptr<u8>, size: u64) -> u64 = "memcpy"
+    priv fn own_pid() -> i32 = "getpid"
+}
+
+priv const LOCK_SCREEN: str = "com.apple.loginwindow"
+
+/// The object in a constant of macOS, whose symbol has the address `at`.
+priv fn constant(at: std.ffi.Ptr<u8>) -> Obj needs { WorkspaceCalls } {
+    let o = Obj { raw: 0 }
+    let _ = WorkspaceCalls.load(mut o, at, 8)
+    o
+}
+
+priv fn constant_text(at: std.ffi.Ptr<u8>) -> str needs { Rt, WorkspaceCalls } { to_str(constant(at)) }
+
+priv fn optional_text(o: Option<Obj>) -> Option<str> needs { Rt } {
+    match o { .Some(s) => .Some(to_str(s)), .None => .None }
+}
+
+priv fn path_of(url: Option<Obj>) -> Option<str> needs { Rt, WorkspaceCalls } {
+    match url { .Some(u) => optional_text(WorkspaceCalls.path(u)), .None => .None }
+}
+
+priv fn workspace() -> Obj needs { WorkspaceCalls } { WorkspaceCalls.shared(WorkspaceCalls.ns_workspace()) }
+
+priv fn app_of(pid: i32) -> Option<Obj> needs { WorkspaceCalls } {
+    WorkspaceCalls.app_of(WorkspaceCalls.ns_running_application(), pid)
+}
+
+priv fn is_lock_screen_app(app: Obj) -> bool needs { Rt, WorkspaceCalls } {
+    optional_text(WorkspaceCalls.bundle_id(app)) == .Some(LOCK_SCREEN)
+}
+
+priv fn activation_policy(raw: i64) -> wm.ActivationPolicy {
+    match raw { 0 => .Regular, 1 => .Accessory, _ => .Prohibited }
+}
+
+priv fn describe_app(app: Obj) -> wm.RunningApp needs { Rt, WorkspaceCalls } {
+    wm.RunningApp {
+        pid: WorkspaceCalls.pid(app)
+        bundle_id: optional_text(WorkspaceCalls.bundle_id(app))
+        name: optional_text(WorkspaceCalls.name(app))
+        exec_path: path_of(WorkspaceCalls.executable(app))
+        bundle_path: path_of(WorkspaceCalls.bundle(app))
+        policy: activation_policy(WorkspaceCalls.policy(app))
+        hidden: WorkspaceCalls.hidden(app)
+    }
+}
+
+/// Without Bloodspace itself and the lock screen.
+priv fn list_apps() -> Vec<wm.RunningApp> needs { Rt, Foundation, WorkspaceCalls } {
+    let own = WorkspaceCalls.own_pid()
+    let out: Vec<wm.RunningApp> = []
+    for app in elements(WorkspaceCalls.running(workspace())) {
+        let described = describe_app(app)
+        if described.pid != own && described.bundle_id != .Some(LOCK_SCREEN) { out.push(move described) }
+    }
+    out
+}
+
+priv fn info_text(bundle: Obj, key: Obj) -> Option<str> needs { Rt, Foundation, WorkspaceCalls } {
+    match WorkspaceCalls.info(bundle, key) { .Some(value) => as_str(value), .None => .None }
+}
+
+priv fn bundle_of(pid: i32) -> Option<Obj> needs { WorkspaceCalls } {
+    WorkspaceCalls.bundle_at(WorkspaceCalls.ns_bundle(), WorkspaceCalls.bundle(app_of(pid)?)?)
+}
+
+priv fn version_of(pid: i32) -> wm.AppVersion needs { Rt, Foundation, WorkspaceCalls } {
+    let .Some(bundle) = bundle_of(pid) else { return wm.AppVersion {} }
+    wm.AppVersion {
+        short: info_text(bundle, text("CFBundleShortVersionString"))
+        build: info_text(bundle, constant(WorkspaceCalls.version_key()))
+    }
+}
+
+// ---- Notifications ----
+
+/// The app that a notification is about, if it is about one.
+priv fn notified_app(n: Obj) -> Option<Obj> needs { Foundation, WorkspaceCalls } {
+    lookup(WorkspaceCalls.user_info(n)?, constant(WorkspaceCalls.application_key()))
+}
+
+priv fn note_workspace_change(s: SystemState, n: Obj) needs { Rt, Foundation, WorkspaceCalls } {
+    let name = to_str(WorkspaceCalls.notification_name(n))
+    if notified_app(n) is .Some(app) {
+        if name == constant_text(WorkspaceCalls.did_terminate()) { s.hub.app_ended(WorkspaceCalls.pid(app)) }
+        if is_lock_screen_app(app) { return }
+    }
+    if name == constant_text(WorkspaceCalls.did_activate()) {
+        s.hub.post(.AppActivated)
+    } else if name == constant_text(WorkspaceCalls.did_hide()) {
+        s.hub.post(.AppHidden)
+    } else {
+        s.hub.post(.Notification(name))
+    }
+}
+
+/// `observer` hears about apps and Spaces in `workspaceChanged:`, and about displays in `look:`. macOS
+/// calls both on the main thread.
+priv fn observe_workspace(observer: Obj) needs { Rt, WorkspaceCalls } {
+    let center = WorkspaceCalls.center(workspace())
+    let names = [
+        WorkspaceCalls.did_launch(), WorkspaceCalls.did_activate(), WorkspaceCalls.did_hide(),
+        WorkspaceCalls.did_unhide(), WorkspaceCalls.space_changed(), WorkspaceCalls.did_terminate(),
+    ]
+    for name in names {
+        WorkspaceCalls.observe(center, observer, sel("workspaceChanged:"), constant(name), .None)
+    }
+    let own = WorkspaceCalls.default_center(WorkspaceCalls.ns_notification_center())
+    WorkspaceCalls.observe(own, observer, sel("look:"), constant(WorkspaceCalls.screens_changed()), .None)
+}

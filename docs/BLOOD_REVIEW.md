@@ -12,8 +12,7 @@ nothing here says how it feels in daily use.
 1. **The compiler keeps macOS out of the logic.** A function that reaches macOS, even through
    others, must say so with `needs { Mac }`. A small example that leaves it out is refused with "this
    call needs `p.Mac`, which the enclosing definition does not hold". `wm/package.blood` has `caps: []`,
-   so the window manager can't open a file or a socket by itself. This is more than an interface in
-   Swift gives you, because nobody can go around it unnoticed.
+   so the window manager can't open a file or a socket by itself. Nobody can go around this unnoticed.
 2. **The whole window manager is tested without macOS.** `wm/fake_mac.blood` replaces macOS in 475
    tests, with several monitors, apps that hang and reads that a command interrupts. The test "a refresh
    can be interrupted at every read" (`wm/refresh_tests.blood`) does what is hard to arrange with real
@@ -35,18 +34,20 @@ nothing here says how it feels in daily use.
    client in 71 checks without touching a window. Other languages do this with dependency injection; here a
    forgotten service is a compile error.
 7. **Thread checks need no setup.** `blood test --tsan` ran the socket and thread tests of the server and found no data
-   races (reported by the agent that wrote the server). C, Swift and Go have the same tool.
+   races (reported by the agent that wrote the server). C and Go have the same tool.
 
 8. **A test can interrupt every wait.** The review proved with a ten-line test that a waiting command
    made the first event of a drag count as "not dragged", which moved the window back
    (`wm/mouse_tests.blood`, "a waiting command doesn't make a drag look like a change by an app").
+9. **What must be released can't be forgotten.** Tests of the file watch were refused, because its thread would have
+   kept running after a failed step: `linear value 'w' must be consumed before scope exit` (`native/watch_tests.blood`;
+   reported by its author). Without this it would have been a leak that nobody notices.
 
 ## Where Blood cost us
 
 1. **The macOS part is Objective-C.** Blood has no bindings for the Accessibility API, the menu bar,
    hotkeys or event monitors (`docs/PLAN.md`, "Facts established by a spike"). 3,765 lines in 18
-   Objective-C files stand next to 12,847 lines of Blood, tests not counted. AeroSpace needs almost none, because
-   Swift calls these directly. This is also the part with the most risk and the least protection: the
+   Objective-C files stand next to 12,847 lines of Blood, tests not counted. This is also the part with the most risk and the least protection: the
    worst bug of the final review was there. A slow app stayed unmanaged, because its late answer was
    dropped (`mac/shim_ax_jobs.m`). Both sides also need code to pack and unpack bytes.
    Blood can call these interfaces itself, though. Spikes with a menu bar item, a class defined in Blood and 60 threads with run
@@ -60,8 +61,7 @@ nothing here says how it feels in daily use.
    `cannot_mutate_immutable_borrow`. That is why `Node` in `wm/tree.blood` has flat fields, of which
    only some are meaningful for each kind. The compiler doesn't check that we use the right ones.
 4. **No tree of references.** Nodes live in a list and are addressed by an id with a generation
-   (`wm/tree.blood`). It catches the use of a removed node, but only at run time, with a trap. In Swift the
-   nodes are plain objects that point at each other. Rust has the same cost.
+   (`wm/tree.blood`). It catches the use of a removed node, but only at run time, with a trap. Rust has the same cost.
 5. **`needs` spreads.** To compare monitor names with accents, one small function had to call macOS. That
    would have added `needs { Mac }` to nearly everything that looks up the focus or a workspace, so we moved the work to where text
    comes in (`World.sync_screens`, `World.parse_file`).
@@ -69,10 +69,10 @@ nothing here says how it feels in daily use.
    - A function called `with_timeout` can be defined, but calling it fails with "expected `)`, found `,`".
    - A static library can't be built from a package that lists `frameworks`, so they are named in the `.m`
      files (`mac/package.blood`). The error message says why.
-   - `std.text.is_whitespace` doesn't count the zero width space U+200B, unlike Swift, and nothing hints at such
-     differences. The review found names that we accepted and AeroSpace refuses (`common/text.blood`, `has_whitespace`).
+   - `std.text.is_whitespace` doesn't count the zero width space U+200B, and nothing hints at
+     this. The review found names that we accepted and AeroSpace refuses (`common/text.blood`, `has_whitespace`).
    - The regex package matches code points and not visible characters, and Unicode composition comes from macOS
-     (`docs/CONFORMANCE.md`). In Swift both are built in.
+     (`docs/CONFORMANCE.md`).
 7. **Rough edges in daily work**, all met while writing the server:
    - A forked task may not start until another one waits behind it, so `server/server.blood` forks an empty task
      only to start the first one. This cost time, because nothing reports it.
@@ -82,6 +82,10 @@ nothing here says how it feels in daily use.
      several agents this matters: each needs its own worktree, and `tools/e2e.sh` takes turns with `lockf`.
    - A test that ends with `fail Failed { what: ... }` reports only `returned error server_fake.Failed (tag 3)` and not the
      text (`server_fake/docs_tests.blood`; reported by its author).
+   - Mistakes in declarations of macOS functions show late. `blood check` was content while a framework was missing, and
+     only linking failed (`Undefined symbols ... "_SessionGetInfo"`). Nothing compares them with Apple's headers.
+   - `with_pool() { ... }` in a layer is refused when it returns text, with a message about storing closures, while the same call returning
+     a list compiles (`native/system.blood`, `os_version`; reported by its author, not reduced).
    - There is no formatter: `blood fmt` says "formatting is not implemented yet".
 8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect
@@ -97,17 +101,12 @@ incremental checks and easy testing, which would help agents. What this project 
   Blood's README claims about 0.2 s in its own, much larger code.
 - **Tests are less incremental than hoped.** One changed line in `wm/monitors.blood` ran all 789 tests of `wm` again,
   because nearly every test reaches it.
-- **The code is somewhat shorter, not dramatically.** The commands are the part that compares best. Without blank and
-  comment lines they take 1,580 lines in Blood and 2,115 in Swift, or 61,000 and 73,000 characters. The
-  split isn't exact, because some helpers live elsewhere in both. Our authors also had a finished design to copy.
 - **A change can still touch many files.** Making one macOS call return a yes or no changed 7 code files
   (d235d14), because the interface, the real layer, the fake and Objective-C each needed it.
 - **Clear refusals keep parallel agents honest.** The compiler named both places when two branches clashed.
 
-Not proven: that agents work faster in Blood than in Swift. Nobody built the same thing twice, agents know
-Swift from far more examples, and every agent here had to read a language guide first. A port of a
-finished app also says little about changing one later.
+A port of a finished app says little about changing one later, and every agent here had to read a language guide first.
 
-## Compared with AeroSpace
+## Not measured
 
-Not measured: memory, CPU use, and time from hotkey to moved window. They need both apps running.
+Memory, CPU use, and the time from a hotkey to a moved window. They need the app running.
