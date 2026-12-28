@@ -1,0 +1,141 @@
+/// Key mapping, binding modes and the commands behind the keys.
+namespace wm
+
+/// Reads the `key-mapping` table: what each key name in the config means.
+priv fn read_key_mapping(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Map<str, u16> {
+    let preset = KeyPreset.Qwerty
+    let own: Map<str, u16> = Map.new()
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "preset" => preset = read_preset(mut r, e.value, here) ?? .Qwerty,
+            "key-notation-to-key-code" => own = read_key_names(mut r, e.value, here),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+    let keys = preset.keys()
+    own.for_each { name, code => keys.insert(name.clone(), code) }
+    keys
+}
+
+priv fn read_preset(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<KeyPreset> {
+    let text = read_str(mut r, v, at)?
+    accept(mut r, common.parse_raw(text, KeyPreset.all(), { p => p.raw() }), at)
+}
+
+priv fn read_key_names(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Map<str, u16> {
+    let out: Map<str, u16> = Map.new()
+    for e in read_table(mut r, v, at) ?? [] {
+        if common.has_whitespace(e.key) || e.key.contains("-") {
+            report(mut r, at, "'${e.key}' is invalid key notation")
+            continue
+        }
+        let here = key_path(at, e.key)
+        let .Some(name) = read_str(mut r, e.value, here) else { continue }
+        match key_code(name) {
+            .Some(code) => out.insert(e.key.clone(), code),
+            .None => report(mut r, here, "'$name' is invalid key code"),
+        }
+    }
+    out
+}
+
+priv fn read_modes(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+    keys: Map<str, u16>,
+) -> Map<str, Mode> {
+    let out: Map<str, Mode> = Map.new()
+    let .Some(modes) = read_table(mut r, v, at) else { return out }
+    for e in modes { out.insert(e.key.clone(), read_mode(mut r, e, key_path(at, e.key), keys)) }
+    if !out.contains("main") { report(mut r, at, "Please specify 'main' mode") }
+    out
+}
+
+priv fn read_mode(mut r: ConfigReader, mode: toml.Entry, at: ConfigPath, keys: Map<str, u16>) -> Mode {
+    let out = Mode {}
+    let .Some(entries) = read_table(mut r, mode.value, at) else { return out }
+    if entries.is_empty() {
+        report(mut r, at, "empty table is not allowed here. Please use 'mode.${mode.key}.binding = {}' instead")
+    }
+    for e in entries {
+        let here = key_path(at, e.key)
+        match e.key {
+            "binding" => out.bindings = read_bindings(mut r, e.value, here, keys),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+    out
+}
+
+priv fn read_bindings(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+    keys: Map<str, u16>,
+) -> Vec<HotkeyBinding> {
+    let out: Vec<HotkeyBinding> = []
+    for e in read_table(mut r, v, at) ?? [] {
+        let here = key_path(at, e.key)
+        let .Some(hotkey) = accept(mut r, parse_hotkey(e.key, keys), here) else { continue }
+        let commands = read_commands(mut r, e.value, here)
+        let text = hotkey.text()
+        let same = out.len()
+        for i in 0..out.len() { if out[i].key_code_text == text { same = i } }
+        let binding = HotkeyBinding {
+            hotkey
+            commands
+            key_code_text: text.clone()
+            notation: e.key.clone()
+        }
+        if same == out.len() {
+            out.push(move binding)
+        } else {
+            // The last one of equal hotkeys wins.
+            report(mut r, here, "'$text' Binding redeclaration")
+            out[same] = move binding
+        }
+    }
+    out
+}
+
+/// Reads a command line, or an array of them to run one after the other. Those with errors become
+/// empty.
+priv fn read_commands(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Shell<common.Cmd> {
+    let rules = ShellRules { allow_exec_and_forget: true }
+    match v {
+        .Str(text) => read_command_line(mut r, text, rules, at),
+        .Array(items) => {
+            let parts: Vec<Shell<common.Cmd>> = []
+            for i in 0..items.len() {
+                let here = index_path(at, i)
+                match items[i] {
+                    .Str(text) => parts.push(read_command_line(mut r, text, rules, here)),
+                    _ => report(mut r, here, wrong_type("String", items[i])),
+                }
+            }
+            Shell.join(.Seq, move parts)
+        },
+        _ => {
+            let actual = lower_type_name(v)
+            report(mut r, at, "Expected types are 'string' or 'array'. But actual type is '$actual'")
+            .Empty
+        },
+    }
+}
+
+priv fn read_command_line(
+    mut r: ConfigReader,
+    text: str,
+    rules: ShellRules,
+    at: ConfigPath,
+) -> Shell<common.Cmd> {
+    match parse_shell(text, rules) {
+        .Shell(sh) => sh.clone(),
+        .Help(message) | .Failure { message, .. } => {
+            report(mut r, at, message)
+            .Empty
+        },
+    }
+}

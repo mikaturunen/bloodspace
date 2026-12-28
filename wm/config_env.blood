@@ -1,0 +1,52 @@
+/// The environment of the programs that `exec-*` commands and callbacks start.
+namespace wm
+
+/// Without an `exec` table, Homebrew's folders come first in `PATH`, because apps on macOS don't
+/// have them.
+priv fn default_exec_env(env: Map<str, str>) -> Map<str, str> {
+    let out = env.clone()
+    let path = env.lookup("PATH") ?? ""
+    out.insert("PATH", "/opt/homebrew/bin:/opt/homebrew/sbin:$path")
+    out
+}
+
+priv fn read_exec(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Map<str, str> {
+    let inherit = true
+    let own: Map<str, str> = Map.new()
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "inherit-env-vars" => inherit = read_bool(mut r, e.value, here) ?? true,
+            "env-vars" => own = read_env_vars(mut r, e.value, here),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+    let out: Map<str, str> = if inherit { r.env.clone() } else { Map.new() }
+    own.for_each { name, value => out.insert(name.clone(), value.clone()) }
+    out
+}
+
+/// A value can use the inherited variables that the table doesn't change, and the inherited value of
+/// its own variable, as in `PATH = '${HOME}/bin:${PATH}'`.
+priv fn read_env_vars(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let .Table(entries) = v else {
+        // It should say "Table", but this is upstream's text.
+        report(mut r, at, wrong_type("Array", v))
+        return out
+    }
+    let unchanged = r.env.clone()
+    for e in entries { let _ = unchanged.remove(e.key) }
+    for e in entries {
+        let here = key_path(at, e.key)
+        if e.key == "PWD" { report(mut r, here, "Changing 'PWD' is not allowed") }
+        let .Some(text) = read_str(mut r, e.value, here) else { continue }
+        let vars = unchanged.clone()
+        if r.env.lookup(e.key) is .Some(inherited) { vars.insert(e.key.clone(), inherited.clone()) }
+        match common.interpolate(text, vars) {
+            .Ok(value) => out.insert(e.key.clone(), value.clone()),
+            .Err(messages) => { for m in messages { report(mut r, here, m) } },
+        }
+    }
+    out
+}
