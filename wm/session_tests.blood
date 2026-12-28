@@ -176,17 +176,27 @@ test "every session after the start keeps the layout for a crash" {
     }
 }
 
-test "a disabled server brings the windows back even if a command waits" {
+/// Whether a window of app 1 is mostly outside the screen.
+priv fn in_corner(id: u32) -> bool needs { wm.FakeCtl } {
+    let frame = wm.FakeCtl.frame(wm.NativeWindow { pid: 1, id }) ?? { return false }
+    frame.x > 1900.0
+}
+
+test "a disabled server brings all windows back even if a command waits" {
     provide { wm.FakeMac } {
-        open_window(1, 10)
         let w = booted("")
-        assert request(mut w, "layout floating") == 0
-        assert request(mut w, "workspace b") == 0
-        let native = wm.NativeWindow { pid: 1, id: 10 }
-        assert wm.FakeCtl.frame(native) is .Some(r) && r.x > 1900.0
+        // The layout reads the frames of floating windows, one workspace after the other.
+        for id in 1..=3 {
+            assert request(mut w, "workspace w$id") == 0
+            open_window(1, id.to_u32())
+            assert request(mut w, "layout floating") == 0
+            settle(mut w)
+        }
+        assert request(mut w, "workspace empty") == 0
+        for id in 1..=3 { assert in_corner(id.to_u32()) }
         wm.FakeCtl.set_interrupt(true)
         assert request(mut w, "enable off") == 0
-        assert wm.FakeCtl.frame(native) is .Some(r) && r.x < 1900.0
+        for id in 1..=3 { assert !in_corner(id.to_u32()) }
         w.refresh_if_pending()
         assert !w.refresh_pending
     }
