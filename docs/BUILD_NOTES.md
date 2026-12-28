@@ -99,3 +99,6 @@ Newest last. One line per event worth telling: date, what happened, why it matte
   it treats the clean quit as a crash. (Measured by the review agent; fixes in progress.)
 - 2026-12-28: The uninstaller deleted the whole folder `/tmp/bloodspace`, where somebody could keep a clone of this very repo. Now it deletes only the
   report it wrote. (Found by reading, fixed and tested by the orchestrator.)
+- 2026-12-28: All 10 planted mistakes now make a test fail, and 24 tests are new. (Run by the agent; the tests also by the orchestrator, with sanitizers.)
+- 2026-12-28: A reviewer calculated that a hung app loses windows after a crash from about 7 windows on. The test written to check that found
+  worse: at one moment only 1 of 40 came back. Now all 40 are told their place within 2.8 of 3 seconds. (Measured on a simulated clock.)

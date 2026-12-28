@@ -19,7 +19,7 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] The same `kill -9` with a window on another Space of macOS and a background tab (Finder or Terminal).
 - [ ] The same `kill -9` after a start as a login item.
 - [ ] `kill -STOP` an app that has windows on a hidden workspace, then `kill -9` Bloodspace. The windows of the other apps come back within
-      about three seconds. Note whether those of the stopped app come back after `kill -CONT`.
+      about three seconds. Note whether those of the stopped app come back after `kill -CONT`. Do it once with an app that has ten or more windows.
 - [ ] Open a window while its app is slow, move it to a hidden workspace, wait ten seconds, then `kill -9`. It comes back too.
 - [ ] `ps -axo pid,ppid,command | grep Bloodspace` shows two processes while the app runs and none after quitting. Kill the
       second one: a new one appears.
