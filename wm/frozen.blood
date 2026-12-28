@@ -1,0 +1,245 @@
+/// Copies of the whole tree that survive the windows. A port of `tree/frozen/*.swift`.
+///
+/// While the screen is locked, macOS claims that every window is closed. So before the first window
+/// disappears, `cache_closed_window_if_needed` saves the tree, and when one of its windows comes
+/// back, `restore_closed_windows_cache_if_needed` puts everything where it was.
+///
+/// Every command and mouse action that changes the layout has to call `reset_closed_windows_cache`.
+/// Otherwise the next unlock brings back an old layout.
+///
+/// `persisted.blood` writes the same `FrozenMonitor`s to a file. Their JSON has the structure of
+/// AeroSpace's `PersistedWorld`, plus `windowId`, which only the cache uses.
+namespace wm
+
+pub struct FrozenWorld { pub monitors: Vec<FrozenMonitor> = [], pub window_ids: Set<u64> = Set.new() }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct FrozenPoint { pub x: f64, pub y: f64 }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FrozenMonitor {
+    pub visible_workspace: str
+    pub top_left_corner: FrozenPoint
+    pub workspaces: Vec<FrozenWorkspace>
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FrozenWorkspace {
+    pub name: str
+    pub root_tiling_node: FrozenContainer
+    pub floating_windows: Vec<FrozenWindow>
+    /// In native fullscreen or of a hidden app.
+    pub macos_unconventional_windows: Vec<FrozenWindow>
+    @std.Json(omit_empty)
+    pub most_recent_window_id: Option<FrozenWindowId>
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum FrozenLayout { Tiles, Accordion }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum FrozenOrientation { H, V }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FrozenContainer {
+    pub children: Vec<FrozenNode>
+    pub child_indices_in_mru_order: Vec<u64>
+    pub layout: FrozenLayout
+    pub orientation: FrozenOrientation
+    pub weight: f64
+}
+
+/// Swift writes the payload of a case under the key `_0`.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum FrozenNode {
+    Container { @std.Json(rename: "_0") value: FrozenContainer }
+    Window { @std.Json(rename: "_0") value: FrozenWindow }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct FrozenWindow { pub id: FrozenWindowId, pub weight: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FrozenWindowId { pub pid: i32, pub native_id: u32, pub window_id: u64 = 0 }
+
+pub fn FrozenContainer.tiling(c: FrozenContainer) -> TilingData {
+    TilingData {
+        orientation: match c.orientation { .H => .H, .V => .V }
+        layout: match c.layout { .Tiles => .Tiles, .Accordion => .Accordion }
+    }
+}
+
+pub fn World.freeze_monitors(mut w: World) -> Vec<FrozenMonitor> {
+    let out: Vec<FrozenMonitor> = []
+    for m in w.monitors.clone() {
+        let workspaces: Vec<FrozenWorkspace> = []
+        let container = w.workspaces_container(m.screen)
+        for ws in w.tree.at(container).children.clone() { workspaces.push(w.freeze_workspace(ws)) }
+        let visible = w.visible_workspace(m.screen)
+        out.push(FrozenMonitor {
+            visible_workspace: w.workspace_name(visible)
+            top_left_corner: FrozenPoint { x: m.screen.rect.x, y: m.screen.rect.y }
+            workspaces
+        })
+    }
+    out
+}
+
+priv fn World.freeze_workspace(mut w: World, ws: NodeId) -> FrozenWorkspace {
+    let recent: Option<FrozenWindowId> = match w.tree.most_recent_window(ws) {
+        .Some(x) => .Some(w.freeze_id(x)),
+        .None => .None,
+    }
+    let root = w.root_tiling_container(ws)
+    let floating = w.floating_container(ws)
+    let hidden = w.hidden_apps_container(ws)
+    let fullscreen = w.fullscreen_container(ws)
+    let unconventional = w.freeze_windows(hidden)
+    unconventional.append_copy(w.freeze_windows(fullscreen))
+    FrozenWorkspace {
+        name: w.workspace_name(ws)
+        root_tiling_node: w.freeze_container(root)
+        floating_windows: w.freeze_windows(floating)
+        macos_unconventional_windows: unconventional
+        most_recent_window_id: recent
+    }
+}
+
+priv fn World.freeze_id(w: World, window: NodeId) -> FrozenWindowId {
+    let native = w.native_window(window)
+    FrozenWindowId { pid: native.pid, native_id: native.id, window_id: w.window_id(window).raw }
+}
+
+/// Weights matter only inside tiling containers.
+priv fn World.frozen_weight(w: World, id: NodeId) -> f64 {
+    if w.tree.parent_kind(id) == .Some(.Tiling) { w.tree.at(id).weight } else { 1.0 }
+}
+
+priv fn World.freeze_window(w: World, window: NodeId) -> FrozenWindow {
+    FrozenWindow { id: w.freeze_id(window), weight: w.frozen_weight(window) }
+}
+
+priv fn World.freeze_windows(w: World, container: NodeId) -> Vec<FrozenWindow> {
+    w.tree.at(container).children.map { x => w.freeze_window(x) }
+}
+
+priv fn World.freeze_container(w: World, id: NodeId) -> FrozenContainer {
+    let n = w.tree.at(id)
+    let children: Vec<FrozenNode> = []
+    for c in n.children {
+        children.push(if w.tree.is_window(c) {
+            FrozenNode.Window(w.freeze_window(c))
+        } else {
+            FrozenNode.Container(w.freeze_container(c))
+        })
+    }
+    FrozenContainer {
+        children
+        child_indices_in_mru_order: n.mru.map { c => n.children.index_of(c) ?? 0 }
+        layout: match n.tiling.layout { .Tiles => .Tiles, .Accordion => .Accordion }
+        orientation: match n.tiling.orientation { .H => .H, .V => .V }
+        weight: w.frozen_weight(id)
+    }
+}
+
+/// Saves the tree unless it already has all windows. Call it before a window leaves the tree.
+pub fn World.cache_closed_window_if_needed(mut w: World) {
+    let ids: Set<u64> = Set.new()
+    let cached = true
+    for ws in w.all_workspaces() {
+        for window in w.tree.windows(ws) {
+            let id = w.window_id(window).raw
+            cached = cached && w.closed_windows.window_ids.contains(id)
+            let _ = ids.insert(id)
+        }
+    }
+    if cached { return }
+    w.closed_windows = FrozenWorld { monitors: w.freeze_monitors(), window_ids: ids }
+}
+
+pub fn World.is_in_closed_windows_cache(w: World, id: common.WindowId) -> bool {
+    w.closed_windows.window_ids.contains(id.raw)
+}
+
+pub fn World.reset_closed_windows_cache(mut w: World) { w.closed_windows = FrozenWorld {} }
+
+/// The screen at the same place as a saved monitor, if it is still connected.
+pub fn World.screen_at(w: World, p: FrozenPoint) -> Option<Screen> {
+    let origin = common.Point { x: p.x, y: p.y }
+    w.screens.get_cloned(w.screens.find_index({ s => s.origin() == origin })?)
+}
+
+/// Puts all windows back if `window`, which just appeared, is one of the saved ones. Returns whether
+/// it was.
+pub fn World.restore_closed_windows_cache_if_needed(mut w: World, window: NodeId) -> bool {
+    if !w.is_in_closed_windows_cache(w.window_id(window)) { return false }
+    for monitor in w.closed_windows.monitors.clone() {
+        let screen = w.screen_at(monitor.top_left_corner)
+        for saved in monitor.workspaces {
+            let ws = w.workspace_or_create(saved.name)
+            if screen is .Some(s) { let _ = w.bind_workspace(s, ws) }
+            w.restore_workspace(saved, ws)
+        }
+        if screen is .Some(s) {
+            let visible = w.workspace_or_create(monitor.visible_workspace)
+            let _ = w.set_visible_workspace(s, visible)
+        }
+    }
+    true
+}
+
+priv fn World.cached_window(w: World, id: FrozenWindowId) -> Option<NodeId> {
+    w.window(common.WindowId { raw: id.window_id })
+}
+
+priv fn World.restore_workspace(mut w: World, saved: FrozenWorkspace, ws: NodeId) {
+    for x in saved.floating_windows {
+        if w.cached_window(x.id) is .Some(window) { w.bind_as_floating(window, ws) }
+    }
+    // The next refresh moves them to where they belong.
+    for x in saved.macos_unconventional_windows {
+        if w.cached_window(x.id) is .Some(window) { w.bind_as_floating(window, ws) }
+    }
+    let old_root = w.root_tiling_container(ws)
+    let _ = w.tree.unbind(old_root)
+    let _ = w.restore_container(saved.root_tiling_node, ws, .Last)
+    // The windows that the saved tree doesn't have.
+    for window in w.tree.windows(old_root) { w.tile_window(window, ws) }
+    w.tree.remove(old_root)
+    if saved.most_recent_window_id is .Some(id) && w.cached_window(id) is .Some(window) {
+        if w.tree.node_workspace(window) == .Some(ws) { w.tree.mark_recent(window) }
+    }
+}
+
+/// Stops at the first missing window and returns false, because the indices after it are wrong.
+priv fn World.restore_container(mut w: World, saved: FrozenContainer, parent: NodeId, place: Place)
+    -> bool {
+    let id = w.add_container(parent, saved.tiling(), saved.weight, place)
+    let complete = w.restore_children(saved, id)
+    let mru = saved.child_indices_in_mru_order.clone()
+    mru.reverse()
+    for i in mru {
+        if w.tree.at(id).children.get_cloned(i) is .Some(c) { w.tree.mark_recent(c) }
+    }
+    complete
+}
+
+priv fn World.restore_children(mut w: World, saved: FrozenContainer, id: NodeId) -> bool {
+    for i in 0..saved.children.len() {
+        match saved.children[i] {
+            .Window(x) => {
+                let window = w.cached_window(x.id) ?? { return false }
+                let _ = w.tree.bind(window, id, .Of(x.weight), .At(i))
+            }
+            .Container(c) => { if !w.restore_container(c, id, .At(i)) { return false } }
+        }
+    }
+    true
+}

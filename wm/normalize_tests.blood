@@ -1,0 +1,142 @@
+namespace wm.tests
+
+test "TreeNodeTest: normalize doesn't remove the root" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let root = w.test_root("a")
+        for flatten in [false, true] {
+            w.config.flatten_containers = flatten
+            w.normalize_containers()
+            assert w.tree.has(root)
+            assert w.layout_description(root) == .HTiles([])
+        }
+    }
+}
+
+test "TreeNodeTest: normalize flattens a container with a single window" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.flatten_containers = true
+        let root = w.test_root("a")
+        w.test_add(root, [.Window(0), .HTiles([.Window(1)])])
+        w.normalize_containers()
+        assert w.layout_description(root) == .HTiles([.Window(0), .Window(1)])
+        assert w.broken() == .None
+    }
+}
+
+test "TreeNodeTest: normalize lets the root take over a single container" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.flatten_containers = true
+        let root = w.test_root("a")
+        w.test_add(root, [.VTiles([.Window(1), .Window(2)])])
+        w.normalize_containers()
+        assert w.layout_description(root) == .VTiles([.Window(1), .Window(2)])
+        assert w.broken() == .None
+    }
+}
+
+test "TreeNodeTest: normalize removes effectively empty containers" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let root = w.test_root("a")
+        w.test_add(root, [.VTiles([.HTiles([])])])
+        w.normalize_containers()
+        assert w.layout_description(root) == .HTiles([])
+    }
+}
+
+test "TreeNodeTest: normalize flattens only if the config says so" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let root = w.test_root("a")
+        w.test_add(root, [.VTiles([.Window(1)])])
+        w.normalize_containers()
+        assert w.layout_description(root) == .HTiles([.VTiles([.Window(1)])])
+        w.config.flatten_containers = true
+        w.normalize_containers()
+        assert w.layout_description(root) == .VTiles([.Window(1)])
+    }
+}
+
+test "flattening keeps the place, the weight and the most recent window" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.flatten_containers = true
+        let root = w.test_root("a")
+        w.test_add(root, [.Window(1), .VTiles([.Window(2)]), .Window(3)])
+        let inner = w.tree.at(root).children[1]
+        w.tree.edit(inner, { mut n => n.weight = 7.0 })
+        w.normalize_containers()
+        assert w.tree.at(root).children == [w.test_window(1), w.test_window(2), w.test_window(3)]
+        assert w.tree.at(w.test_window(2)).weight == 7.0
+        assert w.tree.most_recent_window(root) == .Some(w.test_window(3))
+    }
+}
+
+test "a container with one living child waits to be flattened" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.flatten_containers = true
+        let root = w.test_root("a")
+        w.test_add(root, [.Window(1), .VTiles([.Window(2), .Window(3)])])
+        let inner = w.tree.at(root).children[1]
+        w.test_set_status(3, .Dead)
+        w.normalize_containers()
+        assert w.tree.at(inner).tiling.status == .MustBeFlattened
+        w.test_set_status(2, .Invisible)
+        w.normalize_containers()
+        assert w.tree.at(inner).tiling.status == .DeadOrInvisible
+        w.test_set_status(2, .Alive)
+        w.test_set_status(3, .Alive)
+        w.normalize_containers()
+        assert w.tree.at(inner).tiling.status == .Alive
+    }
+}
+
+test "nested containers alternate" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.config.opposite_orientation_for_nested = true
+        let root = w.test_root("a")
+        w.test_add(root, [.Window(1), .HTiles([.Window(2), .HAccordion([.Window(3), .Window(4)])])])
+        w.normalize_containers()
+        assert w.layout_description(root) == .HTiles([
+            .Window(1)
+            .VTiles([.Window(2), .HAccordion([.Window(3), .Window(4)])])
+        ])
+        let inner = w.tree.at(root).children[1]
+        w.change_orientation(inner, .H)
+        assert w.layout_description(root) == .VTiles([
+            .Window(1)
+            .HTiles([.Window(2), .HAccordion([.Window(3), .Window(4)])])
+        ])
+    }
+}
+
+/// Everything that normalisation can change.
+priv fn snapshot(w: wm.World, id: wm.NodeId) -> str {
+    let n = w.tree.at(id)
+    let children = n.children.map { c => snapshot(w, c) }
+    "$id ${n.tiling} ${n.mru} ${n.weight} [${std.text.join(children, ",")}]"
+}
+
+test "normalisation settles and keeps all windows" {
+    verify.property(seed: 11, trials: 150) { mut t =>
+        provide { wm.FakeMac } {
+            let w = wm.test_world()
+            w.config.flatten_containers = t.pick(4) != 0
+            w.config.opposite_orientation_for_nested = t.pick(2) == 0
+            let root = w.test_root("a")
+            let count = t.pick(9)
+            w.test_add_random(root, count, mut t)
+            for id in 1..=count { if t.pick(4) == 0 { w.test_set_status(id, .Dead) } }
+            // Each pass removes at least one container, or changes the statuses above it.
+            for _ in 0..2 * count + 2 { w.normalize_containers() }
+            let settled = snapshot(w, root)
+            w.normalize_containers()
+            snapshot(w, root) == settled && w.tree.windows(root).len() == count && w.broken() is .None
+        }
+    }
+}

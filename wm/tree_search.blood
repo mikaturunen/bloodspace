@@ -1,0 +1,166 @@
+/// Questions about the position of a node in the tree. A port of `TreeNodeEx.swift`.
+///
+/// - Up: `parents_with_self`, `node_workspace`, `node_monitor`, `nearest_alive_tiling_parent`
+/// - Sideways: `own_index`, `inhabited_sibling_index`, `closest_parent`
+/// - Down: `most_recent_child`, `is_effectively_empty`, `resolved_through_must_be_flattened`,
+///   `find_window_recursively`
+namespace wm
+
+@derive(Copy, Eq, Show)
+pub enum HabitationScope { All, InhabitedOnly }
+
+/// The child at `index` of the tiling container `parent`.
+@derive(Copy, Eq, Show)
+pub struct TilingPosition { pub parent: NodeId, pub index: u64 }
+
+/// Two children of the tiling container `parent`.
+@derive(Copy, Eq, Show)
+pub struct Neighbor { pub parent: NodeId, pub own_index: u64, pub neighbor_index: u64 }
+
+pub fn Tree.is_window(t: Tree, id: NodeId) -> bool { t.at(id).kind is .Window }
+pub fn Tree.is_tiling(t: Tree, id: NodeId) -> bool { t.at(id).kind is .Tiling }
+
+pub fn Tree.parent_kind(t: Tree, id: NodeId) -> Option<NodeKind> {
+    .Some(t.at(t.at(id).parent?).kind)
+}
+
+pub fn Tree.is_root_container(t: Tree, id: NodeId) -> bool {
+    t.is_tiling(id) && t.parent_kind(id) == .Some(.Workspace)
+}
+
+pub fn Tree.is_floating(t: Tree, id: NodeId) -> bool { t.parent_kind(id) == .Some(.Floating) }
+
+/// `id`, its parent and so on up to the root.
+pub fn Tree.parents_with_self(t: Tree, id: NodeId) -> Vec<NodeId> {
+    let out: Vec<NodeId> = [id]
+    let node = id
+    while t.at(node).parent is .Some(parent) {
+        out.push(parent)
+        node = parent
+    }
+    out
+}
+
+pub fn Tree.closest_of_kind(t: Tree, id: NodeId, kind: NodeKind) -> Option<NodeId> {
+    let node = id
+    while t.at(node).kind != kind { node = t.at(node).parent? }
+    .Some(node)
+}
+
+/// `.None` for minimized windows, popups and nodes that aren't bound.
+pub fn Tree.node_workspace(t: Tree, id: NodeId) -> Option<NodeId> {
+    t.closest_of_kind(id, .Workspace)
+}
+
+pub fn Tree.node_monitor(t: Tree, id: NodeId) -> Option<NodeId> { t.closest_of_kind(id, .Monitor) }
+
+pub fn Tree.own_index(t: Tree, id: NodeId, scope: HabitationScope) -> Option<u64> {
+    let parent = t.at(id).parent?
+    let siblings = match scope {
+        .All => t.at(parent).children.clone(),
+        .InhabitedOnly => t.inhabited_children(parent),
+    }
+    siblings.find_index { s => s == id }
+}
+
+/// The closest tiling container that is alive, and the index of the child that leads to `id`.
+pub fn Tree.nearest_alive_tiling_parent(t: Tree, id: NodeId) -> Option<TilingPosition> {
+    let node = id
+    loop {
+        let parent = t.at(node).parent?
+        if !t.is_tiling(parent) { return .None }
+        if t.at(parent).tiling.status is .Alive {
+            return .Some(TilingPosition { parent, index: t.own_index(node, .All)? })
+        }
+        node = parent
+    }
+}
+
+/// The closest inhabited child of `container` before or after `own_index`.
+pub fn Tree.inhabited_sibling_index(
+    t: Tree, container: NodeId, own_index: u64, direction: common.Direction,
+) -> Option<u64> {
+    let children = t.at(container).children.clone()
+    if direction.is_positive() {
+        for i in own_index + 1..children.len() {
+            if t.is_inhabited(children[i]) { return .Some(i) }
+        }
+    } else {
+        for back in 1..=own_index {
+            if t.is_inhabited(children[own_index - back]) { return .Some(own_index - back) }
+        }
+    }
+    .None
+}
+
+/// The closest parent along `direction` that has an inhabited child on that side of `id`.
+pub fn Tree.closest_parent(
+    t: Tree, id: NodeId, direction: common.Direction, layout: Option<Layout>,
+) -> Option<Neighbor> {
+    for node in t.parents_with_self(id) {
+        let parent = t.at(node).parent?
+        if !t.is_tiling(parent) { return .None }
+        let data = t.at(parent).tiling
+        let fits = layout is .None || layout == .Some(data.layout)
+        if !fits || data.orientation != direction.orientation() { continue }
+        let own_index = t.own_index(node, .All)?
+        if t.inhabited_sibling_index(parent, own_index, direction) is .Some(neighbor_index) {
+            return .Some(Neighbor { parent, own_index, neighbor_index })
+        }
+    }
+    .None
+}
+
+/// Descends through containers that wait to be flattened, to the node a user sees in their place.
+/// `id` has to be inhabited.
+pub fn Tree.resolved_through_must_be_flattened(t: Tree, id: NodeId) -> NodeId {
+    let node = id
+    while t.is_tiling(node) && !(t.at(node).tiling.status is .Alive) {
+        node = t.most_recent_inhabited_child(node) ?? { return node }
+    }
+    node
+}
+
+pub fn Tree.most_recent_child(t: Tree, id: NodeId) -> Option<NodeId> { t.at(id).mru.get_cloned(0) }
+
+/// Whether there is no window under `id`, not even a dead one.
+pub fn Tree.is_effectively_empty(t: Tree, id: NodeId) -> bool {
+    if t.is_window(id) { return false }
+    for c in t.at(id).children { if !t.is_effectively_empty(c) { return false } }
+    true
+}
+
+pub fn Tree.inhabited_windows(t: Tree, id: NodeId) -> Vec<NodeId> {
+    t.windows(id).filter { w => t.is_inhabited(w) }
+}
+
+/// Which of the two frames of the last layout counts. `Virtual` ignores the inner gaps.
+@derive(Copy, Eq, Show)
+pub enum LayoutRect { Virtual, Physical }
+
+/// The window at `p` according to the last layout. With `fullscreen_covers_all` a
+/// fullscreen window that has the focus is found wherever `p` is.
+pub fn Tree.find_window_recursively(
+    t: Tree, p: common.Point, container: NodeId, rect: LayoutRect, fullscreen_covers_all: bool,
+) -> Option<NodeId> {
+    if fullscreen_covers_all && t.most_recent_window(container) is .Some(w) {
+        if t.at(w).window.fullscreen { return .Some(w) }
+    }
+    let node = container
+    while t.is_tiling(node) {
+        node = match t.at(node).tiling.layout {
+            .Tiles => t.tile_at(p, node, rect)?,
+            .Accordion => t.most_recent_inhabited_child(node)?,
+        }
+    }
+    .Some(node)
+}
+
+priv fn Tree.tile_at(t: Tree, p: common.Point, container: NodeId, which: LayoutRect) -> Option<NodeId> {
+    for c in t.inhabited_children(container) {
+        let n = t.at(c)
+        let rect = match which { .Virtual => n.virtual_rect, .Physical => n.physical_rect }
+        if rect is .Some(r) && r.contains(p) { return .Some(c) }
+    }
+    .None
+}

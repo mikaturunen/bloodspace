@@ -1,0 +1,78 @@
+namespace wm.tests
+
+/// Workspace `a` with a nested tree, window 2 focused, and window 4 floating.
+priv fn world_to_save() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let a = w.workspace_or_create("a")
+    let root = w.root_tiling_container(a)
+    let _ = w.test_add_window(root, wm.TestWindow { id: 1, weight: .Of(3.0) })
+    w.test_add(root, [.VAccordion([.Window(2), .Window(3)])])
+    let _ = w.test_add_window(w.floating_container(a), wm.TestWindow { id: 4 })
+    assert w.focus_window(w.test_window(2))
+    w
+}
+
+/// Registers a window again on workspace `b`, as after unlocking the screen.
+priv fn reappear(mut w: wm.World, id: u64) -> bool needs { wm.FakeCtl } {
+    let window = w.test_add_window(w.test_root("b"), wm.TestWindow { id })
+    w.restore_closed_windows_cache_if_needed(window)
+}
+
+test "windows return to their places after the screen was locked" {
+    provide { wm.FakeMac } {
+        let w = world_to_save()
+        let a = w.workspace_or_create("a")
+        let before = w.layout_description(w.root_tiling_container(a))
+        for id in 1..=4 { w.garbage_collect_window(w.test_window(id), false) }
+        assert w.tree.is_effectively_empty(a)
+        for id in 1..=4 { assert reappear(mut w, id) }
+        assert w.layout_description(w.root_tiling_container(a)) == before
+        assert w.floating_windows(a) == [w.test_window(4)]
+        assert w.tree.at(w.test_window(1)).weight == 3.0
+        assert w.tree.most_recent_window(a) == .Some(w.test_window(2))
+        assert w.is_visible(a)
+        assert w.broken() == .None
+    }
+}
+
+test "the tree is saved before the first window closes and not again" {
+    provide { wm.FakeMac } {
+        let w = world_to_save()
+        w.garbage_collect_window(w.test_window(1), false)
+        assert w.is_in_closed_windows_cache(common.WindowId { raw: 1 })
+        w.garbage_collect_window(w.test_window(3), false)
+        assert w.is_in_closed_windows_cache(common.WindowId { raw: 1 })
+        // A new window makes the saved tree outdated.
+        w.test_add(w.test_root("a"), [.Window(5)])
+        w.garbage_collect_window(w.test_window(4), false)
+        assert !w.is_in_closed_windows_cache(common.WindowId { raw: 1 })
+        assert w.is_in_closed_windows_cache(common.WindowId { raw: 5 })
+        w.reset_closed_windows_cache()
+        assert !w.is_in_closed_windows_cache(common.WindowId { raw: 5 })
+    }
+}
+
+test "unknown windows don't bring back anything" {
+    provide { wm.FakeMac } {
+        let w = world_to_save()
+        w.garbage_collect_window(w.test_window(1), false)
+        assert !reappear(mut w, 9)
+        assert w.tree.node_workspace(w.test_window(9)) == w.workspace("b")
+    }
+}
+
+test "restoring stops at a missing window and keeps the others" {
+    provide { wm.FakeMac } {
+        let w = world_to_save()
+        for id in 1..=3 { w.garbage_collect_window(w.test_window(id), false) }
+        assert reappear(mut w, 3)
+        // Window 1 is missing, so 3 stays where it appeared.
+        assert w.tree.node_workspace(w.test_window(3)) == w.workspace("b")
+        assert reappear(mut w, 1)
+        assert w.layout_description(w.test_root("a")) == .HTiles([.Window(1), .VAccordion([])])
+        assert reappear(mut w, 2)
+        assert w.layout_description(w.test_root("a"))
+            == .HTiles([.Window(1), .VAccordion([.Window(2), .Window(3)])])
+        assert w.broken() == .None
+    }
+}

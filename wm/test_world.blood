@@ -1,0 +1,234 @@
+/// Helpers for tests of the window manager. A port of `testUtil.swift`, `TestWindow.swift` and
+/// `LayoutDescription`. It isn't a test file so that all test files of the package can use it.
+///
+/// ```blood
+/// test "swap" {
+///     provide { wm.FakeMac } {
+///         let w = wm.test_world()
+///         let root = w.test_root("a")
+///         w.test_add(root, [.Window(1), .VTiles([.Window(2), .Window(3)])])
+///         assert w.focus_window(w.test_window(1))
+///         ...
+///         assert w.layout_description(root) == .HTiles([.Window(1), .Window(2)])
+///         assert w.focused_id() == .Some(1)
+///         assert w.broken() == .None
+///     }
+/// }
+/// ```
+///
+/// `test_add_random` makes a random tree, `test_add_window` sets a frame or a weight, `test_set_status` makes a window dead, and
+/// `test_world_on` starts with several monitors.
+namespace wm
+
+pub const TEST_PID: i32 = 0
+
+pub fn test_app() -> RunningApp {
+    RunningApp {
+        pid: TEST_PID
+        bundle_id: .Some("bobko.AeroSpace.test-app")
+        name: .Some("bobko.AeroSpace.test-app")
+        exec_path: .None
+        bundle_path: .None
+        policy: .Regular
+        hidden: false
+    }
+}
+
+/// One 1920x1080 monitor, the focus on the empty workspace `setUpWorkspacesForTests`, no
+/// normalisation and horizontal root containers.
+pub fn test_world() -> World needs { Mac, FakeCtl } { test_world_on([fake_screen(1, 0.0, 1920.0)]) }
+
+pub fn test_world_on(screens: Vec<Screen>) -> World needs { Mac, FakeCtl } {
+    FakeCtl.set_screens(screens)
+    FakeCtl.add_app(test_app())
+    let w = World.new()
+    w.config.flatten_containers = false
+    w.config.opposite_orientation_for_nested = false
+    w.config.root_orientation = .Horizontal
+    w.config.modes.insert("main", Mode {})
+    w.apps.insert(TEST_PID, test_app())
+    w.sync_screens()
+    let ws = w.workspace_or_create("setUpWorkspacesForTests")
+    let _ = w.focus_workspace(ws)
+    w.gc_workspaces()
+    w.last_known_focus = w.focus.clone()
+    w.cause = .Command
+    w
+}
+
+/// The root container of a workspace, which is created if needed.
+pub fn World.test_root(mut w: World, workspace: str) -> NodeId {
+    let ws = w.workspace_or_create(workspace)
+    w.root_tiling_container(ws)
+}
+
+/// A window on the fake macOS as well as in the tree. Its native id is `id`.
+@derive(Copy, Eq, Show)
+pub struct TestWindow {
+    pub id: u64
+    pub weight: Weight = .Of(1.0)
+    /// `.None` as in AeroSpace's tests: macOS doesn't know the window.
+    pub rect: Option<common.Rect> = .None
+}
+
+pub fn World.test_add_window(mut w: World, parent: NodeId, x: TestWindow) -> NodeId needs { FakeCtl } {
+    let native_id = x.id.to_u32()
+    if x.rect is .Some(frame) {
+        let at = NativeWindow { pid: TEST_PID, id: native_id }
+        FakeCtl.add_window(FakeWindow { at, frame, title: "TestWindow(${x.id})" })
+    }
+    let data = WindowData { id: common.WindowId { raw: x.id }, pid: TEST_PID, native_id }
+    w.add_window(data, NewBinding { parent, weight: x.weight })
+}
+
+/// Adds windows and containers with weight 1. Only the cases for windows and tiling containers work.
+pub fn World.test_add(mut w: World, parent: NodeId, children: Vec<LayoutDescription>) needs { FakeCtl } {
+    for c in children {
+        match c {
+            .Window(id) => { let _ = w.test_add_window(parent, TestWindow { id }) }
+            .HTiles(kids) => w.test_add_container(parent, .H, .Tiles, kids),
+            .VTiles(kids) => w.test_add_container(parent, .V, .Tiles, kids),
+            .HAccordion(kids) => w.test_add_container(parent, .H, .Accordion, kids),
+            .VAccordion(kids) => w.test_add_container(parent, .V, .Accordion, kids),
+            _ => { assert false },
+        }
+    }
+}
+
+priv fn World.test_add_container(
+    mut w: World, parent: NodeId, orientation: common.Orientation, layout: Layout,
+    children: Vec<LayoutDescription>,
+) needs { FakeCtl } {
+    let id = w.add_container(parent, TilingData { orientation, layout }, 1.0, .Last)
+    w.test_add(id, children)
+}
+
+/// Adds `count` windows with the ids 1, 2 and so on in random nested containers, for property tests.
+/// Some containers stay empty or get a single child.
+pub fn World.test_add_random(mut w: World, root: NodeId, count: u64, mut t: std.Tape)
+    needs { FakeCtl } {
+    let containers: Vec<NodeId> = [root]
+    for id in 1..=count {
+        if t.pick(2) == 0 {
+            let orientation: common.Orientation = if t.pick(2) == 0 { .H } else { .V }
+            let layout: Layout = if t.pick(3) == 0 { .Accordion } else { .Tiles }
+            let parent = containers[t.pick(containers.len())]
+            containers.push(w.add_container(parent, TilingData { orientation, layout }, 1.0, .Last))
+        }
+        let _ = w.test_add_window(containers[t.pick(containers.len())], TestWindow { id })
+    }
+}
+
+/// The node of a window that has to exist.
+pub fn World.test_window(w: World, id: u64) -> NodeId {
+    let found = w.window(common.WindowId { raw: id })
+    assert found is .Some
+    found ?? w.popups
+}
+
+pub fn World.test_set_status(mut w: World, id: u64, status: WindowStatus) {
+    let window = w.test_window(id)
+    w.tree.edit(window, { mut n => n.window.status = status })
+}
+
+/// The id of the focused window.
+pub fn World.focused_id(mut w: World) -> Option<u64> {
+    let window = w.global_focus().window?
+    .Some(w.window_id(window).raw)
+}
+
+/// The shape of a part of the tree. It prints like AeroSpace's: `h_tiles([window(1), window(2)])`.
+@derive(Eq)
+pub enum LayoutDescription {
+    Workspace(Vec<LayoutDescription>)
+    HTiles(Vec<LayoutDescription>)
+    VTiles(Vec<LayoutDescription>)
+    HAccordion(Vec<LayoutDescription>)
+    VAccordion(Vec<LayoutDescription>)
+    Floating(Vec<LayoutDescription>)
+    Window(u64)
+    Popup
+    Minimized
+    HiddenApps
+    Fullscreen
+    Workspaces
+    Monitor
+}
+
+pub fn World.layout_description(w: World, id: NodeId) -> LayoutDescription {
+    let n = w.tree.at(id)
+    let children = n.children.map { c => w.layout_description(c) }
+    match n.kind {
+        .Window => .Window(n.window.id.raw),
+        .Workspace => .Workspace(children),
+        .Floating => .Floating(children),
+        .Minimized => .Minimized,
+        .Fullscreen => .Fullscreen,
+        .HiddenApps => .HiddenApps,
+        .Popup => .Popup,
+        .Workspaces => .Workspaces,
+        .Monitor => .Monitor,
+        .Tiling => match (n.tiling.orientation, n.tiling.layout) {
+            (.H, .Tiles) => .HTiles(children),
+            (.V, .Tiles) => .VTiles(children),
+            (.H, .Accordion) => .HAccordion(children),
+            (.V, .Accordion) => .VAccordion(children),
+        },
+    }
+}
+
+priv fn shown(name: str, children: Vec<LayoutDescription>) -> str {
+    let texts = children.map { c => c.text() }
+    "$name([${std.text.join(texts, ", ")}])"
+}
+
+pub fn LayoutDescription.text(d: LayoutDescription) -> str {
+    match d {
+        .Workspace(c) => shown("workspace", c),
+        .HTiles(c) => shown("h_tiles", c),
+        .VTiles(c) => shown("v_tiles", c),
+        .HAccordion(c) => shown("h_accordion", c),
+        .VAccordion(c) => shown("v_accordion", c),
+        .Floating(c) => shown("floatingWindowsContainer", c),
+        .Window(id) => "window($id)",
+        .Popup => "macosPopupWindowsContainer",
+        .Minimized => "macosMinimized",
+        .HiddenApps => "macosHiddeAppWindow",
+        .Fullscreen => "macosFullscreen",
+        .Workspaces => "workspacesContainer",
+        .Monitor => "monitor",
+    }
+}
+
+impl std.Show for LayoutDescription {
+    fn show(x: LayoutDescription, mut out: str) { out.push(x.text()) }
+}
+
+/// The first problem in the tree or in what `World` says about it. Assert that it is `.None`.
+pub fn World.broken(w: World) -> Option<str> {
+    if w.tree.broken() is .Some(problem) { return .Some(problem) }
+    for name in w.workspaces.keys() {
+        let ws = w.workspace(name) ?? { continue }
+        if !w.tree.has(ws) { return .Some("workspace $name was removed") }
+        if w.workspace_name(ws) != name { return .Some("workspace $name has another name") }
+        if w.tree.node_monitor(ws) is .None { return .Some("workspace $name has no monitor") }
+    }
+    for id in w.windows.keys() {
+        let window = w.windows.lookup(id) ?? { continue }
+        if !w.tree.has(window) { return .Some("window $id was removed") }
+        if w.window_id(window).raw != id { return .Some("window $id has another id") }
+        if w.tree.at(window).parent is .None { return .Some("window $id isn't bound") }
+    }
+    let visible: Set<str> = Set.new()
+    for m in w.monitors {
+        if !w.tree.has(m.node) { return .Some("monitor ${m.screen.name} was removed") }
+        for ws in w.tree.at(w.tree.at(m.node).children[0]).children {
+            let name = w.workspace_name(ws)
+            if w.workspace(name) != .Some(ws) { return .Some("workspace $name isn't registered") }
+            if w.is_visible(ws) && !visible.insert(name.clone()) {
+                return .Some("$name is visible twice")
+            }
+        }
+    }
+    .None
+}
