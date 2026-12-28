@@ -120,6 +120,11 @@ priv fn read_root_key(mut r: ConfigReader, mut c: Config, e: toml.Entry, at: Con
         "accordion-padding" => {
             if read_int(mut r, v, at) is .Some(n) { c.accordion_padding = n }
         },
+        "single-window-max-width-percent" => {
+            if read_percent_per_monitor(mut r, v, at) is .Some(p) {
+                c.single_window_max_width_percent = p.clone()
+            }
+        },
         "persistent-workspaces" => {
             c.persistent_workspaces = read_persistent_workspaces(mut r, v, at) ?? []
         },
@@ -128,6 +133,7 @@ priv fn read_root_key(mut r: ConfigReader, mut c: Config, e: toml.Entry, at: Con
         },
         "exec" => c.exec_env = read_exec(mut r, v, at),
         "gaps" => c.gaps = read_gaps(mut r, v, at),
+        "active-window-border" => read_active_window_border(mut r, mut c.active_window_border, v, at),
         "focus-follows-mouse" => read_focus_follows_mouse(mut r, mut c, v, at),
         "workspace-to-monitor-force-assignment" => {
             c.workspace_monitors = read_workspace_monitors(mut r, v, at)

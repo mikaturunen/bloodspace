@@ -14,6 +14,8 @@ pub fn World.handle_event(mut w: World, event: MacEvent) needs { Mac } {
         return
     }
     if !w.enabled { return }
+    // Before anything waits for an app.
+    if w.can_move_border(event) { w.update_border() }
     match event {
         .Quit | .Request => {},
         .Menu(action) => w.menu_clicked(action),

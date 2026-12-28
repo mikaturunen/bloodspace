@@ -70,6 +70,24 @@ test "dragging a tile to another monitor inserts it at the mouse" {
     }
 }
 
+test "dropping a tile beside a narrow lone window inserts it on that side" {
+    let cases: Vec<(f64, str)> = [
+        (2000.0, "h_tiles([window(1), window(3)])"),
+        (3700.0, "h_tiles([window(3), window(1)])"),
+    ]
+    for (x, expected) in cases {
+        provide { wm.FakeMac } {
+            let w = desktop()
+            w.config.single_window_max_width_percent = wm.PerMonitor { default: 50 }
+            notify(mut w)
+            assert width(3) == 960.0
+            drag_frame(1, x, { mut r => r.x = 2000.0 })
+            send(mut w, .WindowMoved(of_app_1(1)))
+            assert shape(w, "2") == expected
+        }
+    }
+}
+
 test "a floating window belongs to the monitor under its center" {
     provide { wm.FakeMac } {
         let w = desktop()

@@ -4,7 +4,7 @@ Evidence for and against, collected while Bloodspace was built with Blood 0.0.25
 proof. A point that is just as true of other typed languages says so. Measured on an Apple M5 Max,
 while other builds were running, so times are upper limits.
 
-The app hasn't run live yet, so nothing here says how it feels in daily use.
+The first live run was on 2026-12-28, after this was written, so nothing here says how it feels in daily use.
 
 ## Conclusion
 

@@ -4,23 +4,21 @@ Why Bloodspace is built the way it is. [ARCHITECTURE.md](ARCHITECTURE.md) descri
 words used here. [The last section](#decided-differently-from-the-plan) says where the code differs from the
 [plan](PLAN.md) that it was built from.
 
-## A port, not a new design
+## Users can rely on it
 
-Bloodspace does what AeroSpace does, in the same order, with the same error texts and exit codes. Users can
-switch without learning anything new, and AeroSpace's tests and bug fixes apply here too.
+People put commands, output and exit codes of a window manager into their configs and scripts. So these change only
+on purpose, with their tests and documents, and old names go on working where that costs little.
 
-- Functions are named after AeroSpace's, in snake_case, and the comment at the top of a file names the Swift
-  file it follows. So both sources can be read side by side.
-- A difference needs a reason, and rows in [CONFORMANCE.md](CONFORMANCE.md) and [BEHAVIOR.md](BEHAVIOR.md).
-- Configs for AeroSpace keep working, and so do scripts that read its environment variables.
+The first version was compared with a finished window manager, AeroSpace, file by file
+([CONFORMANCE.md](CONFORMANCE.md)). Comments such as "as in AeroSpace", or with the name of a Swift file, point to that
+comparison. They explain why something is the way it is, and don't bind later versions.
 
 ## One owner for all state
 
 All state is in one `World` value (`wm/world.blood`). The core owns it and passes it to every function that needs
 it. There are no global variables in `wm` and no locks around the model.
 
-AeroSpace has one owner as well, Swift's main actor. But its functions can pause in the middle, and others
-run meanwhile. Here every session runs from start to end, so nothing changes under its feet. The cost: while the
+Every session runs from start to end, so nothing changes under its feet. The cost: while the
 core waits for an app, it does nothing else. The next two decisions deal with that.
 
 ## Asking all apps at once, with a time limit
@@ -78,7 +76,7 @@ The window manager knows macOS only through the services `Mac` and `MacEvents`. 
 
 Decisions belong into `wm`, and the macOS layer only does what it is told. For example, the layer reads the
 attributes of a window, and `window_type` in `wm/window_type.blood` decides whether it floats. That made it
-possible to test the rules against 139 real windows from AeroSpace's collection.
+possible to test the rules against the attributes of 139 real windows.
 
 ## The app is a package of its own
 
@@ -124,8 +122,8 @@ user would have to search for them. So:
   would end the app or a program that it started (`mac/crash.blood`).
 - A layout from before a crash is restored only if the user agrees, because it may have caused the crash.
 
-Whether the watchdog keeps the Accessibility permission after the app's death is untested until the first run on a real
-desktop.
+Whether the watchdog keeps the Accessibility permission after the app's death is still open. The first section of
+[LIVE_RUN.md](LIVE_RUN.md) tests it.
 
 ## One task for all clients
 
@@ -138,13 +136,13 @@ silent or gone holds up neither the others nor the core.
   (`server/instance.blood`). The file stays, because deleting it would allow exactly that.
 - Only the user can open the socket.
 
-## Own names, and AeroSpace's as a fallback
+## Room for a config from AeroSpace
 
-Bloodspace has its own config, socket, bundle id and environment variables, so both apps can be installed. If
-there is no config for Bloodspace, it reads AeroSpace's. Programs that it starts get the variables under both
-names.
+Bloodspace has its own config, socket, bundle id and environment variables. If there is no config for
+Bloodspace, it reads AeroSpace's, and programs that it starts get the variables under both names. That makes
+[switching](SWITCHING.md) easy.
 
-It refuses to start while AeroSpace runs, because both would move the same windows.
+It refuses to start while AeroSpace runs, because both apps would move the same windows.
 
 ## The macOS layer in Blood
 
@@ -166,8 +164,7 @@ The first version of this layer was in Objective-C. It was replaced because the 
   apps that hang or answer late.
 - **Hotkeys through Carbon.** It is the only API that keeps a key away from the app in front without another
   permission.
-- **A private function.** `_AXUIElementGetWindow` gives the id of a window. macOS has no public way, and AeroSpace
-  uses it too. A new macOS could change it.
+- **A private function.** `_AXUIElementGetWindow` gives the id of a window. macOS has no public way. A new macOS could change it.
 - **A separate program for the login item.** An older app wouldn't know an argument for it, and would simply start.
 
 ## Decided differently from the plan
@@ -180,7 +177,7 @@ A reason is given only where a comment, a question or a test records it.
 | Interface to macOS | One service `Mac` | Events have a service of their own, `MacEvents`, and it is the only one of the two that the socket task uses |
 | Late answers | Reads carry a number, and answers with an old number are dropped | There are no numbers. A late answer about an app's windows counts for the next read, because an app that is always too slow would otherwise never get its windows managed (`JobsState.answer_with_late_windows` in `mac/jobs.blood`, [QUESTIONS.md](QUESTIONS.md) Q18). Other late answers are dropped |
 | Clients | Several workers for requests, and subscribers apart from them | One task and one loop for all, so that a slow or silent client holds up neither the others nor the core (`server/sockets.blood`) |
-| Layout after a crash | Design item 8 only restores the windows | The app leaves a layout with the watchdog after each session, and the next start asks whether to restore it, as AeroSpace does ([QUESTIONS.md](QUESTIONS.md) Q10) |
+| Layout after a crash | Design item 8 only restores the windows | The app leaves a layout with the watchdog after each session, and the next start asks whether to restore it ([QUESTIONS.md](QUESTIONS.md) Q10) |
 | Crash and host | Design item 8: an Objective-C program survives a trap of the core and restores the windows | "Phase 6" replaces that: a trap ends the app, and the watchdog restores |
 | Sizes after a crash | Design item 8: the sizes of floating windows | The size that each window had when it was found |
-| `--read-only` | Not described | The layer `ReadOnlyMac` drops the calls that AeroSpace guards with checks ([QUESTIONS.md](QUESTIONS.md) Q14) |
+| `--read-only` | Not described | The layer `ReadOnlyMac` drops the calls that change a window ([QUESTIONS.md](QUESTIONS.md) Q14) |

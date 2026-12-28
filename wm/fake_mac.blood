@@ -93,6 +93,8 @@ pub struct FakeState {
     pub window_is_at: Option<bool> = .Some(true)
     pub ask_to_restore: bool = false
     pub events: Vec<MacEvent> = []
+    pub border: Option<Border> = .None
+    pub border_calls: u64 = 0
 }
 
 pub fn fake_screen(id: u64, x: f64, width: f64) -> Screen {
@@ -125,6 +127,9 @@ pub shareable service FakeCtl {
     fn focus(w: Option<NativeWindow>)
     fn set_now(ms: u64)
     fn tray() -> Tray
+    fn border() -> Option<Border>
+    /// How often the border was set.
+    fn border_calls() -> u64
     fn hotkeys() -> Vec<Hotkey>
     fn window(w: NativeWindow) -> Option<FakeWindow>
     /// Replaces a window with the same id.
@@ -342,6 +347,14 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         let _ = has_warnings
         st.with_mutex { mut s => s.log.push("message $title: $body") }
     }
+    fn set_border(border: Option<Border>) {
+        st.with_mutex { mut s =>
+            s.border = border.clone()
+            s.border_calls += 1
+        }
+    }
+    fn border() -> Option<Border> { st.with_mutex { mut s => s.border.clone() } }
+    fn border_calls() -> u64 { st.with_mutex { mut s => s.border_calls } }
     fn set_tray(tray: Tray) { st.with_mutex { mut s => s.tray = tray.clone() } }
     fn set_start_at_login(on: bool) { st.with_mutex { mut s => s.log.push("start-at-login $on") } }
     fn last_spawn_env() -> Map<str, str> { st.with_mutex { mut s => s.last_spawn_env.clone() } }

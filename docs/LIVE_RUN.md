@@ -50,6 +50,10 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] `close`, `close --quit-if-last-window`, `fullscreen`, `macos-native-fullscreen`, `macos-native-minimize`.
 - [ ] `bloodspace debug-windows`, run twice.
 
+- [ ] The frame around the active window: with two windows, after a focus change, while a tile is dragged and resized, with a menu open over
+      it, with and without gaps, on a second monitor, in Mission Control and while switching Spaces. It is gone with one window.
+- [ ] `focus-follows-mouse` with the mouse over the frame.
+
 ## 4. Keyboard and mouse
 
 - [ ] Shortcuts with each modifier: alt, ctrl, cmd, shift. Also while a menu is open.

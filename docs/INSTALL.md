@@ -3,8 +3,8 @@
 Bloodspace moves and resizes every window on your desktop as soon as it starts. Read
 [the first start](#the-first-start) before you open it. There is no download: you build it yourself.
 
-**It hasn't run on a real desktop yet.** The tests use a simulated macOS. The parts that talk to macOS, such
-as moving real windows, shortcuts, the menu, the permission and starting at login, are untested. Save
+**It is new on real desktops.** The tests use a simulated macOS. The parts that talk to macOS, such as moving
+real windows, shortcuts, the menu, the permission and starting at login, have hardly been used yet. Save
 your work before the first start.
 
 ## What you need
@@ -50,10 +50,10 @@ Try Bloodspace step by step the first time. Take ten minutes, and have only a fe
 **Before you start**
 
 1. Save your work.
-2. Quit AeroSpace and any other window manager. Bloodspace refuses to start while AeroSpace runs.
+2. Quit any other window manager.
 3. Close all windows except two or three simple ones, such as Finder, Notes and a terminal.
-4. If you have an AeroSpace config, Bloodspace uses it, unless you have a Bloodspace config too. For the
-   first try you may prefer the built-in one: move `~/.aerospace.toml` away for now.
+4. If you used AeroSpace, read [SWITCHING.md](SWITCHING.md). Bloodspace uses its config if you have no other. For
+   the first try you may prefer the built-in one: move `~/.aerospace.toml` away for now.
 5. Keep a terminal open, and know [how to stop](#how-to-stop-it).
 
 **Step 1: without moving windows**
@@ -87,7 +87,7 @@ open "$HOME/Applications/Bloodspace.app"
 
 1. The windows should fill the screen side by side. With more than three windows you get an accordion
    instead, where one window covers most of the others.
-2. Press alt-h and alt-l. The focus should move left and right.
+2. Press alt-h and alt-l. `alt` is the Option key (⌥), so hold ⌥ and press H. The focus should move left and right.
 3. Press alt-shift-l. The window should change places with the one to its right.
 4. Press alt-2. The windows should disappear, because workspace 2 is empty. Press alt-1 to get them back.
 5. Run `bloodspace enable off`. Bloodspace should leave the windows alone. `bloodspace enable on` arranges

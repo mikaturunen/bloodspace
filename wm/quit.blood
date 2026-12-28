@@ -4,6 +4,7 @@ namespace wm
 /// Brings all windows back to the middle of the screen, also those that were hidden in a corner, and
 /// saves the layout for the next start. `is_die` is for a crash.
 pub fn World.shut_down(mut w: World, user: str, is_die: bool) needs { Mac } {
+    w.remove_border()
     w.sync_screens()
     let windows = w.windows.values()
     let rects = (try w.ax_rects(windows, .Uninterrupted)).ok() ?? []

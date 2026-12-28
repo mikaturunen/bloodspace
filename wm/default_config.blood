@@ -32,6 +32,11 @@ enable-normalization-opposite-orientation-for-nested-containers = true
 # You can set 0 to disable the padding feature
 accordion-padding = 30
 
+# The width of a window that is alone on its workspace, in percent. It is centered.
+# Useful for very wide monitors. 100 means the full width.
+# Per monitor: single-window-max-width-percent = [{ monitor.'built-in' = 100 }, 66]
+single-window-max-width-percent = 100
+
 # Possible values: tiles|accordion
 default-root-container-layout = 'tiles'
 
@@ -85,6 +90,12 @@ gaps.outer.left =       0
 gaps.outer.bottom =     0
 gaps.outer.top =        0
 gaps.outer.right =      0
+
+# A frame around the active window, when it shares its workspace with other windows
+# The color is '#rrggbb', or '#rrggbbaa' with an opacity. The width is in points, from 1 to 20.
+active-window-border.enabled = true
+active-window-border.color = '#c8102e'
+active-window-border.width = 4
 
 # 'main' binding mode declaration
 # See: https://nikitabobko.github.io/AeroSpace/guide#binding-modes

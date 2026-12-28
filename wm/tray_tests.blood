@@ -65,6 +65,15 @@ test "the menu lists apps, or the monitor of an empty workspace" {
     }
 }
 
+test "with one monitor the menu doesn't name it" {
+    provide { wm.FakeMac } {
+        open_window(1, 10)
+        let w = booted("")
+        assert request(mut w, "workspace 5") == 0
+        assert menu(w) == ["1 - App1", "5"]
+    }
+}
+
 test "secure input is shown only if there are hotkeys" {
     provide { wm.FakeMac } {
         wm.FakeCtl.set_secure_input(true)

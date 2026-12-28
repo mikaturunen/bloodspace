@@ -9,6 +9,8 @@ pub layer ReadOnlyMac: Mac needs { Mac } {
     fn set_native_fullscreen(w: NativeWindow, on: bool) { let _ = (w, on) }
     fn set_native_minimized(w: NativeWindow, on: bool) { let _ = (w, on) }
     fn close_window(w: NativeWindow) { let _ = w }
+    // The focus of the model isn't the one that the user sees.
+    fn set_border(border: Option<Border>) { let _ = border }
     fn focus_window(w: NativeWindow, app_only: bool) { let _ = (w, app_only) }
     ..
 }

@@ -69,7 +69,9 @@ priv fn World.tiling_place(mut w: World, window: NodeId, center: common.Point, w
 
 priv fn World.tile_under(w: World, center: common.Point, ws: NodeId, root: NodeId) -> Option<NodeId> {
     let inside = center.coerce(w.padded_rect(w.monitor_of_workspace(ws)))?
-    w.tree.find_window_recursively(inside, root, .Virtual, false)
+    let under = w.tree.find_window_recursively(inside, root, .Virtual, false)
+    // A lone window can be narrower than its workspace.
+    if under is .Some(_) { under } else { w.tree.lone_window(root) }
 }
 
 pub fn World.restore_floating_windows(mut w: World, floating: Vec<FloatingWindow>, ws: NodeId) {

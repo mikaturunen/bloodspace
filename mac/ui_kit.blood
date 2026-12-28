@@ -54,6 +54,7 @@ pub shareable extern service UiKit {
     @c_symbol("bl_ui_draw_label") priv fn on_draw_label() -> std.ffi.CFn<fn(Block) -> bool>
     @c_symbol("bl_ui_action") priv fn on_action() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
     @c_symbol("bl_ui_draw_volume") priv fn on_draw_volume() -> std.ffi.CFn<fn(Obj, Sel) -> ()>
+    @c_symbol("bl_ui_draw_border") priv fn on_draw_border() -> std.ffi.CFn<fn(Obj, Sel) -> ()>
     @c_symbol("bl_ui_draw_badge") priv fn on_draw_badge() -> std.ffi.CFn<fn(Obj, Sel) -> ()>
     @c_symbol("bl_ui_click_badge") priv fn on_click_badge() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
     @c_symbol("bl_ui_accept_first_click") priv fn on_first_click() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> bool>
@@ -191,6 +192,9 @@ pub shareable extern service UiKit {
     @objc("makeFirstResponder:") priv fn focus(w: Obj, view: Obj) -> bool
     @objc("makeKeyAndOrderFront:") priv fn show_window(w: Obj, sender: Option<Obj>)
     @objc("orderFrontRegardless") priv fn show_panel(w: Obj)
+    @objc("orderOut:") priv fn hide_window(w: Obj, sender: Option<Obj>)
+    @objc("orderWindow:relativeTo:") priv fn order_window(w: Obj, place: i64, other: i64)
+    @objc("setIgnoresMouseEvents:") priv fn set_ignores_mouse(w: Obj, on: bool)
     @objc("isVisible") priv fn is_visible(w: Obj) -> bool
     @objc("center") priv fn center(w: Obj)
     @objc("close") priv fn close(w: Obj)
@@ -206,6 +210,8 @@ pub shareable extern service UiKit {
     @objc("timerWithTimeInterval:target:selector:userInfo:repeats:")
     priv fn make_timer(c: Class, seconds: f64, target: Obj, method: Sel, info: Option<Obj>, repeats: bool) -> Obj
     @objc("invalidate") priv fn stop_timer(timer: Obj)
+    @objc_class("NSEvent") priv fn ns_event() -> Class
+    @objc("pressedMouseButtons") priv fn pressed_buttons(c: Class) -> u64
     @objc_class("NSRunLoop") priv fn ns_run_loop() -> Class
     @objc("mainRunLoop") priv fn main_run_loop(c: Class) -> Obj
     @objc("addTimer:forMode:") priv fn add_timer(run_loop: Obj, timer: Obj, mode: Obj)
@@ -214,6 +220,7 @@ pub shareable extern service UiKit {
     @objc("initWithFrame:") priv fn init_view(o: Obj, move r: UiRect) -> Obj
     @objc("bounds") priv fn bounds(view: Obj) -> UiRect
     @objc("window") priv fn window_of(view: Obj) -> Option<Obj>
+    @objc("colorWithSRGBRed:green:blue:alpha:") priv fn rgb(c: Class, red: f64, green: f64, blue: f64, alpha: f64) -> Obj
     @objc("setNeedsDisplay:") priv fn set_needs_display(view: Obj, on: bool)
     @objc("setHidden:") priv fn set_hidden(view: Obj, on: bool)
     @objc("addSubview:") priv fn add_subview(view: Obj, child: Obj)
@@ -315,6 +322,11 @@ pub shareable extern service UiKit {
     priv fn registry_root(port: u32) -> u32 = "IORegistryGetRootEntry"
     priv fn registry_value(entry: u32, key: Obj, allocator: u64, options: u32) -> Option<Obj> = "IORegistryEntryCreateCFProperty"
     priv fn release_entry(entry: u32) -> i32 = "IOObjectRelease"
+    priv fn window_info(options: u32, id: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    @c_symbol("kCGWindowBounds") priv fn window_bounds_key() -> std.ffi.Ptr<u8>
+    @c_symbol("kCGWindowLayer") priv fn window_layer_key() -> std.ffi.Ptr<u8>
+    @c_symbol("kCGWindowIsOnscreen") priv fn window_on_screen_key() -> std.ffi.Ptr<u8>
+    priv fn rect_from(dictionary: Obj, mut to: UiRect) -> bool = "CGRectMakeWithDictionaryRepresentation"
     priv fn proc_name(pid: i32, mut name: [u8]) -> i32 = "proc_name"
 }
 

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Checks that this branch still typechecks once it is merged with another one (default: port).
+# Checks that this branch still typechecks once it is merged with another one (default: main).
 # Two branches can each be fine and still define the same name. Run it before handing a branch over.
 # Only looks at commits, and changes neither branch.
 set -eu
-other=${1:-port}
+other=${1:-main}
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 export PATH="$HOME/.blood/bin:$PATH"

@@ -211,6 +211,15 @@ pub shareable service MacEvents {
 @derive(Eq, Show)
 pub enum FileText { Text(str), Missing, Unreadable(str) }
 
+/// The frame that marks the active window.
+@derive(Eq, Show)
+pub struct Border {
+    pub window: NativeWindow
+    pub look: ActiveWindowBorder
+    /// The frame has to stay visible on one of these.
+    pub screens: Vec<Screen>
+}
+
 pub shareable service Mac {
     fn screens() -> Vec<Screen>
     fn screens_have_separate_spaces() -> bool
@@ -281,4 +290,7 @@ pub shareable service Mac {
     /// The lock badge that explains why hotkeys don't work. Showing it twice does nothing.
     fn show_secure_input(on: bool)
     fn set_start_at_login(on: bool)
+    /// Draws a frame around a window instead of the last one, or none. It follows the window while that moves
+    /// and disappears with it. The same border again means that the window may have moved.
+    fn set_border(border: Option<Border>)
 }

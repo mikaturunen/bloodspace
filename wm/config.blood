@@ -15,6 +15,16 @@ pub struct Gaps {
     pub outer_right: PerMonitor<i64> = PerMonitor { default: 0 }
 }
 
+/// The frame around the active window.
+@derive(Copy, Eq, Show)
+pub struct ActiveWindowBorder {
+    pub enabled: bool = true
+    /// Red, green, blue and opacity, one byte each from the highest.
+    pub color: u32 = 0xc8102eff
+    /// In points, from 1 to 20.
+    pub width: i64 = 4
+}
+
 @derive(Eq, Show)
 pub struct HotkeyBinding {
     pub hotkey: Hotkey
@@ -63,6 +73,8 @@ pub struct Config {
     pub auto_reload: bool = false
     pub unhide_hidden_apps: bool = false
     pub accordion_padding: i64 = 30
+    /// The width of a tile that is alone on its workspace, from 1 to 100.
+    pub single_window_max_width_percent: PerMonitor<i64> = PerMonitor { default: 100 }
     /// In the order of the config, without duplicates.
     pub persistent_workspaces: Vec<str> = []
     pub exec_on_workspace_change: Vec<str> = []
@@ -74,6 +86,7 @@ pub struct Config {
     pub on_mode_changed: Shell<common.Cmd> = .Empty
     pub on_window_detected: Vec<WindowDetectedCallback> = []
     pub gaps: Gaps = Gaps {}
+    pub active_window_border: ActiveWindowBorder = ActiveWindowBorder {}
     pub workspace_monitors: Map<str, Vec<common.MonitorDescription>> = Map.new()
     pub modes: Map<str, Mode> = Map.new()
 }

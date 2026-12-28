@@ -98,6 +98,23 @@ test "focus sees a floating window next to the tile under its center" {
     }
 }
 
+test "focus finds floating windows on both sides of a narrow lone window" {
+    let cases: Vec<(f64, str, str)> = [(10.0, "left", "right"), (1700.0, "right", "left")]
+    for (x, there, back) in cases {
+        provide { wm.FakeMac } {
+            let w = world_with([.Window(1)], 1)
+            w.config.single_window_max_width_percent = wm.PerMonitor { default: 50 }
+            let a = w.workspace_or_create("a")
+            let laid_out = try w.layout_workspace(a)
+            assert laid_out is .Ok
+            let _ = w.test_add_window(w.floating_container(a), wm.TestWindow { id: 3, rect: square(x, 500.0) })
+            assert w.focus_window(w.test_window(1))
+            assert_focus_after(mut w, "focus $there", 3)
+            assert_focus_after(mut w, "focus $back", 1)
+        }
+    }
+}
+
 test "focus can ignore floating windows" {
     provide { wm.FakeMac } {
         let w = world_with_floating(700.0)

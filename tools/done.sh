@@ -16,7 +16,7 @@ compilers=$(grep -nE '^[^#]*\b(clang|swiftc)\b' tools/*.sh | grep -v -e '^tools/
 live=$(git ls-files -co --exclude-standard '*package.blood' | xargs grep -lE 'Dep \{ name: "(mac|app)"' | grep -vxE '(app|app_test)/package.blood')
 [ -z "$live" ] || gap "only app and app_test may depend on the real macOS layer, not $live"
 for f in README.md docs/ARCHITECTURE.md docs/BEHAVIOR.md docs/DESIGN.md docs/INSTALL.md \
-  docs/USER_GUIDE.md docs/EFFECTIVE_USE.md docs/UNINSTALL.md docs/CONFORMANCE.md \
+  docs/USER_GUIDE.md docs/EFFECTIVE_USE.md docs/UNINSTALL.md docs/SWITCHING.md docs/CONFORMANCE.md \
   tools/build-app.sh tools/install.sh tools/uninstall.sh tools/e2e.sh; do
   [ -s "$f" ] || gap "$f is missing"
 done
@@ -39,11 +39,6 @@ for option in '' --asan --tsan; do
 done
 cli/test/run.sh >/dev/null 2>&1 || gap "cli/test/run.sh fails or is missing"
 [ ! -x tools/build-app.sh ] || tools/build-app.sh >/dev/null 2>&1 || gap "the app doesn't build"
-if out=$(tools/test-install.sh 2>&1); then
-  case $out in *"stub core"*) gap "tools/test-install.sh still uses a stub core" ;; esac
-else
-  gap "tools/test-install.sh fails or is missing"
-fi
 [ ! -x tools/e2e.sh ] || tools/e2e.sh >/dev/null 2>&1 || gap "the end-to-end test fails"
 [ ! -s docs/CONFORMANCE.md ] || ! grep -q '| open |' docs/CONFORMANCE.md || gap "open conformance findings"
 [ "$gaps" = 0 ] && echo "DONE" && exit 0

@@ -4,12 +4,9 @@ This is about setting Bloodspace up well and working with it every day. For the 
 workspace and container, see the [concepts](USER_GUIDE.md#concepts). If you haven't started Bloodspace yet,
 begin with [INSTALL.md](INSTALL.md).
 
-Some tips and examples come from AeroSpace's documentation, Copyright (c) 2023 Nikita Bobko, under the MIT
-license. See [LICENSE](../LICENSE).
-
 ## The first day
 
-Learn five things and leave the rest for later:
+Learn five things and leave the rest for later. `alt` is the Option key (⌥) of a Mac keyboard:
 
 | Shortcut | What it does |
 |---|---|
@@ -61,7 +58,7 @@ Good first changes:
 - **Turn on "Group windows by application"** in System Settings > Desktop & Dock if you use Mission Control.
   Without it, the windows there are very small.
 - **Consider turning off "Displays have separate Spaces"** in the same place if the focus jumps to wrong
-  windows. AeroSpace's users report fewer problems without it. The price: when one monitor is in macOS's
+  windows. The price: when one monitor is in macOS's
   fullscreen, the others are black, and only the main monitor has a menu bar. You have to log out for the
   change to work.
 
@@ -160,6 +157,17 @@ default-root-container-layout = 'accordion'
 accordion-padding = 30
 ```
 
+### On a very wide screen
+
+A single window fills the whole screen, which is too wide to read on a large monitor. This keeps it in the middle, at two
+thirds of the width, and leaves the MacBook's own screen as it is:
+
+```toml
+single-window-max-width-percent = [{ monitor.'built-in' = 100 }, 66]
+```
+
+Two or more windows use the full width. If one window needs it for a moment, use [`fullscreen`](USER_GUIDE.md#fullscreen).
+
 ## Several monitors
 
 First [arrange the monitors](USER_GUIDE.md#monitors) so that each has a free bottom corner.
@@ -200,39 +208,6 @@ alt-shift-l = 'move --boundaries all-monitors-outer-frame right'
 
 `alt-shift-tab` moves the whole workspace to the next monitor.
 
-## If you come from AeroSpace
-
-**What stays the same.** The commands, their flags and output, the config format and the built-in shortcuts.
-Your AeroSpace config works as it is: Bloodspace uses it as long as you have no
-[config of its own](USER_GUIDE.md#configuration).
-
-**How to switch**
-
-1. Quit AeroSpace, and turn off its start at login (`start-at-login = false`). The two can't run at once.
-2. Follow [the first start](INSTALL.md#the-first-start).
-3. Copy the config when you want to change it for Bloodspace only:
-
-   ```sh
-   cp ~/.aerospace.toml ~/.bloodspace.toml
-   ```
-
-4. In scripts and in the config, replace the program name `aerospace` with `bloodspace`. The client of
-   AeroSpace can't talk to Bloodspace.
-
-**What differs**
-
-| | AeroSpace | Bloodspace |
-|---|---|---|
-| Command | `aerospace` | `bloodspace` |
-| Config | `~/.aerospace.toml` | `~/.bloodspace.toml`, then AeroSpace's |
-| Environment variables | `AEROSPACE_WINDOW_ID` and others | `BLOODSPACE_WINDOW_ID` and others, and AeroSpace's names too |
-| Installation | Homebrew | [From source](INSTALL.md) |
-
-Tools that call `aerospace` or connect to its socket, such as status bars, need the new name and
-[the new socket](USER_GUIDE.md#socket-protocol). [BEHAVIOR.md](BEHAVIOR.md) lists the smaller differences.
-
-**To go back,** quit Bloodspace and start AeroSpace. Your AeroSpace config is unchanged.
-
 ## More ideas
 
 - Drag a window by any part of it with ctrl-cmd. Log out after this command:
@@ -253,7 +228,3 @@ Tools that call `aerospace` or connect to its socket, such as status bars, need 
   [mode.main.binding]
   alt-shift-s = 'exec-and-forget screencapture -i -c'
   ```
-
-- Tools around AeroSpace, such as status bars and window borders, are listed in
-  [AeroSpace's goodies](https://nikitabobko.github.io/AeroSpace/goodies). Bloodspace hasn't been tried with
-  them.

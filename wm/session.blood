@@ -27,8 +27,11 @@ pub fn World.light_session<T>(mut w: World, cause: Cause, body: (mut World) -> T
     let after = w.global_focus().window
     w.update_tray()
     w.update_secure_input()
+    // Now, because the layout can wait for a slow app, and again when the windows have their places.
+    if !reduced || before != after { w.update_border() }
     let placed = reduced || (try w.layout_workspaces()).is_ok()
     if before != after && after is .Some(window) { w.native_focus(window) }
+    if !reduced { w.update_border() }
     // If a waiting command cancelled the layout, the refresh starts with it.
     if !reduced { w.schedule_refresh(cause, !placed) }
     w.end_session()
@@ -73,9 +76,11 @@ priv fn World.refresh(mut w: World) needs { Mac } fails { Cancelled } {
     w.begin_session(w.refresh_cause.clone())
     let native = w.native_focused_window(.Cancellable)?
     w.take_native_focus(native)
+    w.update_border()
     if w.refresh_layouts_first { w.layout_workspaces()? }
     w.compare_with_macos(.Cancellable)?
     w.layout_workspaces()?
+    w.update_border()
 }
 
 /// The refresh at the start. It moves no windows and can't be interrupted, so that all windows count
@@ -90,6 +95,7 @@ pub fn World.first_refresh(mut w: World) needs { Mac } fails { Cancelled } {
 priv fn World.compare_with_macos(mut w: World, mode: ReadMode) needs { Mac } fails { Cancelled } {
     w.refresh_model()
     w.refresh_windows(mode)?
+    w.update_border()
     w.gc_monitors()
     w.update_tray()
     w.update_secure_input()

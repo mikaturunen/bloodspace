@@ -1,0 +1,164 @@
+namespace wm.tests
+
+/// The native id of the window with the frame.
+priv fn framed() -> Option<u32> needs { wm.FakeCtl } {
+    .Some(wm.FakeCtl.border()?.window.id)
+}
+
+test "the active window has a frame when it shares its workspace" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        let w = booted("")
+        assert framed() == .None
+        open_window(1, 2)
+        send(mut w, .Notification("test"))
+        assert framed() == .Some(2)
+        assert request(mut w, "focus left") == 0
+        assert framed() == .Some(1)
+        wm.FakeCtl.remove_window(wm.NativeWindow { pid: 1, id: 2 })
+        send(mut w, .Notification("test"))
+        assert framed() == .None
+    }
+}
+
+test "the frame follows the workspace" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(1, 2)
+        let w = booted("")
+        assert framed() == .Some(2)
+        assert request(mut w, "workspace 9") == 0
+        assert framed() == .None
+        assert request(mut w, "workspace 1") == 0
+        assert framed() == .Some(2)
+        // Each window is alone now.
+        assert request(mut w, "move-node-to-workspace 9") == 0
+        assert framed() == .None
+        assert request(mut w, "workspace 9") == 0
+        assert framed() == .None
+    }
+}
+
+test "tiles and floating windows count together" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(1, 2)
+        let w = booted("")
+        assert request(mut w, "layout floating") == 0
+        assert framed() == .Some(2)
+        assert request(mut w, "focus --window-id 1") == 0
+        assert framed() == .Some(1)
+    }
+}
+
+test "windows that the user can't see don't count" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(2, 2)
+        let w = booted("")
+        assert framed() == .Some(2)
+        // On another macOS Space, or a tab in the background.
+        w.test_set_status(1, .Invisible)
+        w.update_border()
+        assert framed() == .None
+        w.test_set_status(1, .Alive)
+        w.update_border()
+        assert framed() == .Some(2)
+        assert request(mut w, "macos-native-minimize --window-id 1") == 0
+        send(mut w, .Notification("test"))
+        assert framed() == .None
+    }
+}
+
+test "a window that covers the others has no frame" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(1, 2)
+        let w = booted("")
+        assert request(mut w, "fullscreen") == 0
+        assert framed() == .None
+        assert request(mut w, "fullscreen") == 0
+        assert framed() == .Some(2)
+    }
+}
+
+test "the config decides about the frame" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(1, 2)
+        let w = booted("active-window-border = { color = '#00ff0080', width = 2 }")
+        assert wm.FakeCtl.border() == .Some(wm.Border {
+            window: wm.NativeWindow { pid: 1, id: 2 }
+            look: wm.ActiveWindowBorder { enabled: true, color: 0x00ff0080, width: 2 }
+            screens: w.screens.clone()
+        })
+        wm.FakeCtl.set_file("/home/.bloodspace.toml", .Some("active-window-border.enabled = false"))
+        assert request(mut w, "reload-config") == 0
+        assert framed() == .None
+        wm.FakeCtl.set_file("/home/.bloodspace.toml", .Some("gaps.inner.horizontal = 1"))
+        assert request(mut w, "reload-config") == 0
+        assert framed() == .Some(2)
+    }
+}
+
+test "no frame while disabled and after quitting" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(1, 2)
+        let w = booted("")
+        assert request(mut w, "enable off") == 0
+        assert framed() == .None
+        assert request(mut w, "enable on") == 0
+        assert framed() == .Some(2)
+        w.shut_down("me", false)
+        assert framed() == .None
+    }
+}
+
+test "only what can move the frame looks at it again" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(1, 2)
+        let w = booted("")
+        let calls = wm.FakeCtl.border_calls()
+        w.handle_event(.MouseMoved)
+        w.handle_event(.WindowMoved(wm.NativeWindow { pid: 1, id: 1 }))
+        assert wm.FakeCtl.border_calls() == calls
+        w.handle_event(.WindowMoved(wm.NativeWindow { pid: 1, id: 2 }))
+        assert wm.FakeCtl.border_calls() == calls + 1
+        // Before the apps have answered.
+        w.handle_event(.Notification("AXUIElementDestroyed"))
+        assert wm.FakeCtl.border_calls() == calls + 2
+    }
+}
+
+test "the read-only mode shows no frame" {
+    provide { wm.FakeMac } {
+        provide { wm.ReadOnlyMac } {
+            open_window(1, 1)
+            open_window(1, 2)
+            let w = booted("")
+            assert request(mut w, "focus left") == 0
+            assert framed() == .None && wm.FakeCtl.border_calls() == 0
+        }
+    }
+}
+
+test "settings of the frame" {
+    let look = config_of("").config.active_window_border
+    assert look == wm.ActiveWindowBorder { enabled: true, color: 0xc8102eff, width: 4 }
+    assert config_of("active-window-border.color = '#C8102E'").config.active_window_border == look
+    assert errors_of("active-window-border = {}") == ["[ERROR] active-window-border: empty table is not allowed here"]
+    assert errors_of("active-window-border.colour = 1") == ["[ERROR] active-window-border.colour: Unknown key"]
+    for n in ["0", "21", "-1"] {
+        assert errors_of("active-window-border.width = $n")
+            == ["[ERROR] active-window-border.width: Must be in [1, 20] range, but is $n"]
+    }
+    for bad in ["red", "", "#", "#fff", "c8102e00", "#c8102", "#c8102g", "#c8102e0", "#ääa"] {
+        let p = config_of("active-window-border.color = '$bad'")
+        assert p.error_texts() == [
+            "[ERROR] active-window-border.color: Can't parse color '$bad'. Write it as '#rrggbb' or '#rrggbbaa', such as '#c8102e'",
+        ]
+        assert p.config.active_window_border == look
+    }
+}

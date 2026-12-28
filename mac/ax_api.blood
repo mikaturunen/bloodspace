@@ -18,6 +18,9 @@ pub shareable extern service AxApi {
     /// Private, but there is no public way from an element to its window id. AeroSpace uses it too.
     priv fn window_id(e: Obj, mut id: u32) -> i32 = "_AXUIElementGetWindow"
 
+    /// These two ask nobody.
+    priv fn pid_of(e: Obj, mut pid: i32) -> i32 = "AXUIElementGetPid"
+    priv fn own_pid() -> i32 = "getpid"
     priv fn type_of(o: Obj) -> u64 = "CFGetTypeID"
     priv fn element_type() -> u64 = "AXUIElementGetTypeID"
     priv fn value_type() -> u64 = "AXValueGetTypeID"

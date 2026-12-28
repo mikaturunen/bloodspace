@@ -1,0 +1,50 @@
+/// Which window has the frame of the active window.
+namespace wm
+
+/// Tells macOS which window has the frame, or that it may have moved.
+pub fn World.update_border(mut w: World) needs { Mac } {
+    let border = w.wanted_border()
+    if border is .None && w.border is .None { return }
+    Mac.set_border(border)
+    w.border = border.clone()
+}
+
+pub fn World.remove_border(mut w: World) needs { Mac } {
+    if w.border is .None { return }
+    Mac.set_border(.None)
+    w.border = .None
+}
+
+/// Only where it tells something: a window that is alone, or that covers the others, has no frame.
+priv fn World.wanted_border(mut w: World) -> Option<Border> {
+    let look = w.config.active_window_border
+    if !w.enabled || !look.enabled { return .None }
+    let focus = w.global_focus()
+    let window = focus.window?
+    if w.tree.parent_kind(window) == .Some(.Tiling) && w.tree.at(window).window.fullscreen { return .None }
+    let shown = w.windows_on_screen(focus.workspace)
+    if shown.len() < 2 || !shown.contains(window) { return .None }
+    .Some(Border { window: w.native_window(window), look, screens: w.screens.clone() })
+}
+
+/// The tiles and floating windows of a workspace, without those that are minimized, hidden, in native
+/// fullscreen or on another Space.
+priv fn World.windows_on_screen(mut w: World, ws: NodeId) -> Vec<NodeId> {
+    let tiles = w.root_tiling_container(ws)
+    let floating = w.floating_container(ws)
+    let out = w.tree.inhabited_windows(tiles)
+    out.append_move(w.tree.inhabited_windows(floating))
+    out
+}
+
+/// The mouse moves all the time, and so do other windows during a layout.
+pub fn World.can_move_border(w: World, event: MacEvent) -> bool {
+    match event {
+        .MouseMoved => false,
+        .WindowMoved(window) | .WindowResized(window) => match w.border {
+            .Some(b) => b.window == window,
+            .None => false,
+        },
+        _ => true,
+    }
+}

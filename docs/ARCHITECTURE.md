@@ -16,7 +16,7 @@ Some words in the code:
 | core | The one thread that owns all state and makes all decisions |
 | `World` | All state of the window manager, in one value (`wm/world.blood`) |
 | session | One run of the core that handles a command or an event from start to end |
-| refresh | A session that asks all apps which windows they have. AeroSpace calls it a heavy session |
+| refresh | A session that asks all apps which windows they have. |
 | service, layer | In Blood, a service is an interface to the outside, and a layer is an implementation of it. A function that uses a service says so with `needs` |
 | macOS layer | The package `mac`, which talks to the real macOS |
 | host | The part of the app that owns the main thread. It starts the core and ends the app |
@@ -53,7 +53,7 @@ Only `app` and `app_test` depend on `mac`, and `app_test` moves no window. So no
 
 There are two implementations: `mac.Live` in `mac/live.blood` for the real macOS, and `FakeMac` in
 `wm/fake_mac.blood` for tests. `ReadOnlyMac` in `wm/read_only.blood` wraps either of them for the option
-`--read-only` and drops the calls that move, close, minimize or focus a window.
+`--read-only` and drops the calls that move, close, minimize or focus a window, or draw the frame around it.
 
 macOS never calls into the core. Whatever happens becomes an event in the queue, and the core takes the
 events out one at a time.
@@ -153,7 +153,7 @@ step                             server/session.blood     takes KeyPressed out o
 2. Ask which window has the focus of macOS, and follow it.
 3. Clean up the model with `World.refresh_model`. This also runs the focus callbacks.
 4. Run the command, and clean up again.
-5. Update the menu bar, move the windows, and give the focus to the right window.
+5. Update the menu bar and the frame around the active window, move the windows, and give the focus to the right window.
 6. Ask for a refresh, and keep a copy of the layout for a crash.
 
 A focus that follows the mouse needs neither the layout nor the refresh.
@@ -163,6 +163,11 @@ A command from the client gets there on another way. The client reads its argume
 (`Connection.next_work` in `server/connection.blood`), puts it into the `Link` and posts `MacEvent.Request`.
 `run_request` in `server/session.blood` parses the arguments again, and `World.run_request` in
 `wm/session.blood` runs the command. The answer goes back through the `Link`.
+
+The core only decides which window has the frame (`World.wanted_border` in `wm/border.blood`). Where the window is, the main thread
+asks the window server (`ui_place_border` in `mac/ui_border.blood`), because apps move their windows later than they are told
+to and round the size. `Mac.set_border` with the same window means "look again", and starts a timer that ends half a second after
+the last change.
 
 ## A refresh, and how it is interrupted
 
@@ -270,19 +275,19 @@ From the narrowest to the widest:
 
 | Layer | Where | What it covers |
 |---|---|---|
-| Unit tests | `*_tests.blood` next to the code | Single functions and commands, most of them on `FakeMac`. Many are ports of AeroSpace's tests and have their names |
+| Unit tests | `*_tests.blood` next to the code | Single functions and commands, most of them on `FakeMac`. |
 | Property tests | in the same files | Rules for random input, such as "any sequence of commands keeps the tree whole" in `wm/commands/shared_tests.blood` |
-| Window types | `wm/testdata/ax_dumps_tests.blood` | Real windows that were reported to AeroSpace. `tools/ax-dumps-convert.py` makes this file |
+| Window types | `wm/testdata/ax_dumps_tests.blood` | What macOS said about 139 real windows. `tools/ax-dumps-convert.py` makes this file |
 | Sessions | `wm/session_tests.blood`, `wm/refresh_tests.blood` | Start, quit, lock screen, monitors, interruption |
 | Server under load | `server_fake/gates_tests.blood` | Real sockets and threads, apps that hang, clients that misbehave |
 | macOS layer | `mac/*_tests.blood`, also with `--asan` and `--tsan` | The event queue, the app threads with a fake app, the menu and the windows without showing them. The options find memory errors and data races |
 | End of the app | `app_test/run.sh` | The real host and watchdog around a fake core: quit, signals, a trap, a hang, `kill -9`, a watchdog that dies |
 | Client | `cli/test/run.sh` | The built client against a scripted server |
 | End to end | `tools/e2e.sh` | The real client and server on the fake macOS |
-| Installation | `tools/test-install.sh` | Build, install, update and remove in a temporary folder |
+| Installation | `tools/test-install.sh` | Build, install, update and remove in a temporary folder, on a Mac without Bloodspace |
 
 `blood test` runs the first six, without the two options. No test talks to a real app, because that needs the permission. [CHECKS.md](CHECKS.md) describes the scripts, and `tools/done.sh` runs
-everything.
+everything except the installation test.
 
 To write a test for `wm`, start with `test_world` in `wm/test_world.blood`. The top of that file has an
 example. `tools/e2e.sh` controls the fake macOS with the commands listed in `server_fake/control.blood`.
@@ -295,7 +300,8 @@ the command changes the tree, add it to `resets_closed_windows_cache` in `wm/ref
 the next unlock of the screen brings an old layout back. Shell completion comes from the client's help.
 
 **Add a key to the config.** Add a field to `Config` in `wm/config.blood`, read it in
-`wm/config_parser.blood`, and describe it in `wm/default_config.blood`.
+`wm/config_parser.blood`, and describe it in `wm/default_config.blood` and in the [user guide](USER_GUIDE.md#config-keys). A
+test fails while the guide lacks it.
 
 **Ask macOS for something new.** Add a function to `Mac` in `wm/mac.blood`, then to `wm/fake_mac.blood` and
 `mac/live.blood`. The work itself goes into one of the services in `mac/parts.blood`. If it changes a window, block it in `ReadOnlyMac`.
@@ -352,7 +358,8 @@ Three rules hold for all of `mac`:
 
 `tools/build-app.sh` works on a copy of the sources:
 
-1. It writes the version and the commit into `common/version.blood`.
+1. It writes the version and the commit into `common/version.blood`. The tag of a release gives the
+   version, unless you name one or changed a file. Everything else is `0.0.0-SNAPSHOT`.
 2. Blood builds the client, the app and the helper from `login_item`. The app keeps its function names, so that the
    report after a crash can show them.
 3. It refuses to go on if test code, such as `FakeMac`, is in the app, or if a program is built for the wrong macOS.

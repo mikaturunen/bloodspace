@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rejects AI attribution in commit messages. See "Turn repeat issues into checks" in CLAUDE.md and docs/CHECKS.md.
+# Rejects AI attribution in commit messages. See "Git" in CLAUDE.md and docs/CHECKS.md.
 # Skips comment lines and everything below the scissors line of `git commit -v`.
 bad=$(sed '/^# -* >8 -*$/,$d' "$1" | grep -v '^#' | grep -inE '^[[:space:]]*co-authored-by:|generated (with|by) .*(claude|ai|copilot|chatgpt|codex)([^a-z]|$)')
 [ -z "$bad" ] && exit 0

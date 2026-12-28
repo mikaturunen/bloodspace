@@ -68,6 +68,22 @@ priv fn read_per_monitor(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> 
     PerMonitor { rules, default }
 }
 
+/// Like `read_per_monitor`, but only from 1 to 100.
+priv fn read_percent_per_monitor(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<PerMonitor<i64>> {
+    let errors = r.errors.len()
+    let p = read_per_monitor(mut r, v, at)
+    if r.errors.len() > errors { return .None }
+    let all = [rule.1 for rule in p.rules]
+    all.push(p.default)
+    for n in all {
+        if n < 1 || n > 100 {
+            report(mut r, at, "Must be in [1, 100] range, but is $n")
+            return .None
+        }
+    }
+    .Some(p)
+}
+
 /// Reads `{ monitor.main = 16 }`.
 priv fn read_monitor_rule(
     mut r: ConfigReader,

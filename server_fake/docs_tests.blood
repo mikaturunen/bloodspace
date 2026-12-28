@@ -339,6 +339,7 @@ priv fn settings(text: str) -> Vec<(str, str)> {
         ("auto-reload-config", "${c.auto_reload}"),
         ("automatically-unhide-macos-hidden-apps", "${c.unhide_hidden_apps}"),
         ("accordion-padding", "${c.accordion_padding}"),
+        ("single-window-max-width-percent", "${c.single_window_max_width_percent}"),
         ("persistent-workspaces", "${c.persistent_workspaces}"),
         ("exec-on-workspace-change", "${c.exec_on_workspace_change}"),
         ("exec", std.text.join(["$k=${c.exec_env.lookup(k) ?? ""}" for k in c.exec_env.keys()], " ")),
@@ -348,6 +349,7 @@ priv fn settings(text: str) -> Vec<(str, str)> {
         ("on-mode-changed", "${c.on_mode_changed}"),
         ("on-window-detected", "${c.on_window_detected}"),
         ("gaps", "${c.gaps}"),
+        ("active-window-border", "${c.active_window_border}"),
         ("workspace-to-monitor-force-assignment", "${c.workspace_monitors.keys()}"),
         ("mode", std.text.join(["$m: ${wm.Mode.hotkeys(c.modes.lookup(m) ?? wm.Mode {})}" for m in c.modes.keys()], " ")),
     ]

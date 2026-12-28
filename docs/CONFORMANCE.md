@@ -1,6 +1,6 @@
 # Conformance with AeroSpace
 
-Compares Bloodspace with AeroSpace at commit `fa7f7c0`. Status is `same`, `deliberate difference` with
+History: compares the first version of Bloodspace with AeroSpace at commit `fa7f7c0`. Status is `same`, `deliberate difference` with
 the reason, or `open`. Two reviewers who hadn't worked on the code compared the files. "Everything in
 the file" means that the rest of the file is the same.
 
@@ -106,7 +106,9 @@ the file" means that the rest of the file is the same.
 | `AppBundle/initAppBundle.swift` | Which monitor has the focus after the start | `wm/startup.blood:31` | deliberate difference: the main one; upstream goes through a dictionary, so it is random |
 | `AppBundle/initAppBundle.swift` | Arguments, socket and order of the start | `server/server.blood`, `server/args.blood` | same |
 | `AppBundle/initAppBundle.swift` | everything else | `wm/startup.blood`, `wm/config_apply.blood` | same |
-| `AppBundle/layout/layoutRecursive.swift` | everything in the file | `wm/layout.blood` | same |
+| `AppBundle/layout/layoutRecursive.swift` | A window that is alone on its workspace | `wm/layout.blood` | deliberate difference: `single-window-max-width-percent` can make it narrower; the default is the full width |
+| `AppBundle/layout/layoutRecursive.swift` | The active window among others | `wm/border.blood` | deliberate difference: it has a frame, `active-window-border`; upstream leaves that to other programs |
+| `AppBundle/layout/layoutRecursive.swift` | everything else | `wm/layout.blood` | same |
 | `AppBundle/layout/refresh.swift` | A command cancels the layout of a light session | `wm/session.blood` | deliberate difference: the refresh after it starts with that layout, so windows get to their place sooner |
 | `AppBundle/layout/refresh.swift` | A hung app | `mac/jobs.blood`, `wm/refresh.blood` | deliberate difference: a read ends at a deadline and the app keeps its windows (PLAN.md 5). For what this breaks see `initAppBundle.swift` and `tree/MacApp.swift` |
 | `AppBundle/layout/refresh.swift` | everything else | `wm/refresh.blood`, `wm/session.blood`, `wm/refresh_model.blood` | same |
@@ -192,7 +194,8 @@ the file" means that the rest of the file is the same.
 | `AppBundle/ui/MessageView.swift` | everything else | `mac/ui_windows.blood` | same |
 | `AppBundle/ui/NSPanelHud.swift` | everything in the file | `mac/ui_windows.blood` | same |
 | `AppBundle/ui/SecureInputView.swift` | everything in the file | `mac/ui_windows.blood` | same |
-| `AppBundle/ui/TrayMenuModel.swift` | everything in the file | `wm/tray.blood` | same |
+| `AppBundle/ui/TrayMenuModel.swift` | Monitor of an empty visible workspace, with one monitor | `wm/tray.blood` | deliberate difference: not named, because it looks like an app |
+| `AppBundle/ui/TrayMenuModel.swift` | everything else | `wm/tray.blood` | same |
 | `AppBundle/ui/VolumeView.swift` | everything in the file | `mac/ui_windows.blood`, `mac/volume.blood` | same |
 | `AppBundle/util/accessibility.swift` | A title with half a surrogate pair | `mac/ax_api.blood` | same: the lone half becomes U+FFFD (QUESTIONS.md Q22). That AeroSpace shows the same is expected from its source, not run |
 | `AppBundle/util/accessibility.swift` | everything else | `mac/ax_api.blood`, `mac/ui_app.blood` | same |

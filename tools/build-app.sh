@@ -2,7 +2,8 @@
 # Builds Bloodspace.app, the `bloodspace` client and its shell completion into build/. Never starts the app.
 usage='Usage: tools/build-app.sh [--version X] [--out DIR] [--sign IDENTITY]
 
-  --version X      version to show, such as 0.1.0 (default 0.0.0-SNAPSHOT)
+  --version X      version to show, such as 0.1.0 (default: the tag of this commit, such as
+                   v0.1.0, else 0.0.0-SNAPSHOT)
   --out DIR        where to put the result (default build/)
   --sign IDENTITY  certificate in your keychain to sign with (default: ad-hoc). With a certificate
                    macOS can keep the Accessibility permission when the app is rebuilt.'
@@ -13,7 +14,7 @@ unset CDPATH GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 
 die() { printf 'build-app: %s\n' "$*" >&2; exit 1; }
 
-version=0.0.0-SNAPSHOT out='' identity=-
+version='' out='' identity=-
 while [ $# -gt 0 ]; do
   case $1 in
     -h | --help) echo "$usage"; exit ;;
@@ -24,10 +25,14 @@ $usage" ;;
   case $1 in --version) version=$2 ;; --out) out=$2 ;; --sign) identity=$2 ;; esac
   shift 2
 done
+root=$(cd "$(dirname "$0")/.." && pwd -P) || exit 1
+if [ -z "$version" ]; then
+  tag=$(git -C "$root" describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null)
+  [ -z "$tag" ] || [ -n "$(git -C "$root" status --porcelain)" ] || version=${tag#v}
+  version=${version:-0.0.0-SNAPSHOT}
+fi
 printf '%s' "$version" | grep -qE '^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9.]+)?$' ||
   die "'$version' isn't a version such as 1.2.3 or 1.2.3-beta"
-
-root=$(cd "$(dirname "$0")/.." && pwd -P) || exit 1
 
 # Not `uname -m`: under Rosetta that says x86_64 on Apple Silicon too.
 { [ "$(uname -s)" = Darwin ] && [ "$(sysctl -in hw.optional.arm64)" = 1 ]; } ||

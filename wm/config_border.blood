@@ -1,0 +1,49 @@
+/// The `active-window-border` table.
+namespace wm
+
+priv fn read_active_window_border(
+    mut r: ConfigReader, mut look: ActiveWindowBorder, v: toml.Value, at: ConfigPath,
+) {
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "enabled" => set_bool(mut r, mut look.enabled, e.value, here),
+            "color" => {
+                if read_color(mut r, e.value, here) is .Some(color) { look.color = color }
+            },
+            "width" => {
+                if read_border_width(mut r, e.value, here) is .Some(width) { look.width = width }
+            },
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+}
+
+priv fn read_border_width(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<i64> {
+    let n = read_int(mut r, v, at)?
+    if n >= 1 && n <= 20 { return .Some(n) }
+    report(mut r, at, "Must be in [1, 20] range, but is $n")
+    .None
+}
+
+priv fn read_color(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<u32> {
+    let text = read_str(mut r, v, at)?
+    if parse_color(text) is .Some(color) { return .Some(color) }
+    report(mut r, at, "Can't parse color '$text'. Write it as '#rrggbb' or '#rrggbbaa', such as '#c8102e'")
+    .None
+}
+
+/// Without an opacity, the color is opaque.
+priv fn parse_color(text: str) -> Option<u32> {
+    if !text.starts_with("#") || (text.len() != 7 && text.len() != 9) { return .None }
+    let color: u32 = 0
+    for i in 1..text.len() { color = (color << 4) | hex_digit(text.byte(i))? }
+    .Some(if text.len() == 7 { (color << 8) | 0xff } else { color })
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { return .Some(b.to_u32() - 48) }
+    if b >= 65 && b <= 70 { return .Some(b.to_u32() - 55) }
+    if b >= 97 && b <= 102 { return .Some(b.to_u32() - 87) }
+    .None
+}

@@ -1,8 +1,9 @@
 # Implementation plan
 
-Status: **in progress**. A context-free reviewer critiqued draft 1, all 15 findings were accepted (see
-"Critique log"), and a prototype settled the trap-recovery question (design item 8). Phases 0 to 4 are
-merged. Phase 5 (documents) and phase 6 (macOS layer in Blood) are running. `git log` shows the rest.
+Status: **finished** on 2026-12-28. This is the plan of the first build, kept as history. It isn't updated anymore.
+[ARCHITECTURE.md](ARCHITECTURE.md) describes the result, and
+[DESIGN.md](DESIGN.md#decided-differently-from-the-plan) what was decided differently. The checklist for a
+real desktop is still open ([LIVE_RUN.md](LIVE_RUN.md)).
 
 ## Goal
 
@@ -284,7 +285,7 @@ which the program has only when it is built with `--symbols`.
 
 An orchestrator agent runs the phases until `tools/done.sh` prints `DONE`. It hands out tasks, answers
 agents' questions, records them in `docs/QUESTIONS.md`, restarts stuck work, and merges only after it
-ran the checks itself. Work is committed locally on the `port` branch and never pushed.
+ran the checks itself. Work is committed locally on the `port` branch, which became `main` with version 0.2.0, and never pushed.
 
 After that, the main session publishes a visual page that explains what was built, how it was built,
 how the app works, what it does and its controls.

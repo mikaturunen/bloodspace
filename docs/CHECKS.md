@@ -18,9 +18,9 @@ git config core.hooksPath .githooks
 | `.githooks/commit-msg` | AI attribution in commit messages: any `Co-Authored-By` line, or "Generated with/by" and an AI tool's name | Pull request text; check it by hand |
 | `.githooks/pre-commit` | Staged Blood code that doesn't typecheck; a `docs/`, `tools/` or `.githooks/` path in `CLAUDE.md` that doesn't exist | Lint and tests; run them yourself |
 | `.githooks/pre-merge-commit` | The same in a merge, such as two branches that define the same name | Merges with conflicts; `pre-commit` runs when you commit those |
-| `tools/check-merge.sh [branch]` | A branch that conflicts or doesn't typecheck once merged with `port` (or `branch`). Run it before you hand a branch over | Behaviour; run the tests after the merge |
+| `tools/check-merge.sh [branch]` | A branch that conflicts or doesn't typecheck once merged with `main` (or `branch`). Run it before you hand a branch over | Behaviour; run the tests after the merge |
 | `server_fake/docs_tests.blood`, part of `blood test` | A user guide that differs from the program in commands, flags, usage texts, config keys or defaults; a `toml` or `sh` example in the documents that doesn't parse | Prose, `bash` blocks and links |
-| `tools/check-docs.py`, part of `tools/done.sh` | A file, function, link or heading in the README, ARCHITECTURE, DESIGN or BEHAVIOR that doesn't exist; a deliberate difference that is only in CONFORMANCE or only in BEHAVIOR; a dead link or heading in any document of `docs/` | Whether the text is right |
+| `tools/check-docs.py`, part of `tools/done.sh` | A file, function, link or heading in the README, ARCHITECTURE, DESIGN, BEHAVIOR or SWITCHING that doesn't exist; a deliberate difference that is only in CONFORMANCE or only in SWITCHING; a dead link or heading in any document of `docs/` | Whether the text is right |
 | `tools/done.sh` | An unfinished build: Objective-C, C or Swift files, scripts that call their compilers, stubs, missing packages or documents, a `LICENSE` without both copyright lines, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
 
 ## Tests that `blood test` doesn't run
@@ -31,7 +31,7 @@ git config core.hooksPath .githooks
 | `app_test/run.sh` | How the app ends, with real processes, the real host and the real watchdog around a fake core: quit, signals, a trap, a hang, `kill -9`, a dying watchdog. Takes `--asan` or `--tsan`. Moves no window |
 | `cli/test/run.sh` | The built client against a scripted server on a temporary socket |
 | `tools/e2e.sh` | The real client against the server on a fake macOS: commands, events, hung apps, quitting, crash recovery. Uses its own socket and home |
-| `tools/test-install.sh` | Builds the app, then installs, updates and removes it in a temporary folder; also the shell completion. Never starts the app |
+| `tools/test-install.sh` | Builds the app, then installs, updates and removes it in a temporary folder; also the shell completion. Never starts the app. Not part of `tools/done.sh`: it needs a Mac on which Bloodspace isn't installed. Run it after a change to the scripts it tests |
 
 ## Adding a check
 

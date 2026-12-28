@@ -1,0 +1,201 @@
+/// The frame around the active window: a transparent panel of ours that lets clicks through.
+///
+/// Windows move when their apps get to it, and apps such as terminals round the size that they are asked
+/// for. So the place comes from the window server, and after every `Ui.set_border` a timer looks again for
+/// a moment, as well as while the mouse button is down. Otherwise nothing runs.
+namespace mac
+
+priv const BORDER_SECONDS: f64 = 1.0 / 60.0
+/// Half a second.
+priv const BORDER_LOOKS: u64 = 30
+/// Hidden workspaces keep a strip of their windows on the screen.
+priv const BORDER_LEAST: f64 = 20.0
+
+/// A window as the window server knows it, in the coordinates of `common.Rect`.
+@derive(Copy, Eq, Show)
+priv struct SeenWindow { rect: common.Rect, layer: i64 }
+
+/// `.None` if it isn't on the screen: closed, minimized, hidden or on another Space.
+priv fn ui_seen_window(id: u32) -> Option<SeenWindow> needs { UiMac } {
+    let only_this_window: u32 = 1 << 3
+    let list = UiKit.autorelease(UiKit.window_info(only_this_window, id)?)
+    let info = elements(list).get_cloned(0)?
+    if as_int(lookup(info, ui_constant(UiKit.window_on_screen_key()))?) != .Some(1) { return .None }
+    let r = UiRect {}
+    if !UiKit.rect_from(lookup(info, ui_constant(UiKit.window_bounds_key()))?, mut r) { return .None }
+    let layer = as_int(lookup(info, ui_constant(UiKit.window_layer_key()))?)?
+    .Some(SeenWindow { rect: common.Rect { x: r.x, y: r.y, width: r.width, height: r.height }, layer })
+}
+
+priv fn common_part(a: common.Rect, b: common.Rect) -> common.Rect {
+    let x = std.f64.max(a.x, b.x)
+    let y = std.f64.max(a.y, b.y)
+    common.Rect {
+        x, y
+        width: std.f64.max(0.0, std.f64.min(a.max_x(), b.max_x()) - x)
+        height: std.f64.max(0.0, std.f64.min(a.max_y(), b.max_y()) - y)
+    }
+}
+
+/// The outer edge of the frame. It lies around the window, but where the screen or the menu bar leaves no
+/// room it covers the edge of the window. `.None` if the window can hardly be seen.
+priv fn border_rect(window: common.Rect, width: f64, screens: [wm.Screen]) -> Option<common.Rect> {
+    let best = common.Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    let room = best
+    for s in screens {
+        let top = std.f64.max(s.rect.y, s.visible_rect.y)
+        let area = common.Rect { y: top, height: s.rect.max_y() - top, ..s.rect }
+        let part = common_part(window, area)
+        if part.width * part.height > best.width * best.height {
+            best = part
+            room = area
+        }
+    }
+    if best.width < BORDER_LEAST || best.height < BORDER_LEAST { return .None }
+    let around = common.Rect {
+        x: window.x - width, y: window.y - width
+        width: window.width + width * 2.0, height: window.height + width * 2.0
+    }
+    .Some(common_part(around, room))
+}
+
+/// The y axis of AppKit starts at the bottom of the main screen and grows upwards.
+priv fn border_flipped(r: common.Rect, screens: [wm.Screen]) -> UiRect {
+    let height: f64 = 0.0
+    for s in screens { if s.is_main { height = s.rect.height } }
+    UiRect { x: r.x, y: height - r.max_y(), width: r.width, height: r.height }
+}
+
+/// It is retained.
+priv fn ui_border_panel(ui: UiParts) -> Obj needs { UiMac } {
+    let nonactivating: u64 = 1 << 7
+    let on_all_spaces_but_not_in_overviews: u64 = 1 | (1 << 3) | (1 << 6)
+    let panel = UiKit.init_window(Rt.alloc(UiKit.ns_panel()), UiRect {}, nonactivating, UI_BUFFERED, false)
+    UiKit.set_collection_behavior(panel, on_all_spaces_but_not_in_overviews)
+    UiKit.set_released_when_closed(panel, false)
+    UiKit.set_hides(panel, false)
+    UiKit.set_shadow(panel, false)
+    UiKit.set_ignores_mouse(panel, true)
+    UiKit.set_background(panel, UiKit.clear(UiKit.ns_color()))
+    UiKit.set_content_view(panel, ui_border_view(ui))
+    panel
+}
+
+/// Shares the box of `ui.me`.
+priv fn ui_border_view(ui: UiParts) -> Obj needs { UiMac } {
+    let draw = Method { sel: c"drawRect:", imp: UiKit.on_draw_border().raw(), types: UI_DRAW_TYPES }
+    ui_make_view(ui_define(c"NSView", c"BSBorderView", [draw]), UiSize {}, handle_of(ui.me))
+}
+
+@export("bl_ui_draw_border")
+fn ui_draw_border(this: Obj, _cmd: Sel) {
+    provide { UiMac } {
+        with_pool() {
+            if ui_of(this) is .Some(ui) {
+                if ui.state.with_mutex({ mut s => s.border.clone() }) is .Some(b) { ui_draw_ring(this, b.look) }
+                ui_release(move ui)
+            }
+        }
+    }
+}
+
+priv const COLOR_SHIFTS: [u32; 4] = [24, 16, 8, 0]
+
+priv fn ui_color(rgba: u32) -> Obj needs { UiKit } {
+    let parts: Vec<f64> = [((rgba >> shift) & 0xff).to_f64() / 255.0 for shift in COLOR_SHIFTS]
+    UiKit.rgb(UiKit.ns_color(), parts[0], parts[1], parts[2], parts[3])
+}
+
+/// Windows of macOS 26 have corners with a radius from 16 to 26, and nobody tells which. This one is in
+/// between.
+priv fn ui_window_corner() -> f64 needs { UiMac } {
+    let macos_26 = UiVersion { major: 26, minor: 0, patch: 0 }
+    if UiKit.is_at_least(UiKit.process_info(UiKit.ns_process_info()), macos_26) { 20.0 } else { 10.0 }
+}
+
+priv fn ui_draw_ring(view: Obj, look: wm.ActiveWindowBorder) needs { UiMac } {
+    let width = look.width.to_f64()
+    let ring = ui_rounded(ui_inset(UiKit.bounds(view), width / 2.0), ui_window_corner() + width / 2.0)
+    UiKit.set_color(ui_color(look.color))
+    UiKit.set_line_width(ring, width)
+    UiKit.stroke(ring)
+}
+
+// ---- When ----
+
+priv fn ui_set_border(ui: UiParts, border: Option<wm.Border>) needs { UiMac } {
+    let new_look = ui.state.with_mutex { mut s =>
+        let old = std.mem.replace(mut s.border, border.clone())
+        s.border_looks = if border is .Some(_) { BORDER_LOOKS } else { 0 }
+        match (old, border) { (.Some(a), .Some(b)) => a.look != b.look, _ => true }
+    }
+    if new_look && ui_objects(ui).border_panel is .Some(panel) {
+        UiKit.set_needs_display(UiKit.content_view(panel), true)
+    }
+    ui_place_border(ui)
+    if border is .Some(_) { ui_start_border_timer(ui) } else { ui_stop_border_timer(ui) }
+}
+
+priv fn ui_border_tick(ui: UiParts) needs { UiMac } {
+    let moved = ui_place_border(ui)
+    let pressed = UiKit.pressed_buttons(UiKit.ns_event()) & 1 != 0
+    let looks = ui.state.with_mutex { mut s =>
+        s.border_looks = looks_left(s.border_looks, moved || pressed)
+        s.border_looks
+    }
+    if looks == 0 { ui_stop_border_timer(ui) }
+}
+
+priv fn looks_left(before: u64, again: bool) -> u64 {
+    if again { BORDER_LOOKS } else { if before > 0 { before - 1 } else { 0 } }
+}
+
+/// Also while a menu is open or a window is resized.
+priv fn ui_start_border_timer(ui: UiParts) needs { UiMac } {
+    if ui_objects(ui).border_timer is .Some(_) { return }
+    let timer = Rt.retain(UiKit.make_timer(UiKit.ns_timer(), BORDER_SECONDS, ui.me, sel("borderTick:"), .None, true))
+    ui.state.with_mutex { mut s => s.objects.border_timer = .Some(timer) }
+    UiKit.add_timer(UiKit.main_run_loop(UiKit.ns_run_loop()), timer, ui_constant(UiKit.common_modes()))
+}
+
+priv fn ui_stop_border_timer(ui: UiParts) needs { UiMac } {
+    let old = ui.state.with_mutex { mut s => std.mem.replace(mut s.objects.border_timer, .None) }
+    if old is .Some(timer) {
+        UiKit.stop_timer(timer)
+        Rt.release(timer)
+    }
+}
+
+/// Puts the frame where the window is now. True if that is another place than before.
+priv fn ui_place_border(ui: UiParts) -> bool needs { UiMac } {
+    let border = ui.state.with_mutex { mut s => s.border.clone() }
+    let place = ui_border_place(border)
+    let at: Option<UiRect> = match place { .Some(p) => .Some(p.0), .None => .None }
+    let before = ui.state.with_mutex { mut s => std.mem.replace(mut s.border_at, at) }
+    if border is .Some(b) && place is .Some(p) {
+        let panel = ui_objects(ui).border_panel ?? {
+            let made = ui_border_panel(ui)
+            ui.state.with_mutex { mut s => s.objects.border_panel = .Some(made) }
+            made
+        }
+        if before != at {
+            UiKit.set_window_frame(panel, p.0, true)
+            UiKit.set_needs_display(UiKit.content_view(panel), true)
+        }
+        // Every time, because a window that comes to the front leaves the panel behind.
+        let above: i64 = 1
+        UiKit.set_level(panel, p.1)
+        UiKit.order_window(panel, above, b.window.id.to_i64())
+    } else if before is .Some(_) && ui_objects(ui).border_panel is .Some(panel) {
+        UiKit.hide_window(panel, .None)
+    }
+    before != at
+}
+
+/// The frame of the panel and its layer.
+priv fn ui_border_place(border: Option<wm.Border>) -> Option<(UiRect, i64)> needs { UiMac } {
+    let b = border?
+    let seen = ui_seen_window(b.window.id)?
+    let r = border_rect(seen.rect, b.look.width.to_f64(), b.screens)?
+    .Some((border_flipped(r, b.screens), seen.layer))
+}

@@ -59,6 +59,7 @@ pub shareable service Ui {
     /// Shows a window with `title` above `body`. An empty body closes it.
     fn show_message(title: str, body: str, has_warnings: bool)
     fn show_secure_input(on: bool)
+    fn set_border(border: Option<wm.Border>)
     fn show_volume(level: f64, muted: bool)
     fn set_start_at_login(on: bool)
     fn open_in_editor(path: str)

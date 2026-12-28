@@ -55,7 +55,7 @@ priv fn World.tray_workspace(w: World, ws: NodeId, focused: NodeId) -> TrayWorks
     let visible = w.is_visible(ws)
     let suffix = if !apps.is_empty() {
         " - ${common.join_truncating(apps, ", ", 25)}"
-    } else if visible {
+    } else if visible && w.screens.len() > 1 {
         " - ${w.monitor_of_workspace(ws).name}"
     } else {
         ""

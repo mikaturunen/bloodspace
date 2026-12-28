@@ -1,22 +1,19 @@
 # Bloodspace user guide
 
 Bloodspace is a tiling window manager for macOS: it places your windows side by side so that they fill
-the screen without overlapping, and you move between them with the keyboard. It is a port of
-[AeroSpace](https://github.com/nikitabobko/AeroSpace) and has the same commands and config.
+the screen without overlapping, and you move between them with the keyboard.
 
 - To install it and start it for the first time, read [INSTALL.md](INSTALL.md).
 - For a first setup and habits that work, read [EFFECTIVE_USE.md](EFFECTIVE_USE.md).
-- For the differences from AeroSpace, read [BEHAVIOR.md](BEHAVIOR.md).
+- For details such as start, quit, files and limits, read [BEHAVIOR.md](BEHAVIOR.md).
+- If you used AeroSpace before, read [SWITCHING.md](SWITCHING.md).
 
 This guide is the reference: [concepts](#concepts), [commands](#commands), [config](#configuration),
 [config keys](#config-keys), [callbacks](#callbacks), [the command language](#command-language),
 [scripting](#scripting), [environment variables](#environment-variables) and [the menu](#menu).
 
-Bloodspace has been tested against a simulated macOS, but not yet on a real desktop. If something here
+Bloodspace has been tested against a simulated macOS, and hardly on real desktops yet. If something here
 doesn't match what you see, that is worth reporting.
-
-Parts of the text and the examples come from AeroSpace's documentation, Copyright (c) 2023 Nikita Bobko,
-under the MIT license. See [LICENSE](../LICENSE).
 
 ## Concepts
 
@@ -276,7 +273,8 @@ USAGE: enable [-h|--help] toggle
 ```
 
 `enable off` pauses Bloodspace. Its shortcuts stop working, it leaves windows alone, and the windows of
-hidden workspaces return to the screen. While it is off, only `enable` and `quit-server` work.
+hidden workspaces return to the screen. While it is off, only `enable`, `quit-server` and
+`subscribe` work.
 `enable on` arranges the windows again.
 
 | Flag | Meaning |
@@ -966,7 +964,7 @@ Switches between the current and the previous workspace.
 
 ### Old names of commands
 
-These names from old versions of AeroSpace still work. So do the layouts `list`, `h_list` and `v_list`
+These older names work too. So do the layouts `list`, `h_list` and `v_list`
 for `tiles`, `h_tiles` and `v_tiles`.
 
 | Old name | Name |
@@ -983,7 +981,7 @@ The config is a text file in the [TOML](https://toml.io) format. Bloodspace look
 3. `~/.aerospace.toml`
 4. `$XDG_CONFIG_HOME/aerospace/aerospace.toml`
 
-AeroSpace's config is used only if Bloodspace has none. Having both 1 and 2, or both 3 and 4, is an
+The last two belong to AeroSpace and are used only if Bloodspace has no config. Having both 1 and 2, or both 3 and 4, is an
 error. Without any file, the built-in config is in use.
 
 To get a config of your own, choose "Open config" in the menu. If there is no config yet, it creates
@@ -1011,28 +1009,35 @@ built-in config sets something else:
 | `on-focused-monitor-changed` | `['move-mouse monitor-lazy-center']` |
 | `mode` | The shortcuts below |
 
-| Shortcut | Command |
-|---|---|
-| alt-h, alt-j, alt-k, alt-l | `focus` left, down, up, right |
-| alt-shift-h, alt-shift-j, alt-shift-k, alt-shift-l | `move` left, down, up, right |
-| alt-1 to alt-9, alt-a to alt-z (not h, j, k, l) | `workspace 1` to `workspace Z` |
-| alt-shift with the same keys | `move-node-to-workspace 1` to `move-node-to-workspace Z` |
-| alt-tab | `workspace-back-and-forth` |
-| alt-shift-tab | `move-workspace-to-monitor --wrap-around next` |
-| alt-slash | `layout tiles horizontal vertical` |
-| alt-comma | `layout accordion horizontal vertical` |
-| alt-minus, alt-equal | `resize smart -50`, `resize smart +50` |
-| alt-shift-semicolon | `mode service` |
+The first column has the names for the config. The next two show the keys to press: ⌥ is Option (`alt`), ⇧ is Shift.
+"Nordic" means Finnish, Swedish, Norwegian and Danish keyboards.
 
-In the mode `service`, each shortcut also leads back to `main`:
+| Shortcut | US keyboard | Nordic keyboard | Command |
+|---|---|---|---|
+| alt-h, alt-j, alt-k, alt-l | ⌥H, ⌥J, ⌥K, ⌥L | the same | `focus` left, down, up, right |
+| alt-shift-h, alt-shift-j, alt-shift-k, alt-shift-l | ⌥⇧H, ⌥⇧J, ⌥⇧K, ⌥⇧L | the same | `move` left, down, up, right |
+| alt-1 to alt-9, alt-a to alt-z (not h, j, k, l) | ⌥1 to ⌥9, ⌥A to ⌥Z | the same | `workspace 1` to `workspace Z` |
+| alt-shift with the same keys | ⌥⇧1 to ⌥⇧9, ⌥⇧A to ⌥⇧Z | the same | `move-node-to-workspace 1` to `move-node-to-workspace Z` |
+| alt-tab | ⌥Tab | the same | `workspace-back-and-forth` |
+| alt-shift-tab | ⌥⇧Tab | the same | `move-workspace-to-monitor --wrap-around next` |
+| alt-slash | ⌥ and / | ⌥ and - (left of the right Shift) | `layout tiles horizontal vertical` |
+| alt-comma | ⌥ and , | the same | `layout accordion horizontal vertical` |
+| alt-minus | ⌥ and - | ⌥ and + (right of 0) | `resize smart -50`, smaller |
+| alt-equal | ⌥ and = | ⌥ and ´ (left of Backspace) | `resize smart +50`, larger |
+| alt-shift-semicolon | ⌥⇧ and ; | ⌥⇧Ö (Norwegian ⌥⇧Ø, Danish ⌥⇧Æ) | `mode service` |
 
-| Shortcut | Command |
-|---|---|
-| esc | `reload-config` |
-| r | `flatten-workspace-tree` |
-| f | `layout floating tiling` |
-| backspace | `close-all-windows-but-current` |
-| alt-shift-h, alt-shift-j, alt-shift-k, alt-shift-l | `join-with` left, down, up, right |
+In the mode `service`, each shortcut also leads back to `main`. These keys are the same on both keyboards:
+
+| Shortcut | Press | Command |
+|---|---|---|
+| esc | Esc | `reload-config` |
+| r | R | `flatten-workspace-tree` |
+| f | F | `layout floating tiling` |
+| backspace | Backspace | `close-all-windows-but-current` |
+| alt-shift-h, alt-shift-j, alt-shift-k, alt-shift-l | ⌥⇧H, ⌥⇧J, ⌥⇧K, ⌥⇧L | `join-with` left, down, up, right |
+
+On a Nordic keyboard, these shortcuts also take keys that you need for typing. See
+[Nordic keyboards](#nordic-keyboards).
 
 ### Commands in the config
 
@@ -1065,12 +1070,16 @@ An array runs all its commands, even if one fails. For conditions, use the
 | `default-root-container-layout` | `tiles` or `accordion` | `'tiles'` | Layout of a new workspace |
 | `default-root-container-orientation` | `horizontal`, `vertical` or `auto` | `'auto'` | Orientation of a new workspace. `auto` is horizontal on a wide monitor and vertical on a tall one |
 | `accordion-padding` | integer | `30` | How much of the neighbours shows in an accordion, in points |
+| `single-window-max-width-percent` | integer or [per monitor](#gaps) | `100` | The width of a window that is [alone on its workspace](#a-single-window), from 1 to 100 percent |
 | `gaps.inner.horizontal` | integer or [per monitor](#gaps) | `0` | Space between windows side by side |
 | `gaps.inner.vertical` | integer or per monitor | `0` | Space between stacked windows |
 | `gaps.outer.left` | integer or per monitor | `0` | Space at the left edge of the monitor |
 | `gaps.outer.bottom` | integer or per monitor | `0` | Space at the bottom edge |
 | `gaps.outer.top` | integer or per monitor | `0` | Space at the top edge, below the menu bar |
 | `gaps.outer.right` | integer or per monitor | `0` | Space at the right edge |
+| `active-window-border.enabled` | boolean | `true` | Draw a [frame around the active window](#the-frame-around-the-active-window) |
+| `active-window-border.color` | text | `'#c8102e'` | Its color, as `#rrggbb` or `#rrggbbaa` |
+| `active-window-border.width` | integer | `4` | Its width, from 1 to 20 points |
 | `persistent-workspaces` | array of names | `[]` | Workspaces that exist even when they are empty and hidden. Needs `config-version = 2`; version 1 takes the workspaces that the shortcuts name |
 | `workspace-to-monitor-force-assignment` | table | `{}` | Ties [workspaces to monitors](#workspaces-on-fixed-monitors) |
 | `focus-follows-mouse.enabled` | boolean | `false` | Focus the window under the mouse |
@@ -1093,8 +1102,8 @@ An array runs all its commands, even if one fails. For conditions, use the
 
 ### Shortcuts
 
-A shortcut is any number of modifiers and one key, joined by `-`. The modifiers are `cmd`, `alt`, `ctrl`
-and `shift`.
+A shortcut is any number of modifiers and one key, joined by `-`. The modifiers are `cmd` (⌘),
+`alt` (the Option key, ⌥), `ctrl` (⌃) and `shift` (⇧).
 
 ```toml
 [mode.main.binding]
@@ -1103,7 +1112,8 @@ ctrl-alt-f1 = 'workspace F1'
 ```
 
 Bloodspace takes the shortcut away from all apps. On many European keyboards, alt types characters such as
-`@`, `[` and `|`. If you need those, use other modifiers, such as `ctrl-alt`.
+`@`, `[` and `|`. If you need those, use other modifiers, such as `ctrl-alt`. See
+[Nordic keyboards](#nordic-keyboards) for an example.
 
 ### Key names
 
@@ -1117,6 +1127,44 @@ Bloodspace takes the shortcut away from all apps. On many European keyboards, al
 | Function keys | `f1\|f2\|f3\|f4\|f5\|f6\|f7\|f8\|f9\|f10\|f11\|f12\|f13\|f14\|f15\|f16\|f17\|f18\|f19\|f20` |
 | Number pad | `keypad0\|keypad1\|keypad2\|keypad3\|keypad4\|keypad5\|keypad6\|keypad7\|keypad8\|keypad9\|keypadClear\|keypadDecimalMark\|keypadDivide\|keypadEnter\|keypadEqual\|keypadMinus\|keypadMultiply\|keypadPlus` |
 | European keyboards only | `sectionSign` |
+
+### Nordic keyboards
+
+Letters and digits have the same names everywhere. These signs are on other keys than their names say:
+
+| Key on a Nordic keyboard | Name in the config | US keyboard |
+|---|---|---|
+| + (right of 0) | `minus` | - |
+| ´ (left of Backspace) | `equal` | = |
+| Å | `leftSquareBracket` | [ |
+| ¨ | `rightSquareBracket` | ] |
+| Ö (Norwegian Ø, Danish Æ) | `semicolon` | ; |
+| Ä (Norwegian Æ, Danish Ø) | `quote` | ' |
+| ' (Norwegian @) | `backslash` | \\ |
+| - (left of the right Shift) | `slash` | / |
+| < (left of Z) | `backtick` | \` |
+| § (left of 1; Norwegian ', Danish $) | `sectionSign` | none |
+
+**Typing `@`, `[`, `]`, `{`, `}`, `|` and `\`.** Nordic keyboards need Option for them, and the built-in shortcuts take exactly
+these keys. On a Finnish keyboard:
+
+| Character | Keys | What the built-in shortcut does instead |
+|---|---|---|
+| @ | ⌥2 | Goes to workspace 2 |
+| $ | ⌥4 | Goes to workspace 4 |
+| \| | ⌥7 | Goes to workspace 7 |
+| [ and ] | ⌥8 and ⌥9 | Goes to workspace 8 or 9 |
+| \\ | ⌥⇧7 | Sends the window to workspace 7 |
+| { and } | ⌥⇧8 and ⌥⇧9 | Sends the window to workspace 8 or 9 |
+
+To get them back, use Control and Option together. In your config, replace `alt-` with `ctrl-alt-` at the start of the
+shortcuts for the digits, or of all shortcuts:
+
+```toml
+[mode.main.binding]
+ctrl-alt-2 = 'workspace 2'
+ctrl-alt-shift-2 = 'move-node-to-workspace 2'
+```
 
 ### Keyboard layouts
 
@@ -1145,6 +1193,39 @@ inner.horizontal = 10
 inner.vertical = 10
 outer.top = [{ monitor.main = 16 }, { monitor.'dell' = 32 }, 24]
 ```
+
+### A single window
+
+On a wide monitor, a window that is alone can be too wide to read. This centers it at 66 percent of the width, except on
+the MacBook's own screen:
+
+```toml
+single-window-max-width-percent = [{ monitor.'built-in' = 100 }, 66]
+```
+
+A plain number such as `66` counts for all monitors. As soon as a second tile opens, both share the full width again.
+Floating windows don't count. [`fullscreen`](#fullscreen) still gives the window the whole width.
+
+### The frame around the active window
+
+A crimson frame shows which window has the focus. It is only there when the workspace has at least two windows on
+it, because a window that is alone needs no mark. These are the built-in values:
+
+```toml
+[active-window-border]
+enabled = true
+color = '#c8102e'
+width = 4
+```
+
+- `color` is red, green and blue in hexadecimal digits. Two more digits set the opacity: `'#c8102e80'` lets half of the
+  background through.
+- To turn the frame off, set `enabled = false` and [reload the config](#reload-config).
+- The frame lies around the window, in the gap. With [gaps](#gaps) smaller than `width`, it covers the edges
+  of the neighbours, and at the edge of the screen that of the window itself.
+- Tiles and floating windows count. Minimized and hidden windows don't, and neither do windows in macOS's own fullscreen.
+- A tile that [`fullscreen`](#fullscreen) enlarged has no frame.
+- If you click the desktop, the frame stays: commands still act on that window.
 
 ### Workspaces on fixed monitors
 
@@ -1178,7 +1259,7 @@ EDITOR = 'vim'
 
 ### Old keys
 
-These keys of old AeroSpace versions are recognized, so that you get a helpful message.
+These keys from older configs are recognized, so that you get a helpful message.
 
 | Key | What to do |
 |---|---|
@@ -1455,8 +1536,8 @@ event, and you must not send anything else.
 | `BLOODSPACE_PREV_WORKSPACE` | Bloodspace, for `exec-on-workspace-change` | The previous workspace |
 | `BLOODSPACE_SOCKET` | You | Another path for the socket. The app and the client must agree |
 
-The first four also exist with AeroSpace's names, such as `AEROSPACE_WINDOW_ID`, so that scripts for
-AeroSpace find them. If the two differ, the `BLOODSPACE_` one counts.
+The first four also exist with `AEROSPACE_` in front, for scripts from there. If the two differ, the
+`BLOODSPACE_` one counts.
 
 ## Menu
 
@@ -1468,7 +1549,7 @@ has no permission to move windows.
 | Item | Shortcut in the menu | Effect |
 |---|---|---|
 | Version, "Copy to clipboard" | cmd-c | For a bug report |
-| "Workspaces:" | | The workspaces and their apps. Click one to go there |
+| "Workspaces:" | | The workspaces and their apps. With several monitors, an empty one that is on the screen shows the name of its monitor instead. Click one to go there |
 | "Disable" or "Enable" | cmd-e | The same as [`enable`](#enable) |
 | "Experimental UI Settings (No stability guarantees)" | | How the workspaces look in the menu bar |
 | "Open config in ..." | cmd-, | Opens your config, and creates it if there is none |

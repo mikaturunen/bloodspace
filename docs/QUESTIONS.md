@@ -1,7 +1,7 @@
 # Questions and answers
 
-Every question an agent raised during the build, with its answer. Look here before asking. The
-orchestrator adds entries; agents send questions to it.
+Every question an agent raised during the first build, with its answer. Look here before asking. Add an entry
+when a new question is settled that others could ask too.
 
 An answer comes from the first of these that settles it: the user's words, `CLAUDE.md`,
 `docs/PLAN.md`, the AeroSpace source at the reference commit, an experiment. An entry marked

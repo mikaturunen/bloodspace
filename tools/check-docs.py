@@ -11,7 +11,7 @@ It reads the text in backticks, code blocks and links:
   for the names and paths in one table row or one line of a code block
 - a link needs its file and its heading. This one holds for every document in docs/
 
-docs/BEHAVIOR.md also needs one row for each deliberate difference in docs/CONFORMANCE.md. They are
+docs/SWITCHING.md also needs one row for each deliberate difference in docs/CONFORMANCE.md. They are
 matched by the number of rows that name the same file of ours, without line numbers.
 """
 import re
@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCUMENTS = ["README.md", "docs/ARCHITECTURE.md", "docs/DESIGN.md", "docs/BEHAVIOR.md"]
+DOCUMENTS = ["README.md", "docs/ARCHITECTURE.md", "docs/DESIGN.md", "docs/BEHAVIOR.md", "docs/SWITCHING.md"]
 
 FILE_NAME = r"[\w.-]+\.(?:blood|m|h|sh|py|md|plist|lock)"
 PATH = re.compile(rf"(?![~/$])(?:[\w.*-]+/)+[\w.*-]*|{FILE_NAME}")
@@ -240,26 +240,26 @@ def rows(text):
             yield [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
 
 
-def missing_differences(conformance, behavior):
-    """Compares the last column of BEHAVIOR.md with the differences in CONFORMANCE.md."""
+def missing_differences(conformance, switching):
+    """Compares the last column of SWITCHING.md with the differences in CONFORMANCE.md."""
     wanted, there = Counter(), Counter()
     for cells in rows(conformance):
         if cells[-1].startswith("deliberate difference"):
             wanted.update({re.sub(r":\d+$", "", file) for file in SPAN.findall(cells[-2])})
-    for cells in rows(behavior.partition("\n## Differences from AeroSpace")[2]):
+    for cells in rows(switching.partition("\n## All differences")[2]):
         there.update(set(SPAN.findall(cells[-1])))
     for file in sorted(wanted.keys() | there.keys()):
         if wanted[file] != there[file]:
             yield (
                 f"docs/CONFORMANCE.md has {wanted[file]} deliberate differences in {file}, "
-                f"but docs/BEHAVIOR.md has {there[file]}. Add or remove the row"
+                f"but docs/SWITCHING.md has {there[file]}. Add or remove the row"
             )
 
 
 def self_test(src):
     """Every kind of mistake has to be found, and correct text has to pass."""
     row = "| `A.swift` | x | `wm/tree.blood:12` | deliberate difference: y |"
-    section = "\n## Differences from AeroSpace\n"
+    section = "\n## All differences\n"
     cases = [
         ("a path", "See `wm/no_such_file.blood`.", "doesn't exist"),
         ("a path in a code block", "```\nwm/no_such_file.blood\n```", "doesn't exist"),
@@ -313,8 +313,8 @@ def main(args):
         for number, problem in check_only_links(document, (ROOT / document).read_text()):
             print(f"{document}:{number}: {problem}")
             count += 1
-    if "docs/BEHAVIOR.md" in documents and (ROOT / "docs/BEHAVIOR.md").is_file():
-        texts = [(ROOT / "docs" / f).read_text() for f in ("CONFORMANCE.md", "BEHAVIOR.md")]
+    if "docs/SWITCHING.md" in documents and (ROOT / "docs/SWITCHING.md").is_file():
+        texts = [(ROOT / "docs" / f).read_text() for f in ("CONFORMANCE.md", "SWITCHING.md")]
         for problem in missing_differences(*texts):
             print(problem)
             count += 1

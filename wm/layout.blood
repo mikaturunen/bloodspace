@@ -54,6 +54,18 @@ priv fn Area.length(a: Area, o: common.Orientation) -> f64 {
     match o { .H => a.width, .V => a.height }
 }
 
+/// The middle part with this share of the width.
+priv fn Area.centered(a: Area, share: f64) -> Area {
+    let width = a.width * share
+    Area { x: a.x + (a.width - width) / 2.0, width, ..a }
+}
+
+/// The share of the width that the tiles get. It is less than 1 only for a window that is alone.
+priv fn World.lone_window_share(w: World, root: NodeId, s: Screen) -> f64 {
+    if w.tree.lone_window(root) is .None { return 1.0 }
+    w.value_for(w.config.single_window_max_width_percent, s).to_f64() / 100.0
+}
+
 /// `real` areas have the inner gaps and `virtual` ones are as if those were 0.
 @derive(Copy)
 priv struct LayoutContext { workspace: NodeId, gaps: ResolvedGaps }
@@ -67,7 +79,8 @@ pub fn World.layout_workspace(mut w: World, ws: NodeId) needs { Mac } fails { Ca
     let real = Area { height: virtual.height - 1.0, ..virtual }
     w.remember_rects(ws, real, virtual)
     let root = w.root_tiling_container(ws)
-    w.layout_node(root, real, virtual, c)
+    let share = w.lone_window_share(root, screen)
+    w.layout_node(root, real.centered(share), virtual.centered(share), c)
     w.layout_floating_windows(c)?
 }
 

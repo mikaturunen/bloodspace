@@ -27,6 +27,7 @@ priv enum UiWork {
     Tray(wm.Tray)
     Message { title: str, body: str, has_warnings: bool }
     SecureInput(bool)
+    Border(Option<wm.Border>)
     Volume(f64)
     StartAtLogin(bool)
     OpenInEditor(str)
@@ -43,6 +44,8 @@ priv struct UiObjects {
     volume_panel: Option<Obj> = .None
     volume_timer: Option<Obj> = .None
     secure_panel: Option<Obj> = .None
+    border_panel: Option<Obj> = .None
+    border_timer: Option<Obj> = .None
 }
 
 priv struct UiState {
@@ -51,6 +54,11 @@ priv struct UiState {
     message_has_warnings: bool = false
     /// The app that holds secure input, while the badge explains it.
     secure_owner: Option<str> = .None
+    border: Option<wm.Border> = .None
+    /// How often `border_timer` still looks.
+    border_looks: u64 = 0
+    /// Where the frame is, if it is shown.
+    border_at: Option<UiRect> = .None
     work: Vec<UiWork> = []
     answer: Option<bool> = .None
     prompt_requested: bool = false
@@ -101,7 +109,7 @@ priv fn ui_define(superclass: std.ffi.CStr, name: std.ffi.CStr, methods: [Method
 priv fn ui_class() -> Class needs { UiMac } {
     let imp = UiKit.on_action().raw()
     ui_define(c"NSObject", c"BSUi", [Method { sel: name, imp, types: c"v@:@" } for name in [
-        c"uiWork:", c"permissionLost:", c"volumeTimeout:", c"menuNeedsUpdate:", c"copyVersion:", c"restart:",
+        c"uiWork:", c"permissionLost:", c"volumeTimeout:", c"borderTick:", c"menuNeedsUpdate:", c"copyVersion:", c"restart:",
         c"showConfigWarnings:", c"focusWorkspace:", c"toggleEnabled:", c"chooseStyle:", c"openConfig:",
         c"reloadConfig:", c"askForPermission:", c"reloadShownConfig:",
     ]])
@@ -135,6 +143,7 @@ priv fn ui_handle(ui: UiParts, method: str, sender: Option<Obj>) needs { UiMac }
         "volumeTimeout:" => {
             if ui_objects(ui).volume_panel is .Some(panel) { UiKit.close(panel) }
         }
+        "borderTick:" => ui_border_tick(ui),
         "menuNeedsUpdate:" => {
             if sender is .Some(menu) { ui_fill_menu(ui, menu) }
         }
@@ -192,6 +201,7 @@ priv fn ui_do_next(ui: UiParts) needs { UiMac } {
         }
         .Message { title, body, has_warnings } => ui_show_message(ui, title, body, has_warnings),
         .SecureInput(on) => ui_show_secure_input(ui, on),
+        .Border(border) => ui_set_border(ui, border),
         .Volume(level) => ui_show_volume(ui, level),
         .StartAtLogin(on) => ui_set_start_at_login(on),
         .OpenInEditor(path) => ui_open_in_editor(path),
@@ -248,6 +258,7 @@ pub layer Ui.Live(move hub: Hub): Ui needs { UiMac, std.sys.Clock } {
     fn show_message(title: str, body: str, has_warnings: bool) {
         with_pool() { ui_later(ui, .Message { title: title.clone(), body: body.clone(), has_warnings }) }
     }
+    fn set_border(border: Option<wm.Border>) { with_pool() { ui_later(ui, .Border(border.clone())) } }
     fn show_secure_input(on: bool) { with_pool() { ui_later(ui, .SecureInput(on)) } }
     fn show_volume(level: f64, muted: bool) {
         with_pool() { ui_later(ui, .Volume(if muted { 0.0 } else { level })) }

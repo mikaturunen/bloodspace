@@ -77,7 +77,9 @@ priv fn World.move_tiling_window(mut w: World, window: NodeId) needs { Mac } {
     let root = w.root_tiling_container(target)
     let under_mouse = w.tree.find_window_recursively(mouse, root, .Physical, false)
     if w.tree.node_workspace(window) != .Some(target) {
-        let to = w.drop_position(mouse, under_mouse) ?? NewBinding { parent: root, place: .At(0) }
+        // Next to a narrow lone window, the side counts.
+        let near = if under_mouse is .Some(_) { under_mouse } else { w.tree.lone_window(root) }
+        let to = w.drop_position(mouse, near) ?? NewBinding { parent: root, place: .At(0) }
         w.bind_to(window, to)
     } else if under_mouse is .Some(other) {
         w.swap_windows(window, other)

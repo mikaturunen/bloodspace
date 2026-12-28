@@ -473,6 +473,21 @@ test "parse gaps" {
     ]
 }
 
+test "the width of a single window is a percentage, also per monitor" {
+    let key = "single-window-max-width-percent"
+    assert config_of("").config.single_window_max_width_percent == wm.PerMonitor { default: 100 }
+    let p = config_of("$key = [{ monitor.'built-in' = 100 }, 66]")
+    assert p.error_texts() == []
+    assert p.config.single_window_max_width_percent
+        == wm.PerMonitor { rules: [(.Pattern("built-in"), 100)], default: 66 }
+    for bad in ["0", "101", "-5", "[{ monitor.main = 0 }, 66]"] {
+        let q = config_of("$key = $bad")
+        assert q.error_texts().len() == 1
+        assert q.error_texts()[0].starts_with("[ERROR] $key: Must be in [1, 100] range")
+        assert q.config.single_window_max_width_percent == wm.PerMonitor { default: 100 }
+    }
+}
+
 test "after login command deprecation" {
     assert errors_of("after-login-command = ['exec-and-forget echo hi']") == [
         "[ERROR] after-login-command: after-login-command is deprecated since AeroSpace 0.19.0. https://github.com/nikitabobko/AeroSpace/issues/1482",
@@ -600,14 +615,15 @@ test "a fatal result has the default config and prevents the reload" {
 }
 
 /// Every top-level key, for a check that none of them is unknown.
-const ROOT_KEYS: [str; 27] = [
+const ROOT_KEYS: [str; 29] = [
     "after-login-command", "after-startup-command", "on-focus-changed", "on-mode-changed",
     "on-focused-monitor-changed", "enable-normalization-flatten-containers",
     "enable-normalization-opposite-orientation-for-nested-containers",
     "default-root-container-layout", "default-root-container-orientation", "experimental-native-tabs",
     "start-at-login", "auto-reload-config", "automatically-unhide-macos-hidden-apps",
-    "accordion-padding", "persistent-workspaces", "exec-on-workspace-change", "exec", "key-mapping",
+    "accordion-padding", "single-window-max-width-percent", "persistent-workspaces", "exec-on-workspace-change", "exec", "key-mapping",
     "mode", "gaps", "focus-follows-mouse", "workspace-to-monitor-force-assignment",
+    "active-window-border",
     "on-window-detected", "non-empty-workspaces-root-containers-layout-on-startup",
     "indent-for-nested-containers-with-the-same-orientation", "config-version", "nonsense",
 ]

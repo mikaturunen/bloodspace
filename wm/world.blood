@@ -117,6 +117,8 @@ pub struct World {
     pub tabs: NativeTabs = NativeTabs {}
     /// The last one given to macOS.
     pub tray: Option<Tray> = .None
+    /// The last one given to macOS.
+    pub border: Option<Border> = .None
     /// Whose layout every session keeps for a crash. `.None` until the server has started.
     pub crash_user: Option<str> = .None
 }

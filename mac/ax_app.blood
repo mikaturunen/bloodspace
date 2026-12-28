@@ -342,6 +342,9 @@ priv fn read_window_at(p: common.Point) -> wm.AxReply needs { AxApi, Rt, Foundat
     let error = AxWire.copy_at(system, p.x.to_f32(), p.y.to_f32(), mut raw)
     let found = taken(raw) ?? { return .Absent }
     if error != 0 { return .Absent }
+    // The frame around the active window. Asking ourselves would crash, see `Backend.open`.
+    let pid: i32 = 0
+    if AxApi.pid_of(found, mut pid) == 0 && pid == AxApi.own_pid() { return .Absent }
     let in_window = ax_get(found, "AXWindow") is .Present(_) || attr_text(ax_get(found, "AXRole")) == .Present("AXWindow")
     .Count(if in_window { 1 } else { 0 })
 }

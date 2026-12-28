@@ -28,7 +28,7 @@ before anything is posted, because the project keeps changing.
   2026-12-28. At 10:18 the server and the end-to-end test were merged. Tests on `port`: 9, then 490, 834 and 907
   (490 is the orchestrator's report, the others were run by the main session).
 - "Done" is a script, not an opinion. `tools/done.sh` started with 19 gaps.
-- Questions and answers are kept in `QUESTIONS.md`: 21 so far. An example that mattered: may one command interrupt
+- Questions and answers are kept in `QUESTIONS.md`: 22 in the first build. An example that mattered: may one command interrupt
   another? The answer came from AeroSpace's source, not from a guess.
 - **What went wrong**
   - Two workers sent questions to the wrong agent. Their briefs didn't say who answers. The orchestrator's address is now in every brief.
@@ -107,3 +107,20 @@ Newest last. One line per event worth telling: date, what happened, why it matte
   another finding caught it. (Measured by the agent: `waitid` returned after 0.31 s with the code for "stopped".)
 - 2026-12-28: `tools/done.sh` printed DONE for the first time, at commit 5b46e02: 1,102 tests, the sanitizer runs, the end-to-end test, build,
   install and removal, documents, 355 conformance rows without an open one. The app has still never run on a real desktop. (Run by the orchestrator.)
+- 2026-12-28: The main session ran `tools/done.sh` and all tests again in a fresh clone of commit 4b95a6b: DONE, 1,102 tests pass. The
+  conformance table has 354 rows, not 355: 286 the same and 68 deliberate differences. (Counted by the main session.)
+- 2026-12-28: Bloodspace is a product of its own from here on. The documents speak for it, and `SWITCHING.md` has what matters to people who come
+  from AeroSpace. The check of the documents against the code found one wrong sentence: `subscribe` also works while Bloodspace is disabled.
+  (The user's decision; the check by the main session.)
+- 2026-12-28: The first wish of its own: one window on a 6K screen shouldn't be stretched over the full width. (The user.)
+- 2026-12-28, 15:17: The first live run. The user started the app, and its watchdog runs next to it. (Seen in the list of processes. What
+  worked and what didn't isn't recorded yet.)
+- 2026-12-28: The first installation on a real Mac broke a test: `tools/test-install.sh` assumes that Bloodspace isn't installed or running.
+- 2026-12-28: The user's verdict after installing it and the first live run: "it works nicely". First stumbling block: the guides said `alt`, and
+  no key on the user's keyboard has that name. Now they say that it is the Option key. (The user. The checklist in `LIVE_RUN.md` is still open.)
+- 2026-12-28: First changes after the first live run: the menu names the monitor only if there are several, because "Built-in Retina Display" looked
+  like an app to the user, and `single-window-max-width-percent` centers a lone window on wide screens. (Asked for by the user on the same day.)
+- 2026-12-28: The frame around the active window. The plan went to an agent without context, which tried its assumptions with two small windows of its
+  own and found that the frame would have been hidden behind the menu bar, updated too late, and left behind whenever a window came to the front.
+  All three were fixed before any code existed. (The user asked for the frame; the measurements are the agent's.)
+- 2026-12-28: `docs/hero.gif` is drawn by a Blood program of 260 lines, `tools/hero.blood`, including the GIF encoder. (Main session.)

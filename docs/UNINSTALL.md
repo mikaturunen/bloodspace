@@ -25,7 +25,7 @@ If something couldn't be removed, the script lists it at the end and exits with 
 
 - **Your config**, `~/.bloodspace.toml` or `~/.config/bloodspace/bloodspace.toml`. To delete it too:
   `tools/uninstall.sh --config`
-- **AeroSpace's config.** The script never touches it.
+- **`~/.aerospace.toml`**, if you have one. The script never touches it.
 - **Files that you changed** after the installation, such as an edited completion file.
 - **Lines that you added yourself** to `~/.zshrc` or a similar file.
 - **The repository** with its `build` folder, and the Blood compiler.

@@ -134,6 +134,12 @@ pub fn Tree.inhabited_windows(t: Tree, id: NodeId) -> Vec<NodeId> {
     t.windows(id).filter { w => t.is_inhabited(w) }
 }
 
+/// The window under `id` if it is the only one.
+pub fn Tree.lone_window(t: Tree, id: NodeId) -> Option<NodeId> {
+    let all = t.inhabited_windows(id)
+    if all.len() == 1 { .Some(all[0]) } else { .None }
+}
+
 /// Which of the two frames of the last layout counts. `Virtual` ignores the inner gaps.
 @derive(Copy, Eq, Show)
 pub enum LayoutRect { Virtual, Physical }
