@@ -1,0 +1,89 @@
+/// A server for tests: scripted answers to the client's socket calls, without a socket.
+namespace cli.client
+
+struct Script {
+    /// The bytes that the server sends before it closes the connection.
+    reply: Vec<u8> = []
+    /// The most bytes that one read returns.
+    chunk: u64 = std.u64.MAX
+    /// Errnos of failing calls.
+    connect_error: Option<i32> = .None
+    write_error: Option<i32> = .None
+    /// Comes after `reply`, instead of the end of the stream.
+    read_error: Option<i32> = .None
+}
+
+/// What the client did.
+struct Seen {
+    path: str = ""
+    sent: Vec<u8> = []
+    read: u64 = 0
+    closed: u64 = 0
+}
+
+shareable service Server {
+    fn script() -> Script;
+    fn seen() -> Seen;
+    fn note_connect(path: str);
+    fn note_sent(bytes: [u8]);
+    fn note_read(count: u64);
+    fn note_close();
+}
+
+layer Server.Scripted(move script: Script): Server {
+    let state: Shared<Mutex<Seen>> = Shared.new_mutex<Seen>(Seen {})
+    fn script() -> Script { script.clone() }
+    fn seen() -> Seen { state.with_mutex { mut s => s.clone() } }
+    fn note_connect(path: str) { state.with_mutex { mut s => s.path = path.clone() } }
+    fn note_sent(bytes: [u8]) { state.with_mutex { mut s => for b in bytes { s.sent.push(b) } } }
+    fn note_read(count: u64) { state.with_mutex { mut s => s.read += count } }
+    fn note_close() { state.with_mutex { mut s => s.closed += 1 } }
+}
+
+/// Any number does: no call with it reaches the system.
+priv const FAKE_FD: i32 = 1_000_000
+
+priv fn refuse(code: Option<i32>) fails { std.sys.IoError } {
+    if code is .Some(c) { fail std.sys.io_of(c, "") }
+}
+
+layer ScriptedUnix: std.sys.Unix needs { std.sys.Unix, Server } {
+    fn connect(path: str) -> std.os.Fd fails { std.sys.IoError } {
+        Server.note_connect(path)
+        refuse(Server.script().connect_error)?
+        std.os.from_raw(FAKE_FD)
+    }
+    ..
+}
+
+layer ScriptedNet: std.sys.Net needs { std.sys.Net, Server } {
+    fn send(_fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        refuse(Server.script().write_error)?
+        Server.note_sent(bytes)
+    }
+    fn recv_upto(_fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let script = Server.script()
+        let from = Server.seen().read
+        let left = script.reply.len() - from
+        if left == 0 { refuse(script.read_error)? }
+        let n = std.num.min(left, std.num.min(max_bytes, script.chunk))
+        into.push_bytes(script.reply.view_of()[from..from + n])
+        Server.note_read(n)
+        n
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let _ = std.os.into_raw(move fd)
+        Server.note_close()
+    }
+    ..
+}
+
+/// The handshake and then `messages`.
+fn greeting(messages: Vec<str>) -> Vec<u8> {
+    let out = common.encode_u32(common.PROTOCOL_VERSION)
+    for m in messages { out.append_move(common.frame(m)) }
+    out
+}
+
+/// A server that gives one answer.
+fn answers(answer: common.ServerAnswer) -> Script { Script { reply: greeting([answer.encode()]) } }

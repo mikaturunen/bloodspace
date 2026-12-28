@@ -1,0 +1,370 @@
+namespace cli.client
+
+/// Below the scripted layers. No call reaches them.
+priv bundle Sockets = { std.sys.Net.Live, std.sys.Unix.Live }
+
+/// How a run of the client looks from outside. `stdin` of `.None` is a terminal.
+@derive(Eq, Show)
+priv struct Outcome { code: u8, out: str, err: str }
+
+priv struct Input {
+    args: Vec<str>
+    env: Vec<(str, str)> = []
+    stdin: Option<str> = .None
+}
+
+priv fn run_with(
+    input: Input,
+    move script: Script,
+) -> (Outcome, Seen) needs { std.sys.Net, std.sys.Unix } {
+    provide {
+        std.sys.Env.Test
+        std.sys.Stdio.Capture
+        Server.Scripted(move script)
+        ScriptedNet
+        ScriptedUnix
+    } {
+        for (name, value) in input.env { std.sys.Env.Test.set(name, value) }
+        std.sys.Stdio.Capture.set_tty(input.stdin is .None)
+        std.sys.Stdio.Capture.feed_text(input.stdin ?? "")
+        let code = run("bloodspace", input.args)
+        let out = std.sys.Stdio.Capture.stdout_text() ?? "not UTF-8"
+        let err = std.sys.Stdio.Capture.stderr_text() ?? "not UTF-8"
+        (Outcome { code, out, err }, Server.seen())
+    }
+}
+
+priv fn outcome(args: Vec<str>, move script: Script) -> Outcome needs { std.sys.Net, std.sys.Unix } {
+    let (o, _) = run_with(Input { args: args.clone() }, move script)
+    o
+}
+
+/// The request that the server got after the handshake.
+priv fn request_of(seen: Seen) -> common.ClientRequest {
+    let sent = seen.sent.view_of()
+    assert common.decode_u32(sent[0..4]) == .Some(common.PROTOCOL_VERSION)
+    assert common.decode_u32(sent[4..8]) == .Some((sent.len() - 8).to_u32())
+    match common.ClientRequest.decode(sent[8..]) {
+        .Ok(r) => r
+        .Err(_) => {
+            assert false
+            common.ClientRequest { args: [] }
+        }
+    }
+}
+
+priv fn sent_request(input: Input) -> common.ClientRequest needs { std.sys.Net, std.sys.Unix } {
+    let (_, seen) = run_with(input, answers(ok_answer()))
+    assert seen.closed == 1
+    request_of(seen)
+}
+
+priv fn ok_answer() -> common.ServerAnswer {
+    common.ServerAnswer { exit_code: 0, server_version_and_hash: client_version_and_hash() }
+}
+
+priv const NOT_CONNECTED: str = "POSIXErrorCode(rawValue: 57): Socket is not connected"
+
+test "usage" {
+    provide { Sockets } {
+        let usage = "${common.cli_usage("bloodspace")}\n"
+        assert outcome([], Script {}) == Outcome { code: 2, out: "", err: usage.clone() }
+        assert outcome(["--help"], Script {}) == Outcome { code: 0, out: usage.clone(), err: "" }
+        assert outcome(["-h", "bogus"], Script {}) == Outcome { code: 0, out: usage, err: "" }
+    }
+}
+
+test "arguments are checked before connecting" {
+    provide { Sockets } {
+        let cases: Vec<(Vec<str>, u8, str)> = [
+            (["true"], 0, "")
+            (["false"], 1, "")
+            ([""], 2, "Can't parse empty string command\n")
+            (["bogus"], 2, "Unrecognized subcommand 'bogus'\n")
+            (["mode"], 2, "ERROR: Argument '<binding-mode>' is mandatory\n")
+        ]
+        for (args, code, err) in cases {
+            let (got, seen) = run_with(Input { args: args.clone() }, Script {})
+            assert got == Outcome { code, out: "", err: err.clone() }
+            assert seen.path == ""
+        }
+    }
+}
+
+test "help of a command" {
+    provide { Sockets } {
+        let got = outcome(["workspace", "--help"], Script {})
+        assert got == Outcome { code: 0, out: "${common.help_text("workspace") ?? ""}\n", err: "" }
+    }
+}
+
+test "prints the answer and adds a newline" {
+    provide { Sockets } {
+        let answer = common.ServerAnswer { stdout: "one\ntwo", stderr: "warning\n", ..ok_answer() }
+        let got = outcome(["list-modes"], answers(answer))
+        assert got == Outcome { code: 0, out: "one\ntwo\n", err: "warning\n\n" }
+        assert outcome(["list-modes"], answers(ok_answer())) == Outcome { code: 0, out: "", err: "" }
+    }
+}
+
+test "exit status is the low byte" {
+    provide { Sockets } {
+        let cases: Vec<(i32, u8)> = [(3, 3), (-1, 255), (300, 44)]
+        for (exit_code, code) in cases {
+            let answer = common.ServerAnswer { exit_code, ..ok_answer() }
+            assert outcome(["list-modes"], answers(answer)).code == code
+        }
+    }
+}
+
+test "warns about other server version only on failure" {
+    provide { Sockets } {
+        let answer = common.ServerAnswer {
+            exit_code: 2
+            stderr: "bad"
+            server_version_and_hash: "9.9 abc"
+        }
+        let got = outcome(["list-modes"], answers(answer))
+        assert got.code == 2
+        assert got.err == """
+            bad
+            Warning: Bloodspace client/server versions don't match
+              - bloodspace CLI client version: ${client_version_and_hash()}
+              - Bloodspace.app server version: 9.9 abc
+              Possible fixes:
+              - Restart Bloodspace.app (server restart is required after each update)
+              - Reinstall and restart Bloodspace (corrupted installation)
+
+            """
+        let good = common.ServerAnswer { exit_code: 0, ..answer }
+        assert outcome(["list-modes"], answers(good)).err == "bad\n"
+    }
+}
+
+test "versions" {
+    provide { Sockets } {
+        let client = client_version_and_hash()
+        let same = outcome(["--version"], answers(common.ServerAnswer { exit_code: 2, ..ok_answer() }))
+        assert same == Outcome {
+            code: 0
+            out: "bloodspace CLI client version: $client\nBloodspace.app server version: $client\n"
+            err: ""
+        }
+        let (other, seen) = run_with(
+            Input { args: ["-v"] },
+            answers(common.ServerAnswer { server_version_and_hash: "9.9 abc", ..ok_answer() }),
+        )
+        assert request_of(seen) == common.ClientRequest { args: [] }
+        assert other.code == 0
+        assert other.out.ends_with("Bloodspace.app server version: 9.9 abc\n")
+        assert other.err.starts_with(
+            "Warning: Bloodspace client/server versions don't match. Possible fixes:\n",
+        )
+        let none = outcome(["-v"], Script { connect_error: .Some(std.os.ENOENT) })
+        assert none == Outcome {
+            code: 0
+            out: """
+                bloodspace CLI client version: $client
+                Bloodspace.app server version: Unknown. The server is not responding
+
+                """
+            err: "The operation couldn’t be completed. (Network.NWError error 2 - No such file or directory)\n"
+        }
+    }
+}
+
+test "no server" {
+    provide { Sockets } {
+        let got = outcome(["list-modes"], Script { connect_error: .Some(std.os.ECONNREFUSED) })
+        assert got == Outcome {
+            code: 2
+            out: ""
+            err: """
+                Can't connect to Bloodspace server. Is Bloodspace.app running?
+                The operation couldn’t be completed. (Network.NWError error 61 - Connection refused)
+
+                """
+        }
+    }
+}
+
+test "incompatible protocol" {
+    provide { Sockets } {
+        let cases: Vec<Vec<str>> = [["list-modes"], ["--version"], ["subscribe", "--all"]]
+        for args in cases {
+            let got = outcome(args, Script { reply: common.encode_u32(7) })
+            assert got == Outcome {
+                code: 2
+                out: ""
+                err: """
+                    Client SOCKET_PROTOCOL_VERSION: 1
+                    Server SOCKET_PROTOCOL_VERSION: 7
+
+                    The client and server versions are incompatible. (Potential fix: restart Bloodspace)
+
+                    """
+            }
+        }
+    }
+}
+
+test "server closes too early" {
+    provide { Sockets } {
+        let whole = answers(ok_answer()).reply
+        for size in 0..whole.len() {
+            let got = outcome(["list-modes"], Script { reply: whole.slice(0, size) })
+            assert got.code == 2 && got.out == ""
+            let expected = if size < 4 {
+                "Can't connect to Bloodspace server. Is Bloodspace.app running?\n${describe_errno(57)}\n"
+            } else {
+                "Failed to read from server socket: $NOT_CONNECTED\n"
+            }
+            assert got.err == expected
+        }
+    }
+}
+
+test "socket errors" {
+    provide { Sockets } {
+        let broken = outcome(["list-modes"], Script { write_error: .Some(std.os.EPIPE) })
+        assert broken.err.ends_with("(Network.NWError error 57 - Socket is not connected)\n")
+        let reset = Script { reply: greeting([]), read_error: .Some(std.os.ECONNRESET) }
+        assert outcome(["list-modes"], move reset).err == "Failed to read from server socket: $NOT_CONNECTED\n"
+    }
+}
+
+test "answer that is not an answer" {
+    provide { Sockets } {
+        let got = outcome(["list-modes"], Script { reply: greeting(["{\"a\":1}"]) })
+        assert got == Outcome { code: 2, out: "", err: "Failed to parse server response: {\"a\":1}\n" }
+        let binary = common.encode_u32(common.PROTOCOL_VERSION)
+        binary.append_move(common.encode_u32(1))
+        binary.push(255)
+        let text = outcome(["list-modes"], Script { reply: binary }).err
+        assert text == "Failed to parse server response: nil\n"
+    }
+}
+
+test "subscribe prints one line per event until the server closes" {
+    provide { Sockets } {
+        let events: Vec<str> = ["{\"_event\":\"mode-changed\",\"mode\":\"main\"}", "{\"_event\":\"é\"}"]
+        let (got, seen) = run_with(
+            Input { args: ["subscribe", "--all"] },
+            Script { reply: greeting(events), chunk: 3 },
+        )
+        assert got == Outcome {
+            code: 2
+            out: "${events[0]}\n${events[1]}\n"
+            err: "runSubscribe error: $NOT_CONNECTED\n"
+        }
+        assert request_of(seen).args == ["subscribe", "--all"]
+        assert seen.closed == 1
+    }
+}
+
+test "window and workspace from the environment" {
+    provide { Sockets } {
+        let request = sent_request(Input { args: ["list-modes"] })
+        assert request == common.ClientRequest { args: ["list-modes"] }
+
+        let ours: Vec<(str, str)> = [("BLOODSPACE_WINDOW_ID", "5"), ("BLOODSPACE_WORKSPACE", "a b")]
+        let legacy: Vec<(str, str)> = [("AEROSPACE_WINDOW_ID", "6"), ("AEROSPACE_WORKSPACE", "c")]
+        let both = ours.clone()
+        both.append_cloned(legacy)
+        let cases: Vec<(Vec<(str, str)>, u64, str)> = [(ours, 5, "a b"), (legacy, 6, "c"), (both, 5, "a b")]
+        for (env, id, name) in cases {
+            let got = sent_request(Input { args: ["list-modes"], env: env.clone() })
+            assert got.window_id == .Some(.Some(common.WindowId { raw: id }))
+            assert got.workspace == .Some(.Some(name.clone()))
+        }
+        let bad = sent_request(Input { args: ["list-modes"], env: [("BLOODSPACE_WINDOW_ID", "x")] })
+        assert bad.window_id == .Some(.None)
+    }
+}
+
+test "socket path" {
+    provide { Sockets } {
+        let cases: Vec<(Vec<(str, str)>, str)> = [
+            ([("USER", "me")], "/tmp/bloodspace-me.sock")
+            ([("LOGNAME", "me")], "/tmp/bloodspace-me.sock")
+            ([("USER", "me"), ("BLOODSPACE_SOCKET", "")], "/tmp/bloodspace-me.sock")
+            ([("USER", "me"), ("BLOODSPACE_SOCKET", "/x/y")], "/x/y")
+        ]
+        for (env, path) in cases {
+            let (_, seen) = run_with(Input { args: ["list-modes"], env: env.clone() }, answers(ok_answer()))
+            assert seen.path == path
+        }
+    }
+}
+
+test "stdin is sent only when asked for" {
+    provide { Sockets } {
+        let input: Option<str> = .Some("a\nb")
+        let explicit = sent_request(Input { args: ["workspace", "--stdin", "next"], stdin: input.clone() })
+        assert explicit.stdin == "a\nb"
+        let refused = sent_request(Input { args: ["workspace", "--no-stdin", "next"], stdin: input.clone() })
+        assert refused.stdin == ""
+        let direct = sent_request(Input { args: ["workspace", "a"], stdin: input })
+        assert direct.stdin == ""
+        let terminal = sent_request(Input { args: ["workspace", "next"] })
+        assert terminal.stdin == ""
+    }
+}
+
+test "implicit stdin is an error" {
+    provide { Sockets } {
+        for name in ["workspace", "move-node-to-workspace"] {
+            let (got, seen) = run_with(
+                Input { args: [name.clone(), "prev"], stdin: .Some("a") },
+                answers(ok_answer()),
+            )
+            assert got == Outcome { code: 2, out: "", err: "$IMPLICIT_STDIN\n" }
+            assert seen.closed == 1
+        }
+    }
+}
+
+test "stdin has at most 1000 lines" {
+    provide { Sockets } {
+        let limit = std.text.repeat("x\n", 1000)
+        for (input, ok) in [(limit.clone(), true), ("${limit}x", false), ("$limit\n", false)] {
+            let (got, _) = run_with(
+                Input { args: ["workspace", "--stdin", "next"], stdin: .Some(input.clone()) },
+                answers(ok_answer()),
+            )
+            assert got.err == if ok { "" } else { "stdin number of lines limit is exceeded\n" }
+            assert got.code == if ok { 0 } else { 2 }
+        }
+    }
+}
+
+test "output that cannot be written" {
+    let answer = common.ServerAnswer { exit_code: 3, stdout: "x", ..ok_answer() }
+    provide { std.sys.Stdio.BrokenPipe } { assert show_answer(answer) == 3 }
+    provide { std.sys.Stdio.Full } { assert show_answer(answer) == 3 }
+}
+
+test "subscribe ends when nobody reads" {
+    provide {
+        std.sys.Stdio.BrokenPipe
+        std.sys.Net.Live
+        Server.Scripted(Script { reply: common.frame("{}") })
+        ScriptedNet
+    } {
+        let fd = std.os.from_raw(FAKE_FD)
+        let code = try follow_events(fd, common.ClientRequest { args: ["subscribe", "--all"] })
+        std.sys.Net.close_quiet(move fd)
+        assert code.ok() == .Some(2)
+    }
+}
+
+test "any answer arrives whole however the reads split it" {
+    provide { Sockets } {
+        verify.property(seed: 31, trials: 150) { mut t =>
+            let answer = common.ServerAnswer { exit_code: 0, stdout: t.draw<str>(), ..ok_answer() }
+            let script = Script { chunk: t.pick(9) + 1, ..answers(answer) }
+            let expected = if answer.stdout == "" { "" } else { "${answer.stdout}\n" }
+            outcome(["list-modes"], move script) == Outcome { code: 0, out: expected, err: "" }
+        }
+    }
+}
