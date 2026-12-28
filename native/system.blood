@@ -1,0 +1,317 @@
+/// The service `System`: the state that its callbacks share, the mouse, and small questions to macOS.
+namespace native
+
+pub shareable extern service SystemCalls {
+    @c_symbol("bs_system_start") priv fn on_start() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_system_look") priv fn on_look() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_system_workspace") priv fn on_workspace() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>
+    @c_symbol("bs_system_keys") priv fn on_keys() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_system_mouse") priv fn on_mouse() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_system_mouse_up") priv fn on_mouse_up() -> std.ffi.CFn<fn(Block, u64) -> ()>
+    @c_symbol("bs_system_mouse_moved") priv fn on_mouse_moved() -> std.ffi.CFn<fn(Block, u64) -> ()>
+
+    priv fn new_event(source: u64) -> u64 = "CGEventCreate"
+    priv fn mouse_event(source: u64, kind: u32, move at: MousePoint, button: u32) -> u64 = "CGEventCreateMouseEvent"
+    priv fn event_location(event: u64) -> MousePoint = "CGEventGetLocation"
+    priv fn post_event(tap: u32, event: u64) = "CGEventPost"
+    priv fn release_event(event: u64) = "CFRelease"
+    @objc_class("NSEvent") priv fn ns_event() -> Class
+    @objc("pressedMouseButtons") priv fn pressed_buttons(c: Class) -> u64
+    @objc("addGlobalMonitorForEventsMatchingMask:handler:")
+    priv fn add_monitor(c: Class, events: u64, handler: Block) -> Option<Obj>
+    @objc("removeMonitor:") priv fn remove_monitor(c: Class, monitor: Obj)
+
+    @objc_class("NSProcessInfo") priv fn ns_process_info() -> Class
+    @objc("processInfo") priv fn process_info(c: Class) -> Obj
+    @objc("operatingSystemVersionString") priv fn version(info: Obj) -> Obj
+    @objc("precomposedStringWithCanonicalMapping") priv fn precomposed(s: Obj) -> Obj
+    priv fn session_info(session: u32, mut id: u32, mut attributes: u32) -> i32 = "SessionGetInfo"
+}
+
+/// Everything that `System.Live` needs besides the foundation of this package.
+pub bundle SystemFfi = {
+    SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls, SpawnCalls, VolumeCalls, WatchCalls
+}
+
+/// `CGPoint`. Its y grows downwards.
+@repr(C) @derive(Copy)
+priv struct MousePoint { x: f64, y: f64 }
+
+/// What the callbacks work with. Each holder has a share.
+priv struct SystemState { hub: Hub, outbox: Outbox, data: Shared<Mutex<SystemData>> }
+
+priv struct SystemData {
+    screens: ScreenList = ScreenList {}
+    /// The main thread was asked to look at the screens and hasn't done it yet.
+    look_waits: bool = false
+    hotkeys: HotkeyList = HotkeyList {}
+    watches_moves: bool = false
+    moves_block: Option<Block> = .None
+    moves_monitor: Option<Obj> = .None
+}
+
+priv fn new_system_state(move hub: Hub, move outbox: Outbox) -> SystemState {
+    SystemState { hub, outbox, data: Shared.new_mutex<SystemData>(SystemData {}) }
+}
+
+priv fn SystemState.share(s: SystemState) -> SystemState {
+    SystemState { hub: s.hub.share(), outbox: s.outbox.share(), data: s.data.share() }
+}
+
+priv fn release_system_state(move s: SystemState) {
+    let SystemState { hub, outbox, data } = s
+    Hub.release(move hub)
+    Outbox.release(move outbox)
+    Shared.release_mutex(move data)
+}
+
+/// Runs `body` with the state behind `handle`, unless that is gone. Only the main thread uses the
+/// handle, and only for the moment of `share`, so it is never busy.
+priv fn with_system(handle: u64, body: SystemState -> ()) needs { Rt } {
+    let .Some(s) = std.hot.try_with_box<SystemState, SystemState>(handle, { s => s.share() }) else { return }
+    defer release_system_state(move s)
+    with_pool() { body(s) }
+}
+
+// ---- The object that macOS calls on the main thread ----
+
+/// Lives as long as the app, because macOS keeps it as an observer.
+priv fn make_system_object(s: SystemState) -> Obj needs { Rt, SystemCalls } {
+    let c = define_class(c"NSObject", c"BSSystem", [
+        Method { sel: c"start:", imp: SystemCalls.on_start().raw(), types: c"v@:@" },
+        Method { sel: c"look:", imp: SystemCalls.on_look().raw(), types: c"v@:@" },
+        Method { sel: c"workspaceChanged:", imp: SystemCalls.on_workspace().raw(), types: c"v@:@" },
+        Method { sel: c"applyHotkeys:", imp: SystemCalls.on_keys().raw(), types: c"v@:@" },
+        Method { sel: c"applyMouse:", imp: SystemCalls.on_mouse().raw(), types: c"v@:@" },
+    ])
+    assert c.is_some()
+    let o = Rt.make(c ?? Class { raw: 0 })
+    let handle: u64 = match std.hot.try_box_new_shared<SystemState>(s.share()) {
+        .Ok(h) => h,
+        .Err(back) => {
+            release_system_state(move back)
+            0
+        },
+    }
+    assert handle != 0
+    set_handle(o, handle)
+    o
+}
+
+/// From now on the callbacks do nothing.
+priv fn retire_system_object(o: Obj) needs { Rt } {
+    if std.hot.try_box_into_inner<SystemState>(handle_of(o)) is .Some(s) { release_system_state(move s) }
+}
+
+@export("bs_system_start")
+fn on_start(this: Obj, _cmd: Sel, _argument: u64) {
+    provide { Rt, Foundation, SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls } {
+        let handle = handle_of(this)
+        with_system(handle) { s =>
+            publish_screens(s)
+            observe_workspace(this)
+            let _ = add_mouse_monitor(LEFT_MOUSE_UP, make_block(SystemCalls.on_mouse_up().raw(), handle))
+            listen_for_hotkeys(handle)
+        }
+    }
+}
+
+@export("bs_system_look")
+fn on_look(this: Obj, _cmd: Sel, _argument: u64) {
+    provide { Rt, Foundation, ScreenCalls } {
+        with_system(handle_of(this)) { s =>
+            s.data.with_mutex { mut d => d.look_waits = false }
+            publish_screens(s)
+        }
+    }
+}
+
+@export("bs_system_workspace")
+fn on_workspace(this: Obj, _cmd: Sel, notification: Obj) {
+    provide { Rt, Foundation, WorkspaceCalls } {
+        with_system(handle_of(this)) { s => note_workspace_change(s, notification) }
+    }
+}
+
+@export("bs_system_keys")
+fn on_keys(this: Obj, _cmd: Sel, _argument: u64) {
+    provide { Rt, HotkeyCalls } { with_system(handle_of(this)) { s => apply_hotkeys(s) } }
+}
+
+// ---- The mouse ----
+
+priv const LEFT_MOUSE_UP: u64 = 1 << 2
+priv const MOUSE_MOVED: u64 = 1 << 5
+/// kCGEventMouseMoved
+priv const MOVED_EVENT: u32 = 5
+
+/// Hears about events in other apps.
+priv fn add_mouse_monitor(events: u64, handler: Block) -> Option<Obj> needs { SystemCalls } {
+    SystemCalls.add_monitor(SystemCalls.ns_event(), events, handler)
+}
+
+@export("bs_system_mouse_up")
+fn on_mouse_up(b: Block, _event: u64) {
+    provide { Rt } { with_system(handle_of_block(b)) { s => s.hub.post(.LeftMouseUp) } }
+}
+
+@export("bs_system_mouse_moved")
+fn on_mouse_moved(b: Block, _event: u64) {
+    provide { Rt } { with_system(handle_of_block(b)) { s => s.hub.post(.MouseMoved) } }
+}
+
+@export("bs_system_mouse")
+fn on_mouse(this: Obj, _cmd: Sel, _argument: u64) {
+    provide { Rt, SystemCalls } {
+        let handle = handle_of(this)
+        with_system(handle) { s => apply_mouse(s, handle) }
+    }
+}
+
+/// Starts or stops the monitor of mouse moves, as `watches_moves` says.
+priv fn apply_mouse(s: SystemState, handle: u64) needs { Rt, SystemCalls } {
+    let (on, monitor, known) = s.data.with_mutex { mut d => (d.watches_moves, d.moves_monitor, d.moves_block) }
+    if on == monitor.is_some() { return }
+    if monitor is .Some(m) {
+        SystemCalls.remove_monitor(SystemCalls.ns_event(), m)
+        Rt.release(m)
+        s.data.with_mutex { mut d => d.moves_monitor = .None }
+        return
+    }
+    let block = known ?? make_block(SystemCalls.on_mouse_moved().raw(), handle)
+    let added = add_mouse_monitor(MOUSE_MOVED, block)
+    if added is .Some(m) { let _ = Rt.retain(m) }
+    s.data.with_mutex { mut d =>
+        d.moves_block = .Some(block)
+        d.moves_monitor = added
+    }
+}
+
+priv fn find_mouse() -> common.Point needs { SystemCalls } {
+    let event = SystemCalls.new_event(0)
+    if event == 0 { return common.Point { x: 0.0, y: 0.0 } }
+    let at = SystemCalls.event_location(event)
+    SystemCalls.release_event(event)
+    common.Point { x: at.x, y: at.y }
+}
+
+priv fn send_mouse(to: common.Point) needs { SystemCalls } {
+    let event = SystemCalls.mouse_event(0, MOVED_EVENT, MousePoint { x: to.x, y: to.y }, 0)
+    if event == 0 { return }
+    SystemCalls.post_event(0, event)
+    SystemCalls.release_event(event)
+}
+
+// ---- Small questions ----
+
+/// macOS's text ends at a NUL, so the parts between them are composed one by one.
+priv fn compose(whole: str) -> str needs { Rt, SystemCalls } {
+    std.text.join([to_str(SystemCalls.precomposed(text(part))) for part in whole.split("\u{0}")], "\u{0}")
+}
+
+priv fn macos_version() -> str needs { Rt, SystemCalls } {
+    to_str(SystemCalls.version(SystemCalls.process_info(SystemCalls.ns_process_info())))
+}
+
+/// callerSecuritySession
+priv const OWN_SESSION: u32 = 0xffff_ffff
+
+priv fn session_id() -> Option<u32> needs { SystemCalls } {
+    let id: u32 = 0
+    let attributes: u32 = 0
+    if SystemCalls.session_info(OWN_SESSION, mut id, mut attributes) == 0 { .Some(id) } else { .None }
+}
+
+priv fn is_locked() -> bool needs { Rt, WorkspaceCalls } {
+    match WorkspaceCalls.frontmost(workspace()) { .Some(app) => is_lock_screen_app(app), .None => false }
+}
+
+/// What `System.Live` owns. `object` finds a share of `state`.
+priv struct SystemParts { state: SystemState, object: Obj, files: FileWatch }
+
+priv fn SystemParts.new(move hub: Hub, move outbox: Outbox) -> SystemParts
+    needs { Rt, Threads, SystemCalls, WatchCalls } {
+    let state = new_system_state(move hub, move outbox)
+    let object = make_system_object(state)
+    let files = start_file_watch(state.hub)
+    SystemParts { state, object, files }
+}
+
+priv fn SystemParts.release(move p: SystemParts) needs { Rt, WatchCalls } {
+    let SystemParts { state, object, files } = p
+    stop_file_watch(move files)
+    retire_system_object(object)
+    release_system_state(move state)
+}
+
+pub layer System.Live(move hub: Hub, move outbox: Outbox): System needs {
+    Rt, Foundation, MainThread, Threads, ChildStderr, SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls
+    SpawnCalls, VolumeCalls, WatchCalls
+} {
+    let own: SystemParts = SystemParts.new(move hub, move outbox)
+    defer SystemParts.release(move own)
+
+    fn start() { with_pool() { on_main_and_wait(own.object, "start:") } }
+
+    /// Also asks the main thread to look again, because not every change of the Dock is announced.
+    fn screens() -> Vec<wm.Screen> {
+        let (now, asked) = own.state.data.with_mutex { mut d =>
+            (d.screens.screens.clone(), std.mem.replace(mut d.look_waits, true))
+        }
+        if !asked { with_pool() { on_main(own.object, "look:") } }
+        now
+    }
+    fn screens_have_separate_spaces() -> bool { own.state.data.with_mutex { mut d => d.screens.separate_spaces } }
+
+    fn mouse_location() -> common.Point { find_mouse() }
+    fn left_mouse_down() -> bool { SystemCalls.pressed_buttons(SystemCalls.ns_event()) == 1 }
+    fn move_mouse(to: common.Point) { send_mouse(to) }
+    fn watch_mouse_moves(on: bool) {
+        own.state.data.with_mutex { mut d => d.watches_moves = on }
+        with_pool() { on_main(own.object, "applyMouse:") }
+    }
+
+    fn running_apps() -> Vec<wm.RunningApp> { with_pool() { list_apps() } }
+    fn frontmost_pid() -> Option<i32> {
+        with_pool() {
+            match WorkspaceCalls.frontmost(workspace()) { .Some(app) => .Some(WorkspaceCalls.pid(app)), .None => .None }
+        }
+    }
+    fn screen_is_locked() -> bool { with_pool() { is_locked() } }
+    fn unhide_app(pid: i32) {
+        with_pool() {
+            if app_of(pid) is .Some(app) { let _ = WorkspaceCalls.unhide(app) }
+        }
+    }
+    fn terminate_app(pid: i32) -> bool {
+        with_pool() {
+            match app_of(pid) { .Some(app) => WorkspaceCalls.terminate(app), .None => false }
+        }
+    }
+
+    fn os_version() -> str {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        macos_version()
+    }
+    fn app_version(pid: i32) -> wm.AppVersion { with_pool() { version_of(pid) } }
+    fn composed(text: str) -> str {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        compose(text)
+    }
+    fn login_session_id() -> Option<u32> { session_id() }
+
+    fn set_hotkeys(keys: Vec<wm.Hotkey>) {
+        own.state.hub.set_keys(keys)
+        with_pool() { on_main(own.object, "applyHotkeys:") }
+    }
+    fn secure_input_enabled() -> bool { HotkeyCalls.secure_input() != 0 }
+    fn spawn(program: str, args: Vec<str>, env: Map<str, str>) {
+        let _ = start_process(program, args, env)
+    }
+    fn change_volume(change: wm.AudioChange) { apply_volume(change) }
+    fn volume_level() -> Option<f64> { read_volume_level() }
+    fn volume_muted() -> bool { read_volume_muted() }
+    fn watch_file(path: Option<str>) { watch_path(own.files, path) }
+}
