@@ -1,0 +1,1 @@
+Package { name: "core", ffi: Ffi { symbols: ["bs_*"] } }
