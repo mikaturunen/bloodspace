@@ -37,12 +37,18 @@ nothing here says how it feels in daily use.
 7. **Thread checks need no setup.** `blood test --tsan` ran the socket and thread tests of the server and found no data
    races (reported by the agent that wrote the server). C, Swift and Go have the same tool.
 
+8. **A test can interrupt every wait.** The review proved with a ten-line test that a waiting command
+   made the first event of a drag count as "not dragged", which moved the window back
+   (`wm/mouse_tests.blood`, "a waiting command doesn't make a drag look like a change by an app").
+
 ## Where Blood cost us
 
 1. **The macOS part is Objective-C.** Blood has no bindings for the Accessibility API, the menu bar,
    hotkeys or event monitors (`docs/PLAN.md`, "Facts established by a spike"). 3,765 lines in 18
    Objective-C files stand next to 12,847 lines of Blood, tests not counted. AeroSpace needs almost none, because
-   Swift calls these directly. This is also the part with the most risk and the least protection.
+   Swift calls these directly. This is also the part with the most risk and the least protection: the
+   worst bug of the final review was there. A slow app stayed unmanaged, because its late answer was
+   dropped (`mac/shim_ax_jobs.m`). Both sides also need code to pack and unpack bytes.
 2. **A trap skips cleanup.** After a bug such as an index out of bounds, no `defer` runs, so windows would
    stay hidden off screen. The app therefore needs an Objective-C host that keeps its own copy of the
    windows and restores them (`run_core` in `app/main.m`, `docs/QUESTIONS.md` Q10).
@@ -59,6 +65,8 @@ nothing here says how it feels in daily use.
    - A function called `with_timeout` can be defined, but calling it fails with "expected `)`, found `,`".
    - A static library can't be built from a package that lists `frameworks`, so they are named in the `.m`
      files (`mac/package.blood`). The error message says why.
+   - `std.text.is_whitespace` doesn't count the zero width space U+200B, unlike Swift, and nothing hints at such
+     differences. The review found names that we accepted and AeroSpace refuses (`common/text.blood`, `has_whitespace`).
    - The regex package matches code points and not visible characters, and Unicode composition comes from macOS
      (`docs/CONFORMANCE.md`). In Swift both are built in.
 7. **Rough edges in daily work**, all met while writing the server:

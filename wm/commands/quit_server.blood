@@ -1,9 +1,10 @@
 /// The `quit-server` command.
 namespace wm
 
-/// The event loop quits after it answered the client.
+/// The event loop quits after the current session, and after it answered the client.
 pub fn run_quit_server(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
-    let _ = (cmd.stdin, env.window, io.out.len())
+    let _ = (cmd.stdin, io.out.len())
     w.quit_requested = true
+    if !env.from_client { w.quits_at_once = true }
     common.EXIT_OK
 }

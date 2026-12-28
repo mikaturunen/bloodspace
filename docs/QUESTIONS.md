@@ -112,3 +112,27 @@ Format:
 - Answer: `World.run_request` runs a parsed command. The server decodes the request, handles `subscribe` first, then asks `World.error_when_disabled`, and only then answers `--help` and wrong arguments. The answer goes out before the server quits.
 - Based on: `newConnection` in `server.swift`
 - Changed: nothing
+
+## Q17: May the macOS layer stay in Objective-C?
+- Asked by: the user, 2026-12-28
+- Answer: No. The user's words: "if we have what it needs, part of the first version is to rip out all the objective-c and replace it all with blood." See Q20 for parts that are hard.
+- Based on: the user's words; spikes by the main session
+- Changed: phase 6 in `docs/PLAN.md`
+
+## Q18: How long may a slow app take?
+- Asked by: 4b, 2026-12-28
+- Answer: One second for all requests of a read, and ten for the first look at the start, so that its windows find their old places. A late answer isn't lost: it counts for the next look. A hung app can't hold up the start for long, because subscribing to it already fails after a second.
+- Based on: `MacApp.swift` and `initAppBundle.swift`, where every request has one second and the sum has no limit; the tests of `mac/shim_ax_jobs.m`
+- Changed: `ReadMode.Startup` in `wm/mac.blood`; the queue in the shim
+
+## Q19: Does a pattern match a title that can't be read?
+- Asked by: 4b, 2026-12-28
+- Answer: It is compared with the empty text, so `.*` matches.
+- Based on: `MacWindow.swift` (`getTitle ... ?? ""`)
+- Changed: `wm/callbacks.blood`
+
+## Q20: Are Blood's gaps and its age a reason to keep Objective-C or to use another language?
+- Asked by: the main session, 2026-12-28 (**User**, answered)
+- Answer: No. The user's words: "I don't care about the inherent risk with blood, that's the whole point of this excersise". Where there is a choice, take Blood, and work around compiler gaps in Blood. Only something that is truly impossible, shown by a compiler message or a failing test after trying the workarounds, goes back to the user. Tests, crash recovery and the limits on touching the desktop stay as they are.
+- Based on: the user's words
+- Changed: nothing; `docs/BLOOD_REVIEW.md` still records the costs

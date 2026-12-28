@@ -182,7 +182,7 @@ test "FormatTest: expand window to workspace and monitor" {
         let _ = w.tree.unbind(w.test_window(1))
         assert expanded(mut w, "workspace", o) == .Str("NULL-WORKSPACE")
         assert expanded(mut w, "monitor-name", o) == .Str("NULL-MONITOR")
-        assert expanded(mut w, "window-layout", o) == .Str("NULL-PARENT")
+        assert w.expand_format_var(.WindowLayout, o) == .Err(ExpansionError { message: "NULL-PARENT" })
     }
 }
 

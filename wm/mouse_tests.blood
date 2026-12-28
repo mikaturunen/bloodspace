@@ -197,3 +197,38 @@ test "the mouse finds floating windows before the tiles" {
         assert w.focused_id() == .Some(2)
     }
 }
+
+test "a waiting command doesn't make a drag look like a change by an app" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        wm.FakeCtl.set_interrupt(true)
+        drag_frame(1, 1500.0, { mut r => r.x = 900.0 })
+        w.handle_event(.WindowMoved(of_app_1(1)))
+        wm.FakeCtl.set_interrupt(false)
+        settle(mut w)
+        assert wm.FakeCtl.frame(of_app_1(1)) is .Some(r) && r.x == 900.0
+    }
+}
+
+test "a hung app behind the floating window under the mouse isn't asked" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        open_window(2, 9)
+        notify(mut w)
+        for id in [9u32, 1] {
+            assert request(mut w, "layout floating --window-id $id") == 0
+            settle(mut w)
+            assert request(mut w, "focus --window-id $id") == 0
+        }
+        settle(mut w)
+        w.config.focus_follows_mouse = true
+        edit_window(of_app_1(1), { mut x =>
+            x.frame = common.Rect { x: 100.0, y: 100.0, width: 200.0, height: 200.0 }
+        })
+        wm.FakeCtl.set_hung(2, true)
+        wm.FakeCtl.set_mouse(common.Point { x: 150.0, y: 150.0 }, false)
+        let before = wm.FakeCtl.cancellable_reads()
+        w.handle_event(.MouseMoved)
+        assert wm.FakeCtl.cancellable_reads() == before + 1
+    }
+}

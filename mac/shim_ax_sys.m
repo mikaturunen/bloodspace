@@ -195,12 +195,12 @@ static void answer_level(const bs_request *r, bs_buf *reply) {
   else bs_put_u8(reply, BS_REPLY_ABSENT);
 }
 
-int64_t bs_ax_read(const uint8_t *wire, size_t len, bool cancellable) {
+int64_t bs_ax_read(const uint8_t *wire, size_t len, int32_t mode) {
   size_t count = len / BS_REQUEST_SIZE;
   bs_request *requests = calloc(count + 1, sizeof *requests);
   bs_buf *replies = calloc(count + 1, sizeof *replies);
   if (!requests || !replies) abort();
-  uint32_t timeout_ms = 1000;
+  uint32_t timeout_ms = mode == BS_MODE_STARTUP ? 10000 : 1000;
   @autoreleasepool {
     for (size_t i = 0; i < count; i++) {
       bs_request *r = &requests[i];
@@ -211,7 +211,7 @@ int64_t bs_ax_read(const uint8_t *wire, size_t len, bool cancellable) {
       else if (r->kind == BS_READ_DUMP_WINDOW || r->kind == BS_READ_DUMP_APP) timeout_ms = 10000;
     }
   }
-  bool done = bs_jobs_read(requests, replies, count, cancellable, timeout_ms);
+  bool done = bs_jobs_read(requests, replies, count, mode == BS_MODE_CANCELLABLE, timeout_ms);
   bs_buf out = {0};
   for (size_t i = 0; i < count; i++) {
     bs_put_bytes(&out, replies[i].data, replies[i].len);

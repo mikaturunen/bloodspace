@@ -14,7 +14,11 @@ pub fn run_run_callback(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdI
             .None => io.fail(NO_WINDOW_IS_FOCUSED),
         },
         .OnFocusChanged => w.on_focus_changed(target, env, mut io),
-        .OnFocusedMonitorChanged => w.on_focused_monitor_changed(target, env, mut io),
+        .OnFocusedMonitorChanged => {
+            let here = w.env_for_focus(target)
+            here.from_client = env.from_client
+            w.on_focused_monitor_changed(target, here, mut io)
+        },
     }
 }
 

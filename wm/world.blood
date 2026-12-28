@@ -102,6 +102,8 @@ pub struct World {
     /// Events since the last time the server sent them to subscribers.
     pub outbox: Vec<ServerEvent> = []
     pub quit_requested: bool = false
+    /// No command runs anymore, because `quit-server` came from a hotkey or a callback.
+    pub quits_at_once: bool = false
     /// Where windows were before they closed or the screen was locked.
     pub closed_windows: FrozenWorld = FrozenWorld {}
     pub last_known_native_focus: Option<common.WindowId> = .None
@@ -138,6 +140,8 @@ pub fn World.new() -> World {
 pub struct CmdEnv {
     pub window: Option<common.WindowId> = .None
     pub workspace: Option<str> = .None
+    /// The client waits for the answer, so `quit-server` lets the rest of the line run first.
+    pub from_client: bool = false
 }
 
 /// A command's streams. Each entry of `out` and `err` is one line or block without the last newline.

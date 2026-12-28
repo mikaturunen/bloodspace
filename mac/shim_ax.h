@@ -168,7 +168,9 @@ void bs_hotkeys_start(void);  // main thread
 // ---- Called by mac/live.blood. An int64_t result is a length for bs_take. ----
 
 // `wire` holds requests of BS_REQUEST_SIZE bytes. -1 if the read was cancelled.
-int64_t bs_ax_read(const uint8_t *wire, size_t len, bool cancellable);
+// The cases of `wm.ReadMode`, in order.
+enum { BS_MODE_CANCELLABLE, BS_MODE_UNINTERRUPTED, BS_MODE_STARTUP };
+int64_t bs_ax_read(const uint8_t *wire, size_t len, int32_t mode);
 void bs_ax_write(int32_t kind, int32_t pid, uint32_t window, bool on);
 void bs_ax_set_frame(int32_t pid, uint32_t window, bool has_position, double x, double y, bool has_size,
                      double width, double height, bool wait);

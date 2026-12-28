@@ -138,3 +138,17 @@ test "after a crash the last kept world is the one to restore" {
         assert wm.load_persisted_world("me") is .Some(world) && world.is_die
     }
 }
+
+test "an app that is slow at the start finds its old place" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(2, 2)
+        let w = booted("")
+        assert request(mut w, "move-node-to-workspace --window-id 1 a") == 0
+        settle(mut w)
+        w.shut_down("me", false)
+        wm.FakeCtl.set_slow(1, true)
+        let again = booted("")
+        assert shape(again, "a") == "h_tiles([window(1)])"
+    }
+}

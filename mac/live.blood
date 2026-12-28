@@ -8,7 +8,7 @@ pub shareable extern service Shim {
     fn post(kind: i32, a: i64, b: i64, text: [u8]) = "bs_post_bytes"
     fn take(mut out: [u8]) = "bs_take"
 
-    fn ax_read(requests: [u8], cancellable: bool) -> i64 = "bs_ax_read"
+    fn ax_read(requests: [u8], mode: i32) -> i64 = "bs_ax_read"
     fn ax_write(kind: i32, pid: i32, window: u32, on: bool) = "bs_ax_write"
     fn ax_set_frame(pid: i32, window: u32, has_position: bool, x: f64, y: f64, has_size: bool, width: f64, height: f64, wait: bool) = "bs_ax_set_frame"
     fn window_is_at(x: f64, y: f64) -> i32 = "bs_window_is_at"
@@ -69,6 +69,10 @@ priv fn send_frame(w: wm.NativeWindow, change: wm.FrameChange, wait: bool) needs
     )
 }
 
+priv fn read_mode(m: wm.ReadMode) -> i32 {
+    match m { .Cancellable => 0, .Uninterrupted => 1, .Startup => 2 }
+}
+
 priv fn audio_kind(c: wm.AudioChange) -> i32 {
     match c { .Up => 0, .Down => 1, .MuteToggle => 2, .MuteOn => 3, .MuteOff => 4, .Set(_) => 5 }
 }
@@ -123,7 +127,7 @@ pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock
     fn screen_is_locked() -> bool { Shim.screen_is_locked() }
 
     fn read(requests: Vec<wm.AxRequest>, mode: wm.ReadMode) -> Option<Vec<wm.AxReply>> {
-        let len = Shim.ax_read(encode_requests(requests), mode is .Cancellable)
+        let len = Shim.ax_read(encode_requests(requests), read_mode(mode))
         if len < 0 { return .None }
         decoded(decode_replies(take(len), requests.len()))
     }

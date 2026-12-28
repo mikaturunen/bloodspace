@@ -115,7 +115,7 @@ static void test_hotkeys_follow_their_key(void) {
 
 enum { HUNG = 1000, CLOSED = 2000, SLOW_STEPS = 3000 };  // pids from here on behave like that
 static _Atomic bool hold_writes;
-static _Atomic int hang_ms, step_ms, version, gone_pid, opened, closed, steps_done;
+static _Atomic int open_ms, hang_ms, step_ms, version, gone_pid, opened, closed, steps_done;
 static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char log_text[8192];
 
@@ -151,6 +151,7 @@ static void wait_for_log(void) {
 
 static void *fake_open(int32_t pid) {
   if (pid / 1000 * 1000 == CLOSED) return NULL;
+  usleep((useconds_t)open_ms * 1000);
   opened++;
   int32_t *state = malloc(sizeof *state);
   *state = pid;
@@ -296,6 +297,48 @@ static void test_late_windows_ask_for_another_look(void) {
   CHECK(g.kind == BS_NOTIFICATION && !strcmp(g.text, "BloodspaceLateWindows"));
   CHECK(read_many(&r, 1, false, 5000) && values[0] == 2);
   CHECK(next(50).kind == -1);
+  hang_ms = 0;
+}
+
+static void test_windows_of_an_app_that_opens_slowly(void) {
+  drain();
+  version = 1;
+  hang_ms = 0;
+  open_ms = 100;
+  bs_request r = windows_of(601);
+  CHECK(read_many(&r, 1, false, 20) && kinds[0] == BS_REPLY_TIMEOUT);
+  CHECK(!strcmp(next(1000).text, "BloodspaceLateWindows"));
+  open_ms = 0;
+  CHECK(read_many(&r, 1, false, 5000) && values[0] == 1);
+  CHECK(next(50).kind == -1);
+}
+
+static void test_windows_behind_a_slow_write(void) {
+  drain();
+  version = 1;
+  bs_request r = windows_of(602);
+  CHECK(read_many(&r, 1, false, 5000) && values[0] == 1);
+  hold_writes = true;
+  bs_write w = {.kind = BS_WRITE_CLOSE, .pid = 602, .id = 1};
+  bs_jobs_write(&w, 0);
+  version = 2;
+  for (int i = 0; i < 3; i++) CHECK(read_many(&r, 1, false, 20) && kinds[0] == BS_REPLY_TIMEOUT);
+  hold_writes = false;
+  CHECK(!strcmp(next(1000).text, "BloodspaceLateWindows"));
+  CHECK(next(50).kind == -1);  // one answer for the three reads
+  take_log();
+}
+
+static void test_app_that_is_always_too_slow(void) {
+  drain();
+  version = 1;
+  hang_ms = 60;
+  bs_request r = windows_of(HUNG + 101);
+  CHECK(read_many(&r, 1, false, 10) && kinds[0] == BS_REPLY_TIMEOUT);
+  CHECK(!strcmp(next(1000).text, "BloodspaceLateWindows"));
+  CHECK(read_many(&r, 1, false, 10) && kinds[0] == BS_REPLY_WINDOWS && values[0] == 1);
+  CHECK(next(200).kind == -1);
+  CHECK(read_many(&r, 1, false, 10) && kinds[0] == BS_REPLY_TIMEOUT);  // it counts only once
   hang_ms = 0;
 }
 
@@ -696,6 +739,9 @@ int main(int argc, char **argv) {
   RUN(test_urgent_event_cancels);
   RUN(test_cancel_stops_a_running_job);
   RUN(test_late_windows_ask_for_another_look);
+  RUN(test_windows_of_an_app_that_opens_slowly);
+  RUN(test_windows_behind_a_slow_write);
+  RUN(test_app_that_is_always_too_slow);
   RUN(test_app_that_cannot_be_opened);
   RUN(test_gone_app_is_dropped);
   RUN(test_one_write_slot_per_window);

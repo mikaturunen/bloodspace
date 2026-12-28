@@ -8,7 +8,6 @@ namespace wm
 /// Returns the exit code of the last one, and 2 if none matched.
 pub fn World.on_window_detected(mut w: World, window: NodeId, env: CmdEnv, mut io: CmdIo)
     -> i32 needs { Mac } {
-    let _ = env.window
     let id = w.window_id(window)
     let app = w.app_or_unknown(window)
     let workspace = w.name_of_workspace_of(window)
@@ -22,7 +21,7 @@ pub fn World.on_window_detected(mut w: World, window: NodeId, env: CmdEnv, mut i
     let last = common.EXIT_FAIL
     for c in w.config.on_window_detected.clone() {
         if !w.matches_id(c, id) { continue }
-        last = run_shell(mut w, c.run, CmdEnv { window: .Some(id) }, mut io)
+        last = run_shell(mut w, c.run, CmdEnv { window: .Some(id), from_client: env.from_client }, mut io)
         if !c.check_further_callbacks { return last }
     }
     last
@@ -52,8 +51,8 @@ priv fn World.matches_id(mut w: World, c: WindowDetectedCallback, id: common.Win
 priv fn World.fields_match(w: World, m: WindowMatcher, window: NodeId) -> bool needs { Mac } {
     if m.during_startup is .Some(wanted) && wanted != (w.cause is .Startup) { return false }
     if m.window_title_regex is .Some(pattern) {
-        let title = w.ax_title(window) ?? { return false }
-        if !text_matches(title, pattern) { return false }
+        // As in AeroSpace, `.*` matches a title that can't be read.
+        if !text_matches(w.ax_title(window) ?? "", pattern) { return false }
     }
     let app = w.app_or_unknown(window)
     if m.app_id is .Some(id) && app.bundle_id != .Some(id.clone()) { return false }
@@ -80,7 +79,6 @@ pub fn World.name_of_workspace_of(w: World, window: NodeId) -> Option<str> {
 
 pub fn World.on_focus_changed(mut w: World, f: LiveFocus, env: CmdEnv, mut io: CmdIo) -> i32
     needs { Mac } {
-    let _ = env.window
     let workspace = w.workspace_name(f.workspace)
     let window: Option<common.WindowId> = match f.window {
         .Some(x) => .Some(w.window_id(x)),
@@ -89,16 +87,16 @@ pub fn World.on_focus_changed(mut w: World, f: LiveFocus, env: CmdEnv, mut io: C
     w.outbox.push(.FocusChanged { window, workspace })
     let commands = w.config.on_focus_changed.clone()
     let here = w.env_for_focus(f)
+    here.from_client = env.from_client
     run_shell(mut w, commands, here, mut io)
 }
 
-pub fn World.on_focused_monitor_changed(mut w: World, f: LiveFocus, env: CmdEnv, mut io: CmdIo)
+/// `here` is the environment for the focus `f`.
+pub fn World.on_focused_monitor_changed(mut w: World, f: LiveFocus, here: CmdEnv, mut io: CmdIo)
     -> i32 needs { Mac } {
-    let _ = env.window
     let workspace = w.workspace_name(f.workspace)
     let monitor = w.monitor_id(w.monitor_of_workspace(f.workspace)) ?? 0
     w.outbox.push(.FocusedMonitorChanged { workspace, monitor })
     let commands = w.config.on_focused_monitor_changed.clone()
-    let here = w.env_for_focus(f)
     run_shell(mut w, commands, here, mut io)
 }

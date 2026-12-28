@@ -490,6 +490,12 @@ test "MoveNodeToWorkspaceCommandTest: parse double dash" {
     assert args_of("$c --focus-follows-window -- foo") == to_workspace(.Direct(name("foo")), true)
 }
 
+test "MoveWorkspaceToMonitorCommandTest: parse" {
+    let c = "move-workspace-to-monitor"
+    assert args_of("$c next") == .MoveWorkspaceToMonitor { target: .Relative(.Next), wrap_around: false }
+    assert args_of("$c main") == .MoveWorkspaceToMonitor { target: .Patterns([.Main]), wrap_around: false }
+}
+
 test "MoveWorkspaceToMonitorCommandTest: parse double dash" {
     let c = "move-workspace-to-monitor"
     assert args_of("$c -- next")
