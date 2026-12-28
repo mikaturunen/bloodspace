@@ -1,0 +1,86 @@
+namespace wm.tests
+
+/// Windows 1 and 2 on the focused workspace `a`, window 3 on `b`. Window 3 is of another app.
+priv fn world_with_two_apps() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    w.test_add(w.test_root("a"), [.Window(1), .Window(2)])
+    w.test_add(w.test_root("b"), [.Window(3)])
+    w.tree.edit(w.test_window(3), { mut n => n.window.pid = 7 })
+    assert w.focus_window(w.test_window(2))
+    w
+}
+
+test "windows are found by both ids" {
+    provide { wm.FakeMac } {
+        let w = world_with_two_apps()
+        let one = w.test_window(1)
+        assert w.window_id(one).raw == 1
+        assert w.window_by_native(wm.NativeWindow { pid: 7, id: 3 }) == .Some(w.test_window(3))
+        assert w.window_by_native(wm.NativeWindow { pid: 8, id: 3 }) == .None
+        assert w.window(common.WindowId { raw: 9 }) == .None
+        assert w.app_of(one) == .Some(wm.test_app())
+        assert w.app_of(w.test_window(3)) == .None
+    }
+}
+
+test "the next window gets the focus when the focused one is gone" {
+    provide { wm.FakeMac } {
+        let w = world_with_two_apps()
+        w.garbage_collect_window(w.test_window(2), false)
+        assert w.focused_id() == .Some(1)
+        // It is the same app, so macOS moves the focus by itself.
+        assert wm.FakeCtl.focused() == .None
+        assert w.window(common.WindowId { raw: 2 }) == .None
+        assert w.broken() == .None
+    }
+}
+
+test "the focus returns to the workspace that lost a window right after the focus" {
+    provide { wm.FakeMac } {
+        let w = world_with_two_apps()
+        wm.FakeCtl.set_now(5000)
+        let _ = w.record_focus_change(4000)
+        assert w.focus_window(w.test_window(3))
+        let _ = w.record_focus_change(4500)
+        w.garbage_collect_window(w.test_window(2), true)
+        assert w.focused_id() == .Some(1)
+        // macOS still has the focus on the other app.
+        assert wm.FakeCtl.focused() == .Some(w.native_window(w.test_window(1)))
+    }
+}
+
+test "macOS follows when the focused window is of another app" {
+    provide { wm.FakeMac } {
+        let w = world_with_two_apps()
+        let four = w.test_add_window(w.test_root("b"), wm.TestWindow { id: 4 })
+        assert w.focus_window(four)
+        w.garbage_collect_window(four, true)
+        assert w.focused_id() == .Some(3)
+        assert wm.FakeCtl.focused() == .Some(wm.NativeWindow { pid: 7, id: 3 })
+    }
+}
+
+test "a window that closes later elsewhere doesn't take the focus" {
+    provide { wm.FakeMac } {
+        let w = world_with_two_apps()
+        let _ = w.record_focus_change(4000)
+        assert w.focus_window(w.test_window(3))
+        let _ = w.record_focus_change(4500)
+        wm.FakeCtl.set_now(5500)
+        w.garbage_collect_window(w.test_window(2), true)
+        assert w.focused_id() == .Some(3)
+    }
+}
+
+test "closing tells macOS and doesn't save the layout" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let rect: Option<common.Rect> = .Some(common.Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 })
+        let window = w.test_add_window(w.test_root("a"), wm.TestWindow { id: 1, rect })
+        let native = w.native_window(window)
+        w.close_window(window)
+        assert wm.FakeCtl.window(native) == .None
+        assert w.closed_windows.monitors == []
+        assert w.broken() == .None
+    }
+}

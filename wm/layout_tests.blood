@@ -1,0 +1,247 @@
+namespace wm.tests
+
+priv fn native(id: u32) -> wm.NativeWindow { wm.NativeWindow { pid: wm.TEST_PID, id } }
+
+priv fn rect(x: f64, y: f64, width: f64, height: f64) -> common.Rect {
+    common.Rect { x, y, width, height }
+}
+
+/// Where macOS has the window.
+priv fn frame(id: u32) -> common.Rect needs { wm.FakeCtl } {
+    wm.FakeCtl.frame(native(id)) ?? rect(-1.0, -1.0, 0.0, 0.0)
+}
+
+/// `count` windows that macOS knows, in the root container of the focused workspace `a`.
+priv fn with_windows(count: u64) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let root = w.test_root("a")
+    for id in 1..=count { add(mut w, root, id) }
+    let a = w.workspace_or_create("a")
+    assert w.focus_workspace(a)
+    w
+}
+
+priv fn add(mut w: wm.World, parent: wm.NodeId, id: u64) needs { wm.FakeCtl } {
+    let at: Option<common.Rect> = .Some(rect(100.0, 100.0, 400.0, 300.0))
+    let _ = w.test_add_window(parent, wm.TestWindow { id, rect: at })
+}
+
+test "tiles share the space with gaps" {
+    provide { wm.FakeMac } {
+        let w = with_windows(3)
+        w.config.gaps.inner_horizontal = wm.PerMonitor { default: 10 }
+        w.config.gaps.outer_left = wm.PerMonitor { default: 20 }
+        w.layout_workspaces()?
+        // 1900 / 3 for each, minus half a gap on every inner side. One pixel less at the bottom.
+        let third = 1900.0 / 3.0
+        assert frame(1) == rect(20.0, 0.0, third - 5.0, 1079.0)
+        assert frame(2) == rect(20.0 + third + 5.0, 0.0, third - 10.0, 1079.0)
+        assert w.tree.at(w.test_window(2)).virtual_rect
+            == .Some(rect(20.0 + third, 0.0, third, 1079.0))
+    }
+}
+
+test "weights grow equally" {
+    provide { wm.FakeMac } {
+        let w = with_windows(2)
+        w.set_weight(w.test_window(1), .H, 1000.0)
+        w.set_weight(w.test_window(2), .H, 520.0)
+        w.layout_workspaces()?
+        assert frame(1).width == 1200.0
+        assert frame(2) == rect(1200.0, 0.0, 720.0, 1079.0)
+    }
+}
+
+test "dead windows take no space" {
+    provide { wm.FakeMac } {
+        let w = with_windows(3)
+        w.test_set_status(2, .Dead)
+        w.layout_workspaces()?
+        assert frame(1).width == 960.0
+        assert frame(2) == rect(100.0, 100.0, 400.0, 300.0)
+        assert frame(3).x == 960.0
+    }
+}
+
+test "accordion children stick out next to the most recent one" {
+    provide { wm.FakeMac } {
+        let w = with_windows(5)
+        w.config.accordion_padding = 30
+        w.tree.edit(w.test_root("a"), { mut n => n.tiling.layout = .Accordion })
+        assert w.focus_window(w.test_window(3))
+        w.layout_workspaces()?
+        let x: Vec<(f64, f64)> = []
+        for id in [1u32, 2, 3, 4, 5] { x.push((frame(id).x, frame(id).max_x())) }
+        assert x == [(0.0, 1890.0), (0.0, 1860.0), (30.0, 1890.0), (60.0, 1920.0), (30.0, 1920.0)]
+    }
+}
+
+test "a lone accordion child has no padding" {
+    provide { wm.FakeMac } {
+        let w = with_windows(1)
+        w.tree.edit(w.test_root("a"), { mut n => n.tiling.layout = .Accordion })
+        w.layout_workspaces()?
+        assert frame(1) == rect(0.0, 0.0, 1920.0, 1079.0)
+    }
+}
+
+test "fullscreen ends when another window gets the focus" {
+    provide { wm.FakeMac } {
+        let w = with_windows(2)
+        w.config.gaps.outer_top = wm.PerMonitor { default: 40 }
+        let one = w.test_window(1)
+        assert w.focus_window(one)
+        w.tree.edit(one, { mut n => n.window.fullscreen = true })
+        w.layout_workspaces()?
+        assert frame(1) == rect(0.0, 40.0, 1920.0, 1040.0)
+        w.tree.edit(one, { mut n => n.window.no_outer_gaps_in_fullscreen = true })
+        w.layout_workspaces()?
+        assert frame(1) == rect(0.0, 0.0, 1920.0, 1080.0)
+        assert w.tree.at(one).physical_rect == .None
+        assert w.focus_window(w.test_window(2))
+        w.layout_workspaces()?
+        assert !w.tree.at(one).window.fullscreen
+        assert frame(1) == rect(0.0, 40.0, 960.0, 1039.0)
+    }
+}
+
+test "the dragged window stays under the mouse" {
+    provide { wm.FakeMac } {
+        let w = with_windows(2)
+        w.manipulated_with_mouse = .Some(w.window_id(w.test_window(1)))
+        w.layout_workspaces()?
+        assert frame(1) == rect(100.0, 100.0, 400.0, 300.0)
+        assert frame(2).x == 960.0
+    }
+}
+
+test "windows of invisible workspaces hide in a corner and come back" {
+    provide { wm.FakeMac } {
+        let w = with_windows(1)
+        let a = w.workspace_or_create("a")
+        add(mut w, w.floating_container(a), 2)
+        w.layout_workspaces()?
+        assert frame(2) == rect(100.0, 100.0, 400.0, 300.0)
+
+        let other = w.workspace_or_create("b")
+        assert w.focus_workspace(other)
+        w.layout_workspaces()?
+        assert w.is_hidden_in_corner(w.test_window(2))
+        assert frame(1).top_left() == common.Point { x: 1919.0, y: 1079.0 }
+        assert frame(2).top_left() == common.Point { x: 1919.0, y: 1079.0 }
+        // Hiding again doesn't forget the place.
+        w.layout_workspaces()?
+
+        assert w.focus_workspace(a)
+        w.layout_workspaces()?
+        assert !w.is_hidden_in_corner(w.test_window(2))
+        assert frame(1) == rect(0.0, 0.0, 1920.0, 1079.0)
+        assert frame(2) == rect(100.0, 100.0, 400.0, 300.0)
+    }
+}
+
+test "all windows come back when Bloodspace is disabled" {
+    provide { wm.FakeMac } {
+        let w = with_windows(1)
+        let b = w.workspace_or_create("b")
+        assert w.focus_workspace(b)
+        w.layout_workspaces()?
+        w.enabled = false
+        w.layout_workspaces()?
+        assert frame(1) == rect(0.0, 0.0, 1920.0, 1079.0)
+    }
+}
+
+test "windows hide in the corner without a neighbour" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on([wm.fake_screen(1, 0.0, 1920.0), wm.fake_screen(2, 1920.0, 1000.0)])
+        assert w.optimal_hide_corner(w.screens[0]) == .BottomLeft
+        assert w.optimal_hide_corner(w.screens[1]) == .BottomRight
+        let root = w.test_root("hidden")
+        add(mut w, root, 1)
+        w.layout_workspaces()?
+        assert frame(1).top_left() == common.Point { x: -399.0, y: 1079.0 }
+    }
+}
+
+test "Zoom hides completely" {
+    provide { wm.FakeMac } {
+        let w = with_windows(1)
+        w.apps.insert(wm.TEST_PID, wm.RunningApp { bundle_id: .Some("us.zoom.xos"), ..wm.test_app() })
+        let b = w.workspace_or_create("b")
+        assert w.focus_workspace(b)
+        w.layout_workspaces()?
+        assert frame(1).top_left() == common.Point { x: 1920.0, y: 1080.0 }
+    }
+}
+
+test "a floating window follows its workspace to another monitor" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world_on([wm.fake_screen(1, 0.0, 1920.0), wm.fake_screen(2, 1920.0, 960.0)])
+        let a = w.workspace_or_create("a")
+        add(mut w, w.floating_container(a), 1)
+        assert w.set_visible_workspace(w.screens[1].clone(), a)
+        w.layout_workspaces()?
+        assert frame(1) == rect(1970.0, 100.0, 400.0, 300.0)
+    }
+}
+
+test "hiding needs an answer from the app and can be cancelled" {
+    provide { wm.FakeMac } {
+        let w = with_windows(1)
+        let b = w.workspace_or_create("b")
+        assert w.focus_workspace(b)
+        wm.FakeCtl.set_hung(wm.TEST_PID, true)
+        w.layout_workspaces()?
+        assert !w.is_hidden_in_corner(w.test_window(1))
+        assert frame(1) == rect(100.0, 100.0, 400.0, 300.0)
+        wm.FakeCtl.set_interrupt(true)
+        let result = try w.layout_workspaces()
+        assert result.is_err()
+    }
+}
+
+priv fn overlap(a: common.Rect, b: common.Rect) -> bool {
+    let e = 0.001
+    a.x + e < b.max_x() && b.x + e < a.max_x() && a.y + e < b.max_y() && b.y + e < a.max_y()
+}
+
+/// Tiles don't overlap, unless they are in an accordion, and fill their container.
+priv fn fills(w: wm.World, id: wm.NodeId) -> bool {
+    let n = w.tree.at(id)
+    if n.kind != .Tiling { return true }
+    let own = n.physical_rect ?? { return false }
+    let area = 0.0
+    let children = w.tree.inhabited_children(id)
+    for i in 0..children.len() {
+        let r = w.tree.at(children[i]).physical_rect ?? { return false }
+        if r.width <= 0.0 || r.height <= 0.0 || !fills(w, children[i]) { return false }
+        area += r.width * r.height
+        if n.tiling.layout is .Accordion { continue }
+        for j in 0..i {
+            let other = w.tree.at(children[j]).physical_rect ?? { return false }
+            if overlap(r, other) { return false }
+        }
+    }
+    let missing = own.width * own.height - area
+    n.tiling.layout is .Accordion || (missing < 1.0 && missing > -1.0)
+}
+
+test "tiles of a random tree cover the workspace without overlap" {
+    verify.property(seed: 7, trials: 150) { mut t =>
+        provide { wm.FakeMac } {
+            let w = wm.test_world()
+            // Eight nested accordions with more padding than this would leave no space.
+            w.config.accordion_padding = 5
+            let root = w.test_root("a")
+            let count = t.pick(8) + 1
+            w.test_add_random(root, count, mut t)
+            for _ in 0..2 * count + 2 { w.normalize_containers() }
+            let a = w.workspace_or_create("a")
+            let _ = w.focus_workspace(a)
+            let done = (try w.layout_workspaces()).is_ok()
+            done && w.tree.at(root).physical_rect == .Some(rect(0.0, 0.0, 1920.0, 1079.0))
+                && fills(w, root)
+        }
+    }
+}
