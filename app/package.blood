@@ -6,4 +6,5 @@ Package {
         Dep { name: "server", caps: [.Env, .Fs, .Net, .Scheduler, .Stdio] }
         Dep { name: "mac", allow_ffi: true }
     ]
+    ffi: Ffi { symbols: ["bs_core_run"] }
 }

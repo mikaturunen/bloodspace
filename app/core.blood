@@ -1,2 +1,24 @@
-/// The server on the real macOS, called by `main.m`: not implemented yet.
+/// The server on the real macOS. `main.m` calls `bs_core_run` on a thread of its own.
 namespace app
+
+layer AppHost: server.Host needs { mac.App, mac.Shim } {
+    fn args() -> Vec<str> { mac.App.args() }
+    fn wait_for_accessibility() -> bool {
+        let granted = mac.App.wait_for_accessibility()
+        // `mac.Live` works from here on.
+        if granted { mac.Shim.start() }
+        granted
+    }
+    fn is_running(bundle_id: str) -> bool { mac.App.is_running(bundle_id) }
+}
+
+/// Returns the exit status.
+@export("bs_core_run")
+pub fn run() -> i32 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, mac.Shim, mac.UiShim, mac.App.Live, mac.Ui.Live, mac.Live,
+        AppHost
+    } {
+        server.run()
+    }
+}
