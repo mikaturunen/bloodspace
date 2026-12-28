@@ -1,0 +1,30 @@
+namespace server
+
+priv fn parsed(args: Vec<str>) -> Result<ServerArgs, Exit> { try parse_args("Bloodspace", args) }
+
+priv fn rejected(message: str) -> Result<ServerArgs, Exit> {
+    .Err(Exit { code: 2, err: message.clone() })
+}
+
+test "arguments" {
+    assert parsed([]) == .Ok(ServerArgs {})
+    assert parsed(["--read-only", "--config-path", "a.toml"])
+        == .Ok(ServerArgs { config_path: .Some("a.toml"), read_only: true })
+    // The last one wins, and a value may look like a flag.
+    assert parsed(["--config-path", "a", "--config-path", "--read-only"])
+        == .Ok(ServerArgs { config_path: .Some("--read-only") })
+}
+
+test "bad arguments" {
+    assert parsed(["--config-path"]) == rejected("Missing <path> in --config-path flag")
+    assert parsed(["--foo"]) == rejected("Unrecognized flag '--foo'")
+    assert parsed(["--read-only", "x"]) == rejected("Unrecognized flag '--read-only'")
+}
+
+test "help wins over everything and version over what follows" {
+    let help = parsed(["--foo", "-h"])
+    assert help is .Err(e) && e.code == 0 && e.out.starts_with("USAGE: Bloodspace [<options>]\n")
+    assert help is .Err(e) && e.out.contains("and ${"$"}{XDG_CONFIG_HOME}/bloodspace/bloodspace.toml")
+    let version = Exit { code: 0, out: common.version_and_hash() }
+    assert parsed(["-v", "--foo"]) == .Err(version)
+}

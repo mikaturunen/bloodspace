@@ -1,0 +1,66 @@
+namespace server
+
+priv const CONFIG: str = """
+    config-version = 2
+    persistent-workspaces = ['a', 'é']
+    [mode.main.binding]
+    """
+
+priv fn booted() -> wm.World needs { wm.FakeCtl, wm.Mac } {
+    wm.FakeCtl.set_file("/home/.bloodspace.toml", .Some(CONFIG))
+    let w = wm.World.new()
+    w.load_config("/home", .None, .None, Map.new())
+    w.start("me")
+    w
+}
+
+priv fn from_client(args: Vec<str>) -> common.ClientRequest {
+    common.ClientRequest { args: args.clone() }
+}
+
+priv fn focused(mut w: wm.World) -> str needs { wm.Mac } {
+    run_request(mut w, from_client(["list-workspaces", "--focused"])).stdout
+}
+
+test "a separate accent finds the workspace of the config" {
+    provide { wm.FakeMac } {
+        let w = booted()
+        assert run_request(mut w, from_client(["workspace", "e\u{301}"])).exit_code == 0
+        assert focused(mut w) == "é"
+        assert run_request(mut w, from_client(["list-workspaces", "--all"])).stdout == "a\né"
+    }
+}
+
+test "a separate accent in a list of workspaces" {
+    provide { wm.FakeMac } {
+        let w = booted()
+        assert run_request(mut w, from_client(["workspace", "a"])).exit_code == 0
+        let r = common.ClientRequest { stdin: "a\ne\u{301}\n", ..from_client(["workspace", "--stdin", "next"]) }
+        assert run_request(mut w, r).exit_code == 0
+        assert focused(mut w) == "é"
+    }
+}
+
+test "a disabled server runs only what enables or ends it" {
+    provide { wm.FakeMac } {
+        let w = booted()
+        assert run_request(mut w, from_client(["enable", "off"])).exit_code == 0
+        for args in [["workspace", "a"], ["workspace", "--help"], ["workspace", "--wrong"]] {
+            let a = run_request(mut w, from_client(args.to_vec()))
+            assert a.exit_code == common.EXIT_FAIL
+            assert a.stderr.contains("server is disabled")
+        }
+        assert run_request(mut w, from_client(["enable", "on"])).exit_code == 0
+        assert run_request(mut w, from_client(["workspace", "--help"])).stdout.contains("USAGE")
+    }
+}
+
+test "a client that doesn't tell its window gets a hint" {
+    provide { wm.FakeMac } {
+        let w = booted()
+        let a = run_request(mut w, common.ClientRequest { args: ["true"], window_id: .None })
+        assert a.exit_code == 0
+        assert a.stderr.starts_with("\n\nBloodspace client has sent incomplete JSON request.")
+        assert run_request(mut w, from_client(["true"])).stderr == ""
+    }
+}

@@ -1,0 +1,186 @@
+/// The control channel: a second socket at `$FAKE_CONTROL`, or else `$BLOODSPACE_SOCKET.ctl`. A
+/// connection sends one line with a command and gets the answer, so a script can use
+/// `echo "window 1 10 Notes" | nc -U path`. An error starts with `error: `.
+///
+/// ```text
+/// window <pid> <id> [<title>]   opens a focused window, and its app if needed
+/// close <pid> <id>              the window disappears
+/// quit-app <pid>                the app disappears with its windows
+/// focus <pid> <id>              the user clicks on a window
+/// hang <pid> on|off             the app doesn't answer
+/// screens <width>...            these screens stand side by side, the main one first
+/// key <notation>                presses a hotkey, such as `alt-h`
+/// mouse <x> <y> up|down
+/// lock on|off                   the lock screen
+/// clock <milliseconds>
+/// event <name>                  any other notification. `trap` makes the core crash
+/// file-changed                  the watched config changed
+/// grant on|off                  answers the Accessibility question, see `FakeHost`
+/// log                           what the server asked macOS to do
+/// frames                        a line for each window: pid, id, x, y, width, height, title
+/// slow-reads                    how often the server had to wait for an app that hangs
+/// quit                          as from the menu or a signal
+/// ```
+namespace server_fake
+
+priv struct BadCommand { message: str }
+
+priv fn number(words: Vec<str>, i: u64) -> i64 fails { BadCommand } {
+    let word = words.get_cloned(i) ?? { fail BadCommand { message: "a number is missing" } }
+    std.num.parse_i64(word) ?? { fail BadCommand { message: "'$word' isn't a number" } }
+}
+
+priv fn switch(words: Vec<str>, i: u64, on: str, off: str) -> bool fails { BadCommand } {
+    let word = words.get_cloned(i) ?? ""
+    if word != on && word != off { fail BadCommand { message: "expected $on or $off" } }
+    word == on
+}
+
+priv fn window_at(words: Vec<str>) -> wm.NativeWindow fails { BadCommand } {
+    wm.NativeWindow { pid: number(words, 1)?.to_i32(), id: number(words, 2)?.to_u32() }
+}
+
+/// An ordinary window with all of its buttons.
+priv fn normal_window(title: str) -> wm.AxSnapshot {
+    let button: wm.Attr<wm.AxButton> = .Present(wm.AxButton { enabled: .Present(true) })
+    wm.AxSnapshot {
+        subrole: .Present("AXStandardWindow")
+        title: .Present(title.clone())
+        close_button: button
+        fullscreen_button: button
+        zoom_button: button
+        minimize_button: button
+        is_focused: .Present(true)
+        is_main: .Present(true)
+        is_focused_window_of_app: .Present(true)
+    }
+}
+
+fn open_window(at: wm.NativeWindow, title: str) needs { wm.FakeCtl, wm.Mac, wm.MacEvents } {
+    if !wm.Mac.running_apps().any({ a => a.pid == at.pid }) {
+        wm.FakeCtl.add_app(wm.RunningApp {
+            pid: at.pid
+            bundle_id: .Some("test.app${at.pid}")
+            name: .Some("App ${at.pid}")
+            exec_path: .None
+            bundle_path: .None
+            policy: .Regular
+            hidden: false
+        })
+    }
+    wm.FakeCtl.add_window(wm.FakeWindow { at, title: title.clone(), snapshot: normal_window(title) })
+    wm.FakeCtl.focus(.Some(at))
+    wm.MacEvents.post(.Notification("AXWindowCreated"))
+}
+
+/// False if no hotkey has this notation now.
+fn press_key(notation: str) -> bool needs { wm.FakeCtl, wm.MacEvents } {
+    let .Ok(key) = wm.parse_hotkey(notation, wm.KeyPreset.Qwerty.keys()) else { return false }
+    let hotkeys = wm.FakeCtl.hotkeys()
+    let i = hotkeys.find_index({ k => k == key }) ?? { return false }
+    wm.MacEvents.post(.KeyPressed(i))
+    true
+}
+
+priv fn screens_of(words: Vec<str>) -> Vec<wm.Screen> fails { BadCommand } {
+    let out: Vec<wm.Screen> = []
+    let x: f64 = 0.0
+    for i in 1..words.len() {
+        let width = number(words, i)?.to_f64()
+        out.push(wm.fake_screen(i, x, width))
+        x += width
+    }
+    if out.is_empty() { fail BadCommand { message: "a width is missing" } }
+    out
+}
+
+priv fn frames(windows: Vec<wm.NativeWindow>) -> str needs { wm.FakeCtl } {
+    let lines: Vec<str> = []
+    for at in windows {
+        let w = wm.FakeCtl.window(at) ?? { continue }
+        let f = [n.to_i64() for n in [w.frame.x, w.frame.y, w.frame.width, w.frame.height]]
+        lines.push("${at.pid} ${at.id} ${f[0]} ${f[1]} ${f[2]} ${f[3]} ${w.title}")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// `windows` has all windows that were ever opened here.
+priv fn execute(
+    words: Vec<str>,
+    mut windows: Vec<wm.NativeWindow>,
+) -> str needs { FakeAccess, Pending, wm.FakeCtl, wm.Mac, wm.MacEvents } fails { BadCommand } {
+    match words[0] {
+        "window" => {
+            let at = window_at(words)?
+            open_window(at, std.text.join(words.slice(std.num.min(3, words.len()), words.len()), " "))
+            windows.push(at)
+        }
+        "close" => {
+            wm.FakeCtl.remove_window(window_at(words)?)
+            wm.MacEvents.post(.Notification("AXUIElementDestroyed"))
+        }
+        "quit-app" => {
+            wm.Mac.terminate_app(number(words, 1)?.to_i32())
+            wm.MacEvents.post(.Notification("NSWorkspaceDidTerminateApplicationNotification"))
+        }
+        "focus" => {
+            wm.FakeCtl.focus(.Some(window_at(words)?))
+            wm.MacEvents.post(.Notification("AXFocusedWindowChanged"))
+        }
+        "hang" => wm.FakeCtl.set_hung(number(words, 1)?.to_i32(), switch(words, 2, "on", "off")?)
+        "screens" => {
+            wm.FakeCtl.set_screens(screens_of(words)?)
+            wm.MacEvents.post(.ScreensChanged)
+        }
+        "key" => {
+            let notation = words.get_cloned(1) ?? ""
+            if !press_key(notation) { fail BadCommand { message: "no hotkey '$notation'" } }
+        }
+        "mouse" => {
+            let at = common.Point { x: number(words, 1)?.to_f64(), y: number(words, 2)?.to_f64() }
+            let down = switch(words, 3, "down", "up")?
+            let was_down = wm.Mac.left_mouse_down()
+            wm.FakeCtl.set_mouse(at, down)
+            wm.MacEvents.post(if was_down && !down { .LeftMouseUp } else { .MouseMoved })
+        }
+        "lock" => {
+            wm.FakeCtl.set_locked(switch(words, 1, "on", "off")?)
+            wm.MacEvents.post(.Notification("lock"))
+        }
+        "clock" => wm.FakeCtl.set_now(number(words, 1)?.to_u64())
+        "event" => wm.MacEvents.post(.Notification(words.get_cloned(1) ?? ""))
+        "file-changed" => wm.MacEvents.post(.FileChanged)
+        "grant" => FakeAccess.answer(switch(words, 1, "on", "off")?)
+        "log" => { return std.text.join(wm.FakeCtl.log(), "\n") }
+        "frames" => { return frames(windows) }
+        "slow-reads" => { return "${Pending.slow_reads()}" }
+        "quit" => wm.MacEvents.post(.Quit)
+        _ => fail BadCommand { message: "unknown command '${words[0]}'" }
+    }
+    "ok"
+}
+
+/// Serves one connection after the other until its task is cancelled.
+fn serve_control(listener: std.os.Fd) needs {
+    FakeAccess, Pending, wm.FakeCtl, wm.Mac, wm.MacEvents, std.sys.Net
+} {
+    let windows: Vec<wm.NativeWindow> = []
+    while !std.tasks.scope_cancelled() {
+        let client = match move (try std.sys.Net.accept(listener)) {
+            .Ok(fd) => move fd
+            .Err(_) => { return }
+        }
+        let words = (read_line(client) ?? "").split(" ")
+        let reply = execute(words, mut windows) catch { BadCommand { message } => "error: $message" }
+        // The script may have gone already.
+        let _ = (try std.sys.Net.send(client, "$reply\n")).is_ok()
+        std.sys.Net.close_quiet(move client)
+    }
+}
+
+/// Without the newline.
+priv fn read_line(client: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let line = std.bytes.Bytes.new()
+    while !line.view_of().to_vec().contains('\n') { if std.sys.Net.recv(client, mut line)? == 0 { break } }
+    line.to_str()?.trim()
+}

@@ -1,0 +1,73 @@
+/// What the server does with the `World`: starting it and answering clients. Follows `newConnection` in
+/// `server.swift`.
+namespace server
+
+fn load_config(mut w: wm.World, forced_path: Option<str>) needs { wm.Mac, std.sys.Env } {
+    let env: Map<str, str> = Map.new()
+    for (name, value) in std.sys.Env.vars() { env.insert(name.clone(), value.clone()) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    w.load_config(home, std.sys.Env.var("XDG_CONFIG_HOME"), forced_path, env)
+}
+
+/// Handles one event, or refreshes once nothing else is waiting. False if it's time to quit.
+fn step(mut w: wm.World, link: Link) -> bool needs { wm.Mac, wm.MacEvents } {
+    match wm.MacEvents.next(if w.refresh_pending { .Some(0) } else { .None }) {
+        .Some(.Quit) => { return false }
+        // One job for each event. Taking more would leave events that interrupt later sessions.
+        .Some(.Request) => { if link.take_job() is .Some(job) { run_job(mut w, link, job) } }
+        .Some(e) => w.handle_event(e)
+        .None => w.refresh_if_pending()
+    }
+    send_events(mut w, link)
+    !w.quit_requested
+}
+
+fn send_events(mut w: wm.World, link: Link) {
+    for e in w.take_outbox() { link.send(.Event(event_message(e))) }
+}
+
+priv fn run_job(mut w: wm.World, link: Link, job: Job) needs { wm.Mac } {
+    match job.work {
+        .Run(request) => {
+            let answer = run_request(mut w, request)
+            // Subscribers learn what a command did before its client goes on.
+            send_events(mut w, link)
+            link.send(.Answer { client: job.client, answer })
+        }
+        .Subscribe { events, send_initial } => {
+            let initial = if send_initial { w.initial_events(events) } else { [] }
+            link.send(.Subscribed {
+                client: job.client
+                events: events.clone()
+                initial: [event_message(e) for e in initial]
+            })
+        }
+    }
+}
+
+/// Swift finds texts equal however their accents are written. The config is composed already, so names
+/// from the client have to be too.
+fn run_request(mut w: wm.World, r: common.ClientRequest) -> common.ServerAnswer needs { wm.Mac } {
+    let parsed = common.parse_cmd([wm.Mac.composed(a) for a in r.args])
+    if w.error_when_disabled(parsed) is .Some(message) { return answer(common.EXIT_FAIL, "", message) }
+    match parsed {
+        .Help(text) => answer(common.EXIT_OK, text, "")
+        .Failure { message, exit_code } => answer(exit_code, "", message)
+        .Cmd(cmd) => {
+            let workspace: Option<str> = match r.workspace.clone() ?? .None {
+                .Some(name) => .Some(wm.Mac.composed(name))
+                .None => .None
+            }
+            let env = wm.CmdEnv { window: r.window_id ?? .None, workspace }
+            // `eval` may pass it on to a program. Otherwise `--stdin` reads names of workspaces.
+            let has_names = cmd.stdin == .Some(true) && !(cmd.args is .Eval)
+            let io = wm.CmdIo { stdin: if has_names { wm.Mac.composed(r.stdin) } else { r.stdin.clone() } }
+            let code = w.run_request(.Cmd(cmd.clone()), env, mut io)
+            let err = std.text.join(io.err, "\n")
+            if r.window_id is .None || r.workspace is .None { err.push("\n\n$INCOMPLETE") }
+            answer(code, std.text.join(io.out, "\n"), err)
+        }
+    }
+}
+
+priv const INCOMPLETE: str = "Bloodspace client has sent incomplete JSON request. 'windowId' or/and 'workspace' fields are missing. Please forward your BLOODSPACE_WINDOW_ID and BLOODSPACE_WORKSPACE environment variables to these JSON fields. If the appropriate environment variables are empty, pass explicit 'null' in the JSON."

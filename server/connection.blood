@@ -1,0 +1,179 @@
+/// One client, without its socket: what its bytes mean and which bytes it gets. Follows `newConnection`
+/// in `server.swift`.
+namespace server
+
+/// A request that says it is longer is refused. AeroSpace has no limit.
+const MAX_REQUEST: u64 = 67_108_864
+/// A subscriber that has more unread bytes is dropped.
+const MAX_BACKLOG: u64 = 1_048_576
+
+@derive(Copy, Eq, Show)
+enum Phase {
+    /// The client hasn't sent its protocol version.
+    Version
+    Idle
+    /// The core works on a request. Nothing more is read until it's answered.
+    Waiting
+    Subscribed
+    /// Ends once everything is sent.
+    Closing
+}
+
+/// What the core has to do for a client.
+@derive(Eq, Show)
+enum Work {
+    Run(common.ClientRequest)
+    Subscribe { events: Vec<common.EventType>, send_initial: bool }
+}
+
+struct Connection {
+    phase: Phase = .Version
+    input: std.bytes.Bytes = std.bytes.Bytes.new()
+    output: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How much of `output` is sent.
+    sent: u64 = 0
+    events: Vec<common.EventType> = []
+    /// The client doesn't send anymore. It may still read.
+    ended: bool = false
+}
+
+fn Connection.wants_input(c: Connection) -> bool { !c.ended && !(c.phase is .Waiting | .Closing) }
+
+fn Connection.unsent(c: Connection) -> u64 { c.output.len() - c.sent }
+
+/// Neither the core nor the client counts on this connection.
+fn Connection.is_idle(c: Connection) -> bool { !(c.phase is .Waiting | .Subscribed) }
+
+/// Nothing more can happen on this connection.
+fn Connection.is_done(c: Connection) -> bool {
+    match c.phase {
+        .Version | .Idle => c.ended && c.unsent() == 0
+        .Waiting => false
+        .Subscribed => c.ended || c.unsent() > MAX_BACKLOG
+        .Closing => c.unsent() == 0
+    }
+}
+
+fn Connection.receive(mut c: Connection, bytes: [u8]) {
+    // Subscribers have nothing to say, but reading shows when they leave.
+    if c.wants_input() && !(c.phase is .Subscribed) { c.input.push_bytes(bytes) }
+}
+
+fn Connection.did_send(mut c: Connection, count: u64) {
+    c.sent += count
+    if c.sent == c.output.len() {
+        c.output.clear()
+        c.sent = 0
+    }
+}
+
+/// The next request, if it's complete. Requests that the core needn't see are answered here.
+fn Connection.next_work(mut c: Connection) -> Option<Work> {
+    if c.phase is .Version {
+        let version = common.decode_u32(c.take_input(4)?) ?? 0
+        // Every client gets the only version there is.
+        c.output.push_bytes(common.encode_u32(common.PROTOCOL_VERSION))
+        c.phase = if version == common.PROTOCOL_VERSION { .Idle } else { .Closing }
+    }
+    while c.phase is .Idle {
+        let payload = c.take_message()?
+        if c.read_request(payload) is .Some(work) {
+            c.phase = .Waiting
+            return .Some(work)
+        }
+    }
+    .None
+}
+
+/// The first `count` bytes of the input, once they are there.
+priv fn Connection.take_input(mut c: Connection, count: u64) -> Option<Vec<u8>> {
+    if c.input.len() < count { return .None }
+    let taken = c.input.view_of()[..count].to_vec()
+    c.input.consume(count)
+    .Some(taken)
+}
+
+priv fn Connection.take_message(mut c: Connection) -> Option<Vec<u8>> {
+    if c.input.len() < 4 { return .None }
+    let size = std.bytes.load_u32_le(c.input, 0).to_u64()
+    if size > MAX_REQUEST {
+        c.refuse("Error: The request is longer than $MAX_REQUEST bytes")
+        c.phase = .Closing
+        return .None
+    }
+    if c.input.len() < size + 4 { return .None }
+    c.input.consume(4)
+    c.take_input(size)
+}
+
+priv fn Connection.read_request(mut c: Connection, payload: [u8]) -> Option<Work> {
+    let request = match common.ClientRequest.decode(payload) {
+        .Ok(r) => r.clone()
+        .Err(message) => {
+            c.refuse("Can't parse request '${described(payload)}'.\nError: $message")
+            return .None
+        }
+    }
+    if request.args.is_empty() || request.args[0] != "subscribe" { return .Some(.Run(request)) }
+    // Subscribing works also while the server is disabled.
+    match common.parse_cmd(request.args) {
+        .Cmd(cmd) => {
+            if cmd.args is .Subscribe { events, send_initial } {
+                return .Some(.Subscribe { events: events.clone(), send_initial })
+            }
+        }
+        .Help(text) => c.push_message(answer(common.EXIT_OK, text, "").encode())
+        .Failure { message, exit_code } => c.push_message(answer(exit_code, "", message).encode())
+    }
+    .None
+}
+
+/// How Swift prints an optional string.
+priv fn described(payload: [u8]) -> str {
+    match try std.text.from_utf8_slice(payload) {
+        .Ok(text) => "Optional(${std.json.encode(text)})"
+        .Err(_) => "nil"
+    }
+}
+
+fn answer(exit_code: i32, stdout: str, stderr: str) -> common.ServerAnswer {
+    common.ServerAnswer {
+        exit_code
+        stdout: stdout.clone()
+        stderr: stderr.clone()
+        server_version_and_hash: common.version_and_hash()
+    }
+}
+
+priv fn Connection.refuse(mut c: Connection, message: str) {
+    c.push_message(answer(common.EXIT_FAIL, "", message).encode())
+}
+
+priv fn Connection.push_message(mut c: Connection, payload: str) {
+    c.output.push_bytes(common.frame(payload))
+}
+
+/// The core's answer to the last `Work.Run`.
+fn Connection.finish(mut c: Connection, a: common.ServerAnswer) {
+    c.push_message(a.encode())
+    if c.phase is .Waiting { c.phase = .Idle }
+}
+
+/// The core's answer to the last `Work.Subscribe`.
+fn Connection.subscribe(mut c: Connection, events: Vec<common.EventType>, initial: Vec<common.EventMessage>) {
+    c.phase = .Subscribed
+    c.events = events.clone()
+    c.input.clear()
+    for e in initial { c.notify(e) }
+}
+
+/// Sends an event if the client subscribed to it.
+fn Connection.notify(mut c: Connection, e: common.EventMessage) {
+    if c.phase is .Subscribed && c.events.contains(e.event) { c.push_message(e.encode()) }
+}
+
+/// The server ends: a request that the core won't answer fails, and nothing more is read.
+fn Connection.stop(mut c: Connection, reason: str) {
+    if c.phase is .Waiting { c.refuse(reason) }
+    c.phase = .Closing
+}

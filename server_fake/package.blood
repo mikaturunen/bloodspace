@@ -1,1 +1,11 @@
-Package { name: "server_fake", deps: [Dep { name: "common" }, Dep { name: "wm" }, Dep { name: "server" }] }
+Package {
+    name: "server_fake"
+    entry: "server_fake.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "common" }
+        Dep { name: "wm" }
+        Dep { name: "server", caps: [.Env, .Fs, .Net, .Scheduler, .Stdio] }
+    ]
+}

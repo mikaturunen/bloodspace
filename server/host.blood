@@ -1,0 +1,13 @@
+/// What the server needs from the program around it. `app` gives it the real one and `server_fake` a
+/// scripted one.
+namespace server
+
+pub shareable service Host {
+    /// The program first, then its arguments.
+    fn args() -> Vec<str>
+    /// Waits until the user grants the Accessibility permission. False if the app is asked to quit
+    /// meanwhile. Nothing may use `wm.Mac` before this returned true.
+    fn wait_for_accessibility() -> bool
+    /// Whether another process with this bundle id runs.
+    fn is_running(bundle_id: str) -> bool
+}

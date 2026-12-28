@@ -1,0 +1,105 @@
+/// An event queue that waits, unlike the one of `wm.FakeMac`. It keeps the order and the rules of
+/// `wm.MacEvents`.
+namespace server_fake
+
+/// For `TestMac`, which has to notice while it waits for an app that an event is urgent.
+shareable service Pending {
+    /// Waits until an event is queued that interrupts reads. False after `timeout_ms`.
+    fn wait_for_urgent(timeout_ms: u64) -> bool
+    /// How often a read had to wait for an app that hangs.
+    fn slow_reads() -> u64
+    fn count_slow_read()
+}
+
+/// `MacEvents.next` returns the lowest one first.
+priv fn rank(e: wm.MacEvent) -> u64 {
+    match e {
+        .Quit => 0
+        .Request => 1
+        .KeyPressed(_) => 2
+        .Menu(_) => 3
+        .LeftMouseUp => 4
+        .MouseMoved => 5
+        .WindowMoved(_) => 6
+        .WindowResized(_) => 7
+        .FileChanged => 8
+        .ScreensChanged => 9
+        .AppActivated => 10
+        .AppHidden => 11
+        .Notification(_) => 12
+    }
+}
+
+priv fn is_urgent(e: wm.MacEvent) -> bool { rank(e) <= 3 }
+
+priv fn enqueue(mut queue: Vec<wm.MacEvent>, e: wm.MacEvent) {
+    if !(e is .Request | .KeyPressed(_) | .Menu(_)) { queue.retain { x => x != e } }
+    queue.push(e.clone())
+}
+
+priv fn add(queue: Shared<Mutex<Vec<wm.MacEvent>>>, e: wm.MacEvent) {
+    queue.with_mutex { mut q => enqueue(mut q, e) }
+}
+
+priv fn take_first(mut queue: Vec<wm.MacEvent>) -> Option<wm.MacEvent> {
+    let first: Option<u64> = .None
+    for i in 0..queue.len() {
+        if first is .Some(f) && rank(queue[f]) <= rank(queue[i]) { continue }
+        first = .Some(i)
+    }
+    queue.try_remove(first?)
+}
+
+priv fn release_events(move c: std.sync.Channel<wm.MacEvent>) { std.sync.Channel.release(move c) }
+
+/// Only the core calls `next` and `wait_for_urgent`.
+layer FakeEvents: wm.MacEvents, Pending {
+    let incoming: std.sync.Channel<wm.MacEvent> = std.sync.Channel.unbounded<wm.MacEvent>()
+    let queue: Shared<Mutex<Vec<wm.MacEvent>>> = Shared.new_mutex<Vec<wm.MacEvent>>([])
+    let slow: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+    defer release_events(move incoming)
+
+    fn post(event: wm.MacEvent) { let _ = incoming.send(event.clone()) }
+
+    fn next(timeout_ms: Option<u64>) -> Option<wm.MacEvent> {
+        let end: Option<u64> = match timeout_ms {
+            .Some(ms) => .Some(std.perf.now_ns() + ms * 1_000_000)
+            .None => .None
+        }
+        loop {
+            while incoming.try_recv() is .Ok(e) { add(queue, e) }
+            if (queue.with_mutex { mut q => take_first(mut q) }) is .Some(e) {
+                // How the control channel makes the core trap.
+                assert e != .Notification("trap")
+                return .Some(e)
+            }
+            let received = match end {
+                .Some(t) => incoming.recv_timeout(left(t)).ok()
+                // Also ends when the scope is cancelled.
+                .None => (try incoming.recv()).ok()
+            }
+            let .Some(e) = received else { return .None }
+            add(queue, e)
+        }
+    }
+
+    fn wait_for_urgent(timeout_ms: u64) -> bool {
+        let end = std.perf.now_ns() + timeout_ms * 1_000_000
+        loop {
+            while incoming.try_recv() is .Ok(e) { add(queue, e) }
+            if queue.with_mutex({ mut q => q.any({ e => is_urgent(e) }) }) { return true }
+            match incoming.recv_timeout(left(end)) {
+                .Ok(e) => add(queue, e)
+                .Err(_) => { return false }
+            }
+        }
+    }
+
+    fn slow_reads() -> u64 { slow.with_mutex { mut n => n } }
+    fn count_slow_read() { slow.with_mutex { mut n => n += 1 } }
+}
+
+priv fn left(end: u64) -> u64 {
+    let now = std.perf.now_ns()
+    if end > now { end - now } else { 0 }
+}
