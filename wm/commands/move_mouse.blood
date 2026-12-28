@@ -2,6 +2,33 @@
 namespace wm
 
 pub fn run_move_mouse(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("move-mouse: not implemented yet")
+    let .MoveMouse { target: to, fail_if_noop } = cmd.args else { return common.EXIT_FAIL }
+    let mouse = Mac.mouse_location()
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let lazy = to is .WindowLazyCenter | .MonitorLazyCenter
+    let of_window = to is .WindowLazyCenter | .WindowForceCenter
+    let rect = if of_window {
+        w.window_subject_rect(target, mut io) ?? { return common.EXIT_FAIL }
+    } else {
+        w.monitor_of_workspace(target.workspace).rect
+    }
+    if lazy && rect.contains(mouse) {
+        let place = if of_window { "window" } else { "monitor" }
+        return noop(mut io, fail_if_noop, "The mouse already belongs to the $place")
+    }
+    Mac.move_mouse(rect.center())
+    common.EXIT_OK
+}
+
+/// `.None` after an error message.
+priv fn World.window_subject_rect(w: World, target: LiveFocus, mut io: CmdIo) -> Option<common.Rect>
+    needs { Mac } {
+    let window = target.window ?? {
+        io.err.push(NO_WINDOW_IS_FOCUSED.clone())
+        return .None
+    }
+    if w.tree.at(window).physical_rect is .Some(r) { return .Some(r) }
+    let read = w.ax_rect(window, .Uninterrupted) ?? .None
+    if read is .None { io.err.push("Failed to get rect of window '${w.window_id(window).raw}'") }
+    read
 }

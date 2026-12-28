@@ -1,7 +1,9 @@
 /// The `workspace-back-and-forth` command.
 namespace wm
 
-pub fn run_workspace_back_and_forth(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("workspace-back-and-forth: not implemented yet")
+pub fn run_workspace_back_and_forth(
+    mut w: World, _cmd: common.Cmd, _env: CmdEnv, mut _io: CmdIo,
+) -> i32 {
+    let ws = w.prev_focused_workspace() ?? { return common.EXIT_FAIL }
+    exit_code(w.focus_workspace(ws))
 }

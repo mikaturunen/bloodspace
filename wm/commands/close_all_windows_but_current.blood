@@ -1,7 +1,22 @@
 /// The `close-all-windows-but-current` command.
 namespace wm
 
-pub fn run_close_all_windows_but_current(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("close-all-windows-but-current: not implemented yet")
+pub fn run_close_all_windows_but_current(
+    mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo,
+) -> i32 needs { Mac } {
+    let .CloseAllWindowsButCurrent { quit_if_last_window } = cmd.args else {
+        return common.EXIT_FAIL
+    }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let focused = target.window ?? { return io.fail("Empty workspace") }
+    let others = w.tree.inhabited_windows(target.workspace).filter { x => x != focused }
+    // Closing one window can remove others, so only the ids are safe to keep.
+    let ids = others.map { x => w.window_id(x) }
+    let close = common.Cmd { args: .Close { quit_if_last_window } }
+    let result = common.EXIT_OK
+    for id in ids {
+        let code = run_close(mut w, close, CmdEnv { window: .Some(id) }, mut io)
+        if code != common.EXIT_OK { result = code }
+    }
+    result
 }

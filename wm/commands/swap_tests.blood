@@ -1,0 +1,95 @@
+/// Ported from SwapCommandTest.swift.
+namespace wm.tests
+
+/// Runs `line` and compares the tiles. Window 1 has to keep the focus.
+priv fn assert_swap(mut w: wm.World, line: str, tiles: wm.LayoutDescription) needs { wm.Mac } {
+    expect_silent(mut w, line)
+    assert tiles_of(mut w, "a") == tiles
+    assert w.focused_id() == .Some(1)
+    let root = w.test_root("a")
+    assert w.tree.most_recent_window(root) == .Some(w.test_window(1))
+}
+
+/// Windows `a` and `b` above each other, and `c` beside them.
+priv fn column_and_window(a: u64, b: u64, c: u64) -> wm.LayoutDescription {
+    .HTiles([.VTiles([.Window(a), .Window(b)]), .Window(c)])
+}
+
+test "swap: swap windows, directional" {
+    provide { wm.FakeMac } {
+        let w = world_with([.VTiles([.Window(1), .Window(2)]), .Window(3)], 1)
+        assert_swap(mut w, "swap right", column_and_window(3, 2, 1))
+        assert_swap(mut w, "swap left", column_and_window(1, 2, 3))
+        assert_swap(mut w, "swap down", column_and_window(2, 1, 3))
+        assert_swap(mut w, "swap up", column_and_window(1, 2, 3))
+    }
+}
+
+test "swap: swap windows, dfs relative" {
+    provide { wm.FakeMac } {
+        let w = world_with([.VTiles([.Window(1), .Window(2)]), .Window(3)], 1)
+        assert_swap(mut w, "swap dfs-next", column_and_window(2, 1, 3))
+        assert_swap(mut w, "swap dfs-next", column_and_window(2, 3, 1))
+        assert_swap(mut w, "swap dfs-prev", column_and_window(2, 1, 3))
+        assert_swap(mut w, "swap dfs-prev", column_and_window(1, 2, 3))
+    }
+}
+
+test "swap: dfs relative skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = world_with([
+            .Window(1), .Window(2), .VTiles([.Window(3), .Window(4)]), .Window(5)
+        ], 1)
+        w.test_set_status(2, .Dead)
+        w.test_set_status(3, .Invisible)
+        let last: wm.LayoutDescription =
+            .HTiles([.Window(4), .Window(2), .VTiles([.Window(3), .Window(5)]), .Window(1)])
+        let nested: wm.LayoutDescription =
+            .HTiles([.Window(4), .Window(2), .VTiles([.Window(3), .Window(1)]), .Window(5)])
+        assert_swap(mut w, "swap dfs-next", nested)
+        assert_swap(mut w, "swap dfs-next", last)
+        assert run_tree_cmd(mut w, "swap dfs-next").code == 2
+        assert tiles_of(mut w, "a") == last
+        assert_swap(mut w, "swap --wrap-around dfs-next",
+            .HTiles([.Window(1), .Window(2), .VTiles([.Window(3), .Window(5)]), .Window(4)]))
+        assert_swap(mut w, "swap --wrap-around dfs-prev", last)
+        assert_swap(mut w, "swap dfs-prev", nested)
+    }
+}
+
+test "swap: directional wrapping" {
+    provide { wm.FakeMac } {
+        let w = world_with(three_windows(), 1)
+        assert_swap(mut w, "swap --wrap-around left", .HTiles([.Window(3), .Window(2), .Window(1)]))
+        assert_swap(mut w, "swap --wrap-around right", .HTiles(three_windows()))
+        assert run_tree_cmd(mut w, "swap left").code == 2
+    }
+}
+
+test "swap: dfs relative wrapping" {
+    provide { wm.FakeMac } {
+        let w = world_with(three_windows(), 1)
+        assert_swap(mut w, "swap --wrap-around dfs-prev", .HTiles([.Window(3), .Window(2), .Window(1)]))
+        assert_swap(mut w, "swap --wrap-around dfs-next", .HTiles(three_windows()))
+    }
+}
+
+test "swap: swap focus" {
+    provide { wm.FakeMac } {
+        let w = world_with(three_windows(), 2)
+        expect_silent(mut w, "swap --swap-focus right")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(3), .Window(2)])
+        assert w.focused_id() == .Some(3)
+        let root = w.test_root("a")
+        assert w.tree.most_recent_window(root) == .Some(w.test_window(3))
+    }
+}
+
+test "swap wraps around to the window itself" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "swap --wrap-around left")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+        assert w.broken() == .None
+    }
+}

@@ -1,0 +1,55 @@
+namespace wm.tests
+
+priv fn fullscreen_of(w: wm.World, id: u64) -> (bool, bool) {
+    let data = w.tree.at(w.test_window(id)).window.clone()
+    (data.fullscreen, data.no_outer_gaps_in_fullscreen)
+}
+
+test "fullscreen toggles" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "fullscreen")
+        assert fullscreen_of(w, 1) == (true, false)
+        expect_silent(mut w, "fullscreen")
+        assert fullscreen_of(w, 1) == (false, false)
+        expect_silent(mut w, "fullscreen --no-outer-gaps on")
+        assert fullscreen_of(w, 1) == (true, true)
+        expect_silent(mut w, "fullscreen off")
+        assert fullscreen_of(w, 1) == (false, false)
+    }
+}
+
+test "fullscreen that changes nothing" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let off = run_tree_cmd(mut w, "fullscreen off")
+        assert off.code == 0
+        assert off.err == ["Already not fullscreen. Tip: use --fail-if-noop to exit with non-zero code"]
+        expect_silent(mut w, "fullscreen on")
+        let on = run_tree_cmd(mut w, "fullscreen on")
+        assert on.err == ["Already fullscreen. Tip: use --fail-if-noop to exit with non-zero code"]
+        let failed = run_tree_cmd(mut w, "fullscreen on --fail-if-noop")
+        assert failed.code == 2
+        assert failed.err == []
+    }
+}
+
+test "fullscreen makes the window the most recent one of its workspace but doesn't focus it" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        w.test_add(w.test_root("b"), [.Window(2), .Window(3)])
+        expect_silent(mut w, "fullscreen --window-id 2")
+        let b = w.workspace_or_create("b")
+        assert w.tree.most_recent_window(b) == .Some(w.test_window(2))
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "fullscreen needs a window" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_tree_cmd(mut w, "fullscreen")
+        assert r.code == 2
+        assert r.err == ["No window is focused"]
+    }
+}

@@ -1,0 +1,69 @@
+/// Ported from CloseCommandTest.swift, with tests for `--quit-if-last-window`.
+namespace wm.tests
+
+/// Windows 1 to `count` side by side, also known to macOS. Window 1 has the focus.
+priv fn world_with_real_windows(count: u64) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let root = w.test_root("a")
+    for id in 1..=count {
+        let x = id.to_f64() * 100.0
+        let rect = common.Rect { x, y: 0.0, width: 100.0, height: 100.0 }
+        let _ = w.test_add_window(root, wm.TestWindow { id, rect: .Some(rect) })
+    }
+    assert w.focus_window(w.test_window(1))
+    w
+}
+
+test "close simple" {
+    provide { wm.FakeMac } {
+        let w = world_with_real_windows(2)
+        let native = w.native_window(w.test_window(1))
+        expect_silent(mut w, "close")
+        assert w.focused_id() == .Some(2)
+        assert tiles_of(mut w, "a") == .HTiles([.Window(2)])
+        assert wm.FakeCtl.window(native) == .None
+        assert w.broken() == .None
+    }
+}
+
+test "close via window id flag" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "close --window-id 2")
+        assert w.focused_id() == .Some(1)
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "close needs a window" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_tree_cmd(mut w, "close")
+        assert r.code == 2
+        assert r.err == ["Empty workspace"]
+    }
+}
+
+test "close quits the app only with its last window" {
+    provide { wm.FakeMac } {
+        let w = world_with_real_windows(2)
+        expect_silent(mut w, "close --quit-if-last-window")
+        assert wm.FakeCtl.log() == []
+        assert tiles_of(mut w, "a") == .HTiles([.Window(2)])
+        expect_silent(mut w, "close --quit-if-last-window")
+        assert wm.FakeCtl.log() == ["terminate 0"]
+        assert tiles_of(mut w, "a") == .HTiles([])
+        assert w.focused_id() == .None
+        assert w.broken() == .None
+    }
+}
+
+test "close doesn't quit an app that hangs" {
+    provide { wm.FakeMac } {
+        let w = world_with_real_windows(1)
+        wm.FakeCtl.set_hung(wm.TEST_PID, true)
+        expect_silent(mut w, "close --quit-if-last-window")
+        assert wm.FakeCtl.log() == []
+        assert w.focused_id() == .None
+    }
+}

@@ -1,0 +1,300 @@
+/// Ported from MoveCommandTest.swift, with tests for other kinds of windows and several monitors.
+namespace wm.tests
+
+test "move: fail if fullscreen" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        w.tree.edit(w.test_window(1), { mut n => n.window.fullscreen = true })
+        assert run_tree_cmd(mut w, "move --fail-if-fullscreen right").code == 2
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "move: fail if macos native fullscreen" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        set_native_state(1, .Fullscreen)
+        assert run_tree_cmd(mut w, "move --fail-if-macos-native-fullscreen right").code == 2
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "move: fail if fullscreen allows regular windows" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "move --fail-if-fullscreen --fail-if-macos-native-fullscreen right")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(2), .Window(1)])
+    }
+}
+
+test "move: swap windows" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(2), .Window(1)])
+    }
+}
+
+test "move: swap windows, skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2), .Window(3)], 1)
+        w.test_set_status(2, .Dead)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(2), .Window(3), .Window(1)])
+        expect_silent(mut w, "move left")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(2), .Window(1), .Window(3)])
+    }
+}
+
+test "move into, skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = world_with([
+            .Window(1)
+            .VTiles([.Window(2), .Window(3)])
+            .VTiles([.Window(4), .Window(5)])
+        ], 1)
+        w.test_set_status(2, .Dead)
+        w.test_set_status(3, .Invisible)
+        set_parent_status(mut w, 3, .DeadOrInvisible)
+        // The most recent child of its parent.
+        w.test_set_status(5, .Dead)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([
+            .VTiles([.Window(2), .Window(3)])
+            .VTiles([.Window(4), .Window(1), .Window(5)])
+        ])
+    }
+}
+
+test "move into, deep target inside must-be-flattened container, binds outside of it" {
+    provide { wm.FakeMac } {
+        let inner: wm.LayoutDescription = .VTiles([.Window(3), .Window(4)])
+        let w = world_with([.Window(1), .VTiles([.Window(2), inner.clone()])], 1)
+        w.test_set_status(3, .Dead)
+        set_parent_status(mut w, 4, .MustBeFlattened)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([.VTiles([.Window(2), inner.clone(), .Window(1)])])
+    }
+}
+
+test "move into, skips must-be-flattened containers" {
+    provide { wm.FakeMac } {
+        // The same orientation as the root. Without tombstones it would have been flattened.
+        let inner: wm.LayoutDescription = .HTiles([.Window(2), .Window(3)])
+        let w = world_with([.Window(1), inner.clone()], 1)
+        w.config.flatten_containers = true
+        w.test_set_status(2, .Dead)
+        set_parent_status(mut w, 3, .MustBeFlattened)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([inner.clone(), .Window(1)])
+        expect_silent(mut w, "move left")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), inner.clone()])
+    }
+}
+
+test "move out, skips must-be-flattened containers" {
+    provide { wm.FakeMac } {
+        let w = world_with([
+            .Window(1)
+            .HTiles([.Window(2), .VTiles([.Window(3), .Window(4)])])
+        ], 3)
+        w.test_set_status(2, .Dead)
+        set_parent_status(mut w, 2, .MustBeFlattened)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([
+            .Window(1)
+            .HTiles([.Window(2), .VTiles([.Window(4)])])
+            .Window(3)
+        ])
+    }
+}
+
+test "move out, when only tombstone siblings" {
+    provide { wm.FakeMac } {
+        let w = world_with([.VTiles([.Window(1), .Window(2)]), .Window(3)], 1)
+        w.test_set_status(3, .Dead)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([.VTiles([.Window(2)]), .Window(1), .Window(3)])
+    }
+}
+
+test "move into, find topmost container with right orientation" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(0), .Window(1), .HTiles([.HTiles([.Window(2)])])], 1)
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a")
+            == .HTiles([.Window(0), .HTiles([.Window(1), .HTiles([.Window(2)])])])
+    }
+}
+
+test "move: mru" {
+    provide { wm.FakeMac } {
+        let w = world_with([
+            .Window(0)
+            .Window(1)
+            .VTiles([.HTiles([.Window(2), .Window(3)]), .Window(4)])
+        ], 1)
+        w.tree.mark_recent(w.test_window(3))
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([
+            .Window(0)
+            .VTiles([.HTiles([.Window(1), .Window(2), .Window(3)]), .Window(4)])
+        ])
+    }
+}
+
+test "move: swap, preserve weight" {
+    provide { wm.FakeMac } {
+        let w = world_with_weights([1.0, 2.0])
+        assert w.focus_window(w.test_window(2))
+        expect_silent(mut w, "move left")
+        assert window_weight(w, 2) == 2.0
+        assert window_weight(w, 1) == 1.0
+    }
+}
+
+test "move in, new weight" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(0), .Window(1), .VTiles([.Window(2)])], 1)
+        w.tree.edit(w.test_window(1), { mut n => n.weight = 2.0 })
+        expect_silent(mut w, "move right")
+        for id in 1..=2 {
+            assert w.get_weight(w.test_window(id), .H) == 1.0
+            assert w.get_weight(w.test_window(id), .V) == 1.0
+        }
+    }
+}
+
+test "move: create implicit container" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2), .Window(3)], 2)
+        expect_silent(mut w, "move up")
+        let a = w.workspace_or_create("a")
+        assert w.layout_description(a)
+            == .Workspace([.VTiles([.Window(2), .HTiles([.Window(1), .Window(3)])])])
+        assert w.broken() == .None
+    }
+}
+
+/// The tiles of `before` after `move` ran on window `focused` with these arguments.
+priv fn after_move(before: Vec<wm.LayoutDescription>, focused: u64, args: str) -> (i32, wm.LayoutDescription)
+    needs { wm.Mac, wm.FakeCtl } {
+    let w = world_with(before, focused)
+    let r = run_tree_cmd(mut w, "move $args")
+    assert r.err == []
+    (r.code, tiles_of(mut w, "a"))
+}
+
+priv fn three_windows() -> Vec<wm.LayoutDescription> { [.Window(1), .Window(2), .Window(3)] }
+
+test "move: stop on root node" {
+    provide { wm.FakeMac } {
+        assert after_move(three_windows(), 1, "--boundaries-action stop left")
+            == (0, .HTiles(three_windows()))
+    }
+}
+
+test "move: stop on root node with opposite orientation" {
+    provide { wm.FakeMac } {
+        assert after_move(three_windows(), 1, "--boundaries-action stop up")
+            == (0, .HTiles(three_windows()))
+    }
+}
+
+test "move: stop on root node when no boundary" {
+    provide { wm.FakeMac } {
+        assert after_move(three_windows(), 2, "--boundaries-action stop left")
+            == (0, .HTiles([.Window(2), .Window(1), .Window(3)]))
+    }
+}
+
+test "move: stop on inner node" {
+    provide { wm.FakeMac } {
+        let before: Vec<wm.LayoutDescription> = [.Window(1), .VTiles([.Window(2), .Window(3)])]
+        assert after_move(before, 2, "--boundaries-action stop right")
+            == (0, .HTiles([.Window(1), .VTiles([.Window(3)]), .Window(2)]))
+    }
+}
+
+test "move: fail" {
+    provide { wm.FakeMac } {
+        assert after_move(three_windows(), 1, "--boundaries-action fail left")
+            == (2, .HTiles(three_windows()))
+    }
+}
+
+test "move out" {
+    provide { wm.FakeMac } {
+        let before: Vec<wm.LayoutDescription> =
+            [.Window(1), .VTiles([.Window(2), .Window(3), .Window(4)])]
+        assert after_move(before, 2, "left")
+            == (0, .HTiles([.Window(1), .Window(2), .VTiles([.Window(3), .Window(4)])]))
+    }
+}
+
+test "move out with normalization, right" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 2)
+        w.config.flatten_containers = true
+        expect_silent(mut w, "move right")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+        assert w.focused_id() == .Some(2)
+    }
+}
+
+test "move out with normalization, left" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        w.config.flatten_containers = true
+        expect_silent(mut w, "move left")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "move only works for tiles" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        assert run_tree_cmd(mut w, "move left").err == ["moving floating windows isn't yet supported"]
+        let parent = w.hidden_apps_container(w.workspace_or_create("a"))
+        w.bind_to(w.test_window(1), wm.NewBinding { parent })
+        let r = run_tree_cmd(mut w, "move left")
+        assert r.code == 2
+        assert r.err[0].starts_with("moving macOS fullscreen, minimized windows")
+        let empty = wm.test_world()
+        assert run_tree_cmd(mut empty, "move left").err == ["No window is focused"]
+    }
+}
+
+test "move to the next monitor" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        w.test_add(w.test_root("main"), [.Window(1), .Window(2)])
+        w.test_add(w.test_root("left"), [.Window(3)])
+        assert w.focus_window(w.test_window(1))
+        let line = "move --boundaries all-monitors-outer-frame"
+        expect_silent(mut w, "$line left")
+        assert tiles_of(mut w, "left") == .HTiles([.Window(3), .Window(1)])
+        assert w.focused_id() == .Some(1)
+        assert focused_workspace(mut w) == "left"
+        // Coming from the left, it lands on the left side.
+        expect_silent(mut w, "$line right")
+        assert tiles_of(mut w, "main") == .HTiles([.Window(1), .Window(2)])
+        // Above is no monitor.
+        assert run_tree_cmd(mut w, "$line --boundaries-action fail up").code == 2
+        expect_silent(mut w, "$line up")
+        assert tiles_of(mut w, "main") == .VTiles([.Window(1), .HTiles([.Window(2)])])
+        assert w.broken() == .None
+    }
+}
+
+test "move to the next monitor leaves the focus on another window" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        w.test_add(w.test_root("main"), [.Window(1), .Window(2)])
+        assert w.focus_window(w.test_window(2))
+        expect_silent(mut w, "move --window-id 1 --boundaries all-monitors-outer-frame left")
+        assert tiles_of(mut w, "left") == .HTiles([.Window(1)])
+        assert w.focused_id() == .Some(2)
+    }
+}
