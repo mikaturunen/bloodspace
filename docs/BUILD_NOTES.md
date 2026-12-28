@@ -105,3 +105,5 @@ Newest last. One line per event worth telling: date, what happened, why it matte
 - 2026-12-28: A fix can carry the next bug. macOS reports a process that is only stopped as if it had ended, although the program
   asked for ended ones only. The first fix for "don't signal a stranger's process" therefore took a stopped helper for a dead one. The test for
   another finding caught it. (Measured by the agent: `waitid` returned after 0.31 s with the code for "stopped".)
+- 2026-12-28: `tools/done.sh` printed DONE for the first time, at commit 5b46e02: 1,102 tests, the sanitizer runs, the end-to-end test, build,
+  install and removal, documents, 355 conformance rows without an open one. The app has still never run on a real desktop. (Run by the orchestrator.)

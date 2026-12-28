@@ -39,7 +39,7 @@ What would change this: the first weeks of real use, and how much work the next 
    sequence of commands keeps the tree whole"). They run with all other tests. We have no record of a
    bug that only they caught.
 4. **Quick feedback.** `blood check` over everything takes 2.5 s from nothing, and 0.03 s when nothing
-   changed. All 1,077 tests (at commit 3c0db7d) take 15 s without cached
+   changed. The 1,077 tests of commit 3c0db7d take 15 s without cached
    results (compiled code may have been reused). After a check, the client builds in 1.9 s; it is 1.2 MB.
 5. **Branches that don't fit together fail at once.** Several agents worked in parallel, and twice two
    of them defined the same name. The check refused the merge with both places. Any compiled
@@ -77,9 +77,9 @@ What would change this: the first weeks of real use, and how much work the next 
 
 1. **No example to follow for macOS.** Blood's `objc` package can't be used from outside for this, because its class builder needs
    `std.Unsafe` ("which an external dependency may never hold"), and Blood's own `ui` package has its Mac part in Objective-C. So we wrote
-   our own layer: 6,264 lines in `mac/` and 154 for the app and its login helper, tests not counted. The first version had 3,825 lines of
-   Objective-C and 625 of Blood for this. The new one also has the watchdog and its restoring, about 1,000 lines. So the same work
-   takes about a fifth more lines here.
+   our own layer: 6,548 lines in `mac/` and 170 for the app and its login helper, tests not counted. The first version had 3,825 lines of
+   Objective-C and 625 of Blood for this. The new one also has the watchdog and its restoring, about 1,200 lines. So the same work
+   takes about a quarter more lines here.
 2. **A trap skips cleanup.** After a bug such as an index out of bounds, no `defer` runs, so windows would
    stay hidden off screen. The app therefore needs a second process that puts them back (`mac/watchdog.blood`, `docs/QUESTIONS.md` Q10). Every
    window manager that hides windows has this problem with `kill -9`, but a language that unwinds could handle its own bugs without a helper.
