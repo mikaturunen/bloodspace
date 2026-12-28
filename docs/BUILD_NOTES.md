@@ -1,0 +1,62 @@
+# Build notes
+
+Raw material for a three-part LinkedIn write-up about building Bloodspace. Facts and moments, not
+finished text. Evidence about the language itself is in `BLOOD_REVIEW.md`; don't repeat it here.
+
+Rules: say where each fact comes from. Write down failures and wrong guesses too, when they happen.
+Mark what is measured, reported by an agent, or opinion. No private details. Check every number again
+before anything is posted, because the project keeps changing.
+
+## Possible split
+
+1. **Why, and the plan.** Porting a real macOS window manager to a pre-alpha language, on purpose.
+2. **How agents built it.** The orchestrator, contracts first, questions written down, mistakes turned into checks.
+3. **What Blood was like, and ripping out Objective-C.** What worked, what hurt, what the first live run showed.
+
+## Part 1: why, and the plan
+
+- The original: AeroSpace, 599 files, 301 of them Swift, 23,428 lines of Swift (counted at `fa7f7c0`).
+- The user on the risk of a pre-alpha language: "that's the whole point of this excersise".
+- A fresh agent criticised the first plan and had 15 findings. All were accepted. The biggest: a crash in Blood
+  runs no cleanup, so hidden windows would have stayed off screen (critique log in `PLAN.md`).
+- A small prototype answered that before any real code was written.
+
+## Part 2: how agents built it
+
+- One orchestrator hands out work, answers questions and merges. Workers have their own worktrees and files.
+- Shared types came first: 46 command stubs and a simulated macOS, 9 tests. The base commit is from 09:19 on
+  2026-12-28. At 10:18 the server and the end-to-end test were merged. Tests on `port`: 9, then 490, 834 and 907
+  (490 is the orchestrator's report, the others were run by the main session).
+- "Done" is a script, not an opinion. `tools/done.sh` started with 19 gaps.
+- Questions and answers are kept in `QUESTIONS.md`: 21 so far. An example that mattered: may one command interrupt
+  another? The answer came from AeroSpace's source, not from a guess.
+- **What went wrong**
+  - Two workers sent questions to the wrong agent. Their briefs didn't say who answers. The orchestrator's address is now in every brief.
+  - `CLAUDE.md` pointed to four documents that didn't exist, and its commands failed in a fresh shell. A
+    fresh agent found this by trying everything in a clone.
+  - The first pre-commit hook checked the files on disk and not what was staged, so broken code could
+    pass. The same review proved it with a commit.
+- **What we do better now**
+  - Every plan goes to an agent without context before anyone builds it.
+  - An issue that comes up twice becomes a hook, lint rule or test (`CHECKS.md`).
+  - Reviewers get the sources but not our opinion.
+  - An agent's "done" counts only after someone else has run the checks.
+
+## Part 3: Blood, and ripping out Objective-C
+
+- **A wrong assumption.** The plan said "some Objective-C is unavoidable". The user asked whether we could get rid of
+  it. A few short spikes showed that a class written in Blood can be
+  called by macOS, and that Accessibility calls and run-loop callbacks work without any Objective-C file.
+  Lesson: we wrote "unavoidable" down without trying it.
+- Crash recovery without the Objective-C host: a Blood parent process sees the child exit with code 101 and carries on (spike).
+- Blood doesn't let a downloaded package touch raw memory, not even its own `objc` package. Ours may, if it says so.
+- Expected promise: "faster and smaller changes with agents". We didn't find that sentence in Blood's
+  material. Checks after a one-line edit took 1.6 to 1.8 s in the main session's test and 0.35 to 1.0 s in an
+  agent's. Smaller changes: not shown so far.
+- To do: compare the same small edits in Swift and Blood, if AeroSpace builds here.
+
+## Log
+
+Newest last. One line per event worth telling: date, what happened, why it matters, source.
+
+- 2026-12-28: Objective-C goes. Version one is to be all Blood, with a check that fails if a C or Objective-C file is left.
