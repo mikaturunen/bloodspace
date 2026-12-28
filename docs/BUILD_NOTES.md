@@ -81,3 +81,6 @@ Newest last. One line per event worth telling: date, what happened, why it matte
 - 2026-12-28: The menu bar item and all windows are Blood now. 42 of 44 test pictures matched the old version at the first comparison. The other two,
   of the message window, looked wrong, but the port was right: macOS picks the button style from the SDK version stamped into the program. With
   the same stamp all 44 are identical. (Measured by the agent.)
+- 2026-12-28: Rewriting the Accessibility part found a bug in the reviewed Objective-C. A line with the comment "Lossy, because an app can send half
+  a surrogate pair" erased the whole window title in exactly that case. The agent first suspected its own port, and then ran the original
+  calls in a small program. (Measured by the agent. Whether a real app sends such titles is not known.)

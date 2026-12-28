@@ -18,6 +18,9 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] The next start asks whether to restore the layout. Both answers work.
 - [ ] The same `kill -9` with a window on another Space of macOS and a background tab (Finder or Terminal).
 - [ ] The same `kill -9` after a start as a login item.
+- [ ] `kill -STOP` an app that has windows on a hidden workspace, then `kill -9` Bloodspace. The windows of the other apps come back within
+      about three seconds. Note whether those of the stopped app come back after `kill -CONT`.
+- [ ] Open a window while its app is slow, move it to a hidden workspace, wait ten seconds, then `kill -9`. It comes back too.
 - [ ] `ps -axo pid,ppid,command | grep Bloodspace` shows two processes while the app runs and none after quitting. Kill the
       second one: a new one appears.
 - [ ] Log out with windows on hidden workspaces. After login they are at reachable places.
@@ -34,7 +37,8 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 ## 3. Windows
 
 - [ ] Tiles fill the screen exactly, with and without gaps, also with Chrome or an Electron app such as VS Code.
-- [ ] New windows, closed windows, dialogs, an app that starts slowly, and an app that quits.
+- [ ] New windows, closed windows, dialogs, an app that starts slowly, and an app that quits and is started again.
+- [ ] `bloodspace list-windows --all` shows the right title for a window with an emoji in its title.
 - [ ] Minimize, hide (cmd-h), macOS fullscreen, and back.
 - [ ] Native tabs in Finder, Safari and Terminal: open, switch, drag one out.
 - [ ] `kill -STOP` an app: hotkeys and other apps still react at once. After `kill -CONT` its windows are handled again.
@@ -50,7 +54,8 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] A password field in Terminal or a browser: the lock appears. A click names the app, another one makes the lock small again. It
       goes away after the field.
 - [ ] Drag a tile onto another, onto another monitor, and drag its edge. Drag a floating window.
-- [ ] `focus-follows-mouse`, then turn it off and reload: moving the mouse has no effect anymore.
+- [ ] `focus-follows-mouse`, then turn it off and reload: moving the mouse has no effect anymore. While it is on, moving over an open menu
+      or the Dock doesn't change the focus.
 - [ ] `move-mouse`, and `on-focus-changed = 'move-mouse window-lazy-center'`.
 - [ ] A click on the empty desktop of another monitor.
 

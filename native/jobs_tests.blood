@@ -1,0 +1,705 @@
+/// The job layer on a fake backend, which touches no other app. Ported from `mac/test/shim_test.m`.
+namespace native
+
+/// Processes with a pid from these on behave like that.
+priv const HUNG: i32 = 1000
+priv const CLOSED: i32 = 2000
+priv const SLOW_STEPS: i32 = 3000
+
+priv struct Fake {
+    hold_writes: bool = false
+    open_ms: u64 = 0
+    hang_ms: u64 = 0
+    step_ms: u64 = 0
+    version: u32 = 1
+    gone_pid: i32 = 0
+    no_threads: bool = false
+    closed: u64 = 0
+    steps_done: u64 = 0
+    rests: u64 = 0
+    log: Vec<str> = []
+}
+
+priv struct FakeStart { ticket: u64, fake: Shared<Mutex<Fake>> }
+priv struct Later { hub: Hub, ms: u64, event: wm.MacEvent }
+priv struct Storm { jobs: Jobs, hub: Hub, writes: bool }
+
+shareable extern service JobProbe {
+    fn usleep(us: u32) -> i32 = "usleep"
+    @c_symbol("bs_test_app_thread") fn on_app_thread() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("bs_test_later") fn on_later() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("bs_test_storm") fn on_storm() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+priv fn nap(ms: u64) needs { JobProbe } { let _ = JobProbe.usleep((ms * 1000).to_u32()) }
+
+@export("bs_test_app_thread")
+fn on_fake_app_thread(handle: u64) -> u64 {
+    if std.hot.try_box_into_inner<FakeStart>(handle) is .Some(start) {
+        let FakeStart { ticket, fake } = start
+        provide { Loops, Rt, Threads, JobProbe } {
+            provide { Backend.Fake(move fake) } { run_app(ticket) }
+        }
+    }
+    0
+}
+
+@export("bs_test_later")
+fn on_later(handle: u64) -> u64 {
+    if std.hot.try_box_into_inner<Later>(handle) is .Some(later) {
+        let Later { hub, ms, event } = later
+        provide { JobProbe } { nap(ms) }
+        hub.post(event)
+        Hub.release(move hub)
+    }
+    0
+}
+
+/// Writes or events and apps that end, while the test reads.
+@export("bs_test_storm")
+fn on_storm(handle: u64) -> u64 {
+    let .Some(storm) = std.hot.try_box_into_inner<Storm>(handle) else { return 0 }
+    let Storm { jobs, hub, writes } = storm
+    provide { std.sys.Host, Loops, JobProbe } {
+        let changes: Vec<Change> = [frame(1), .Fullscreen(true), .Minimized(false), .Close, .Focus]
+        let events: Vec<wm.MacEvent> = [.Quit, .Request, .Menu(.OpenConfig), .LeftMouseUp, .AppHidden, .Notification("x")]
+        for i in 0u64..150 {
+            let pid = 20 + (i % 5).to_i32()
+            if writes {
+                jobs.write(at(pid, (i % 3).to_u32()), changes[i % 5], 0)
+                continue
+            }
+            hub.post(events[i % 6])
+            if i % 20 == 0 { jobs.forget(pid) }
+            nap(1)
+        }
+    }
+    Jobs.release(move jobs)
+    Hub.release(move hub)
+    0
+}
+
+priv layer AppThreads.Fake(move fake: Shared<Mutex<Fake>>): AppThreads needs { Threads, JobProbe } {
+    fn start(ticket: u64) -> bool {
+        if fake.with_mutex({ mut f => f.no_threads }) { return false }
+        match move std.hot.try_box_new_shared<FakeStart>(FakeStart { ticket, fake: fake.share() }) {
+            .Ok(handle) => start_thread(JobProbe.on_app_thread(), handle),
+            .Err(back) => {
+                let FakeStart { fake: unused, .. } = back
+                Shared.release_mutex(move unused)
+                false
+            },
+        }
+    }
+    fn gone(pid: i32) -> bool { fake.with_mutex { mut f => f.gone_pid == pid } }
+}
+
+priv layer Backend.Fake(move fake: Shared<Mutex<Fake>>): Backend needs { JobProbe } {
+    fn open(pid: i32) -> Option<u64> {
+        if pid / 1000 * 1000 == CLOSED { return .None }
+        nap(fake.with_mutex { mut f => f.open_ms })
+        .Some(pid.to_u64())
+    }
+    fn close(_app: u64) { fake.with_mutex { mut f => f.closed += 1 } }
+    fn read(app: u64, ask: Ask, job: Running) -> wm.AxReply {
+        let pid = app.to_i32()
+        if pid / 1000 * 1000 == HUNG { nap(fake.with_mutex { mut f => f.hang_ms }) }
+        if pid / 1000 * 1000 == SLOW_STEPS {
+            for _ in 0..100 {
+                if job.cancelled() { break }
+                nap(5)
+                fake.with_mutex { mut f => f.steps_done += 1 }
+            }
+        }
+        match ask {
+            .Ax(.Windows { .. }) => fake.with_mutex { mut f => windows_reply(f.version) },
+            .Ax(.Frame(_)) => {
+                fake.with_mutex { mut f => f.log.push("read") }
+                .Absent
+            },
+            .Ax(.Title(w)) => .Count(w.id.to_u64()),
+            _ => .Absent,
+        }
+    }
+    fn write(app: u64, window: u32, change: Change, job: Running) {
+        fake.with_mutex { mut f => f.log.push("${name_of(change)}:$app:$window") }
+        let waited: u64 = 0
+        while !job.cancelled() && fake.with_mutex({ mut f => f.hold_writes || waited < f.step_ms }) {
+            nap(1)
+            waited += 1
+        }
+        let end = if job.cancelled() { "cancelled" } else { "done" }
+        fake.with_mutex { mut f => f.log.push(end.clone()) }
+    }
+    fn rest(_app: u64) -> f64 {
+        let n = fake.with_mutex { mut f =>
+            f.rests += 1
+            f.rests
+        }
+        if n < 4 { 0.01 } else { FOREVER }
+    }
+}
+
+priv fn windows_reply(version: u32) -> wm.AxReply {
+    let fingerprint = wm.TabFingerprint { subrole: "s", close_button: false, fullscreen_button: false, minimize_button: false }
+    .Windows([wm.FoundWindow { id: version, listed: false, fingerprint }])
+}
+
+priv fn name_of(c: Change) -> str {
+    match c {
+        .Frame(f) => if f.top_left is .Some(p) { "frame${p.x.to_u64()}" } else { "frame" },
+        .Fullscreen(_) => "fullscreen",
+        .Minimized(_) => "minimize",
+        .Close => "close",
+        .Focus => "focus",
+        .Hold(ids) => "hold${ids.len()}",
+        .Restore { homes, .. } => "restore${homes.len()}",
+    }
+}
+
+/// What a test works with.
+priv struct Bed { jobs: Jobs, hub: Hub, fake: Shared<Mutex<Fake>> }
+
+priv fn new_bed() -> Bed {
+    let hub = Hub.new()
+    Bed { jobs: Jobs.new(hub), hub, fake: Shared.new_mutex<Fake>(Fake {}) }
+}
+
+priv fn close_bed(move b: Bed) needs { Loops } {
+    let Bed { jobs, hub, fake } = b
+    Jobs.close(move jobs)
+    Hub.release(move hub)
+    Shared.release_mutex(move fake)
+}
+
+priv fn read_all(b: Bed, asks: [Ask], cancellable: bool, limit_ms: u64) -> Option<Vec<wm.AxReply>>
+    needs { AppThreads, Loops, std.sys.Clock } {
+    let known: Vec<Option<wm.AxReply>> = [Option<wm.AxReply>.None for _ in asks]
+    b.jobs.read(asks, known, cancellable, limit_ms)
+}
+
+/// The fake answers a question for a title with the id of the window.
+priv fn id_of(pid: i32, id: u32) -> Ask { .Ax(.Title(at(pid, id))) }
+priv fn windows_of(pid: i32) -> Ask { .Ax(.Windows { pid, keep_missing: false }) }
+priv fn at(pid: i32, id: u32) -> wm.NativeWindow { wm.NativeWindow { pid, id } }
+priv fn frame(x: u64) -> Change {
+    .Frame(wm.FrameChange { top_left: .Some(common.Point { x: x.to_f64(), y: 0.0 }), size: .None })
+}
+
+priv fn take_log(b: Bed) -> Vec<str> { b.fake.with_mutex { mut f => std.mem.replace(mut f.log, []) } }
+
+priv fn wait_for_log(b: Bed) needs { JobProbe } {
+    for _ in 0..2000 {
+        if b.fake.with_mutex({ mut f => f.log.len() > 0 }) { return }
+        nap(1)
+    }
+}
+
+/// Waits until so many app threads have ended.
+priv fn threads_end(fake: Shared<Mutex<Fake>>, count: u64) -> bool needs { JobProbe } {
+    for _ in 0..400 {
+        if fake.with_mutex({ mut f => f.closed == count }) { return true }
+        nap(5)
+    }
+    false
+}
+
+priv fn expect_open(b: Bed, pid: i32) needs { AppThreads, Loops, std.sys.Clock } {
+    assert read_all(b, [id_of(pid, 1)], false, 5000) == .Some([.Count(1)])
+    let _ = take_log(b)
+}
+
+priv fn write_one(b: Bed, pid: i32, window: u32, c: Change) needs { Loops, std.sys.Clock } {
+    b.jobs.write(at(pid, window), c, 0)
+}
+
+/// Waits until the app has done everything that it was told.
+priv fn settle(b: Bed, pid: i32) needs { Loops, std.sys.Clock } { b.jobs.write(at(pid, 9999), frame(0), 5000) }
+
+priv fn is_late_windows(e: Option<wm.MacEvent>) -> bool { e == .Some(.Notification("BloodspaceLateWindows")) }
+
+priv fn post_later(b: Bed, ms: u64, event: wm.MacEvent) needs { Threads, JobProbe } {
+    match move std.hot.try_box_new_shared<Later>(Later { hub: b.hub.share(), ms, event: event.clone() }) {
+        .Ok(handle) => assert start_thread(JobProbe.on_later(), handle),
+        .Err(back) => {
+            let Later { hub, .. } = back
+            Hub.release(move hub)
+            assert false
+        },
+    }
+}
+
+priv fn start_storm(b: Bed, writes: bool) needs { Threads, JobProbe } {
+    match move std.hot.try_box_new_shared<Storm>(Storm { jobs: b.jobs.share(), hub: b.hub.share(), writes }) {
+        .Ok(handle) => assert start_thread(JobProbe.on_storm(), handle),
+        .Err(back) => {
+            let Storm { jobs, hub, .. } = back
+            Jobs.release(move jobs)
+            Hub.release(move hub)
+            assert false
+        },
+    }
+}
+
+priv fn ms_since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
+
+test "read keeps order" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            let asks = [id_of(1 + i.to_i32() % 7, i.to_u32()) for i in 0u64..40]
+            assert read_all(b, asks, false, 5000) == .Some([wm.AxReply.Count(i) for i in 0u64..40])
+            assert read_all(b, [], false, 5000) == .Some([])
+            assert b.jobs.app_count() == 7
+        }
+    }
+}
+
+test "a known answer isn't asked for" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            let known: Vec<Option<wm.AxReply>> = [.Some(.Level(3)), .None]
+            assert b.jobs.read([id_of(1, 1), id_of(2, 2)], known, false, 5000) == .Some([.Level(3), .Count(2)])
+            assert b.jobs.app_count() == 1
+        }
+    }
+}
+
+test "apps run at the same time" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hang_ms = 100 }
+            let start = std.sys.Clock.now()
+            let asks = [id_of(HUNG + i.to_i32(), 5) for i in 0u64..10]
+            assert read_all(b, asks, false, 5000) == .Some([wm.AxReply.Count(5) for _ in 0u64..10])
+            assert ms_since(start) < 900
+        }
+    }
+}
+
+test "timeout only for the hung app" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hang_ms = 400 }
+            let start = std.sys.Clock.now()
+            let asks = [id_of(1, 7), id_of(HUNG, 1), id_of(HUNG, 2), id_of(2, 8)]
+            assert read_all(b, asks, true, 100) == .Some([.Count(7), .Timeout, .Timeout, .Count(8)])
+            assert ms_since(start) < 300
+            // The late answers of that read must not show up in this one.
+            b.fake.with_mutex { mut f => f.hang_ms = 0 }
+            assert read_all(b, [id_of(HUNG, 3)], false, 5000) == .Some([.Count(3)])
+        }
+    }
+}
+
+test "an urgent event cancels a read" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hang_ms = 300 }
+            b.hub.set_keys([wm.Hotkey { key_code: 1, modifiers: wm.Modifiers {} }])
+            let pid = HUNG + 50
+            for e in [wm.MacEvent.Quit, .Request, .KeyPressed(0), .Menu(.OpenConfig)] {
+                pid += 1
+                post_later(b, 20, e)
+                let start = std.sys.Clock.now()
+                assert read_all(b, [id_of(pid, 1)], true, 5000) == .None
+                assert ms_since(start) < 200
+                assert read_all(b, [id_of(pid, 1)], true, 5000) == .None  // it still waits
+                assert b.hub.next(.Some(0)) == .Some(e.clone())
+            }
+            b.hub.post(.LeftMouseUp)
+            b.hub.post(.Notification("x"))
+            assert read_all(b, [id_of(1, 4)], true, 5000) == .Some([.Count(4)])
+            b.hub.post(.Quit)
+            assert read_all(b, [id_of(1, 4)], false, 5000) == .Some([.Count(4)])
+        }
+    }
+}
+
+test "cancel stops a running job" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            post_later(b, 30, .Request)
+            assert read_all(b, [id_of(SLOW_STEPS, 1)], true, 5000) == .None
+            nap(50)
+            let then = b.fake.with_mutex { mut f => f.steps_done }
+            nap(50)
+            assert b.fake.with_mutex({ mut f => f.steps_done }) == then && then < 60
+        }
+    }
+}
+
+test "late windows ask for another look" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            let ask = [windows_of(HUNG + 100)]
+            assert read_all(b, ask, false, 5000) == .Some([windows_reply(1)])
+            b.fake.with_mutex { mut f => f.hang_ms = 100 }
+            assert read_all(b, ask, false, 20) == .Some([.Timeout])
+            assert b.hub.next(.Some(200)) == .None  // nothing new
+            b.fake.with_mutex { mut f => f.version = 2 }
+            assert read_all(b, ask, false, 20) == .Some([.Timeout])
+            assert is_late_windows(b.hub.next(.Some(1000)))
+            assert read_all(b, ask, false, 5000) == .Some([windows_reply(2)])
+            assert b.hub.next(.Some(50)) == .None
+        }
+    }
+}
+
+test "windows of an app that opens slowly" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.open_ms = 100 }
+            assert read_all(b, [windows_of(601)], false, 20) == .Some([.Timeout])
+            assert is_late_windows(b.hub.next(.Some(1000)))
+            assert read_all(b, [windows_of(601)], false, 5000) == .Some([windows_reply(1)])
+            assert b.hub.next(.Some(50)) == .None
+        }
+    }
+}
+
+test "windows behind a slow write" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            assert read_all(b, [windows_of(602)], false, 5000) == .Some([windows_reply(1)])
+            b.fake.with_mutex { mut f => f.hold_writes = true }
+            write_one(b, 602, 1, .Close)
+            b.fake.with_mutex { mut f => f.version = 2 }
+            for _ in 0..3 { assert read_all(b, [windows_of(602)], false, 20) == .Some([.Timeout]) }
+            b.fake.with_mutex { mut f => f.hold_writes = false }
+            assert is_late_windows(b.hub.next(.Some(1000)))
+            assert b.hub.next(.Some(50)) == .None  // one answer for the three reads
+        }
+    }
+}
+
+test "an app that is always too slow" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hang_ms = 60 }
+            let ask = [windows_of(HUNG + 101)]
+            assert read_all(b, ask, false, 10) == .Some([.Timeout])
+            assert is_late_windows(b.hub.next(.Some(1000)))
+            assert read_all(b, ask, false, 10) == .Some([windows_reply(1)])
+            assert b.hub.next(.Some(200)) == .None
+            assert read_all(b, ask, false, 10) == .Some([.Timeout])  // it counts only once
+        }
+    }
+}
+
+test "late windows count only for a read that treats missing ones the same" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hang_ms = 60 }
+            assert read_all(b, [windows_of(HUNG)], false, 10) == .Some([.Timeout])
+            assert is_late_windows(b.hub.next(.Some(1000)))
+            assert read_all(b, [.Ax(.Windows { pid: HUNG, keep_missing: true })], false, 10) == .Some([.Timeout])
+        }
+    }
+}
+
+test "an app that cannot be opened" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            let asks = [id_of(CLOSED, 1), id_of(CLOSED, 2), windows_of(CLOSED)]
+            for _ in 0..3 { assert read_all(b, asks, false, 5000) == .Some([.Absent, .Absent, .Absent]) }
+            assert b.jobs.app_count() == 0
+        }
+    }
+}
+
+test "without a thread every question is answered at once" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.no_threads = true }
+            let start = std.sys.Clock.now()
+            assert read_all(b, [id_of(1, 1), windows_of(1)], false, 5000) == .Some([.Absent, .Absent])
+            b.jobs.hold(1, [5])
+            assert ms_since(start) < 1000 && b.jobs.app_count() == 0
+            b.fake.with_mutex { mut f => f.no_threads = false }
+            expect_open(b, 1)
+        }
+    }
+}
+
+test "a gone app is dropped" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            assert read_all(b, [id_of(501, 1), id_of(502, 1), id_of(503, 1)], false, 5000).is_some()
+            b.fake.with_mutex { mut f => f.gone_pid = 501 }
+            b.hub.app_ended(503)
+            expect_open(b, 502)
+            assert b.jobs.app_count() == 1
+            b.jobs.forget(502)
+            b.jobs.forget(502)
+            assert b.jobs.app_count() == 0
+            assert threads_end(b.fake, 3)
+        }
+    }
+}
+
+test "an app that starts again with the same pid gets a new thread" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hang_ms = 100 }
+            assert read_all(b, [id_of(HUNG, 1)], false, 10) == .Some([.Timeout])
+            b.jobs.forget(HUNG)  // while its thread is busy
+            assert read_all(b, [id_of(HUNG, 2)], false, 5000) == .Some([.Count(2)])
+            assert threads_end(b.fake, 1) && b.jobs.app_count() == 1
+        }
+    }
+}
+
+test "closing the layer ends all threads" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        let fake = b.fake.share()
+        defer Shared.release_mutex(move fake)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hang_ms = 50 }
+            let asks = [id_of(1, 1), id_of(HUNG, 1), id_of(2, 1)]
+            assert read_all(b, asks, false, 20) == .Some([.Count(1), .Timeout, .Count(1)])
+        }
+        close_bed(move b)
+        assert threads_end(fake, 3)
+    }
+}
+
+test "the backend is called again after the time it asks for" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            expect_open(b, 1)
+            for _ in 0..400 {
+                if b.fake.with_mutex({ mut f => f.rests == 4 }) { break }
+                nap(5)
+            }
+            nap(50)
+            assert b.fake.with_mutex({ mut f => f.rests }) == 4
+        }
+    }
+}
+
+test "one write slot per window" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            expect_open(b, 10)
+            b.fake.with_mutex { mut f => f.hold_writes = true }
+            for i in 0u64..100 {
+                write_one(b, 10, 1, frame(i))
+                if i > 0 { continue }
+                wait_for_log(b)  // the first one runs already
+                write_one(b, 10, 3, frame(5))  // keeps the thread, so all others wait
+            }
+            write_one(b, 10, 2, frame(7))
+            write_one(b, 10, 1, .Minimized(true))  // takes the place of the last frame of window 1
+            b.fake.with_mutex { mut f => f.hold_writes = false }
+            settle(b, 10)
+            assert take_log(b) == [
+                "frame0:10:1", "cancelled", "frame5:10:3", "done", "frame7:10:2", "done", "minimize:10:1", "done",
+                "frame0:10:9999", "done",
+            ]
+        }
+    }
+}
+
+/// The layout moves a floating window and reads its frame right after.
+test "reads see earlier writes" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            expect_open(b, 17)
+            b.fake.with_mutex { mut f => f.step_ms = 20 }
+            write_one(b, 17, 1, frame(1))
+            write_one(b, 17, 2, frame(2))
+            assert read_all(b, [.Ax(.Frame(at(17, 2)))], false, 5000) == .Some([.Absent])
+            assert take_log(b) == ["frame1:17:1", "done", "frame2:17:2", "done", "read"]
+        }
+    }
+}
+
+test "close cancels the slot" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            expect_open(b, 11)
+            b.fake.with_mutex { mut f => f.step_ms = 20 }
+            write_one(b, 11, 5, frame(0))
+            write_one(b, 11, 1, frame(1))
+            write_one(b, 11, 1, .Close)
+            settle(b, 11)
+            assert take_log(b) == ["frame0:11:5", "done", "close:11:1", "done", "frame0:11:9999", "done"]
+        }
+    }
+}
+
+test "one focus slot for all apps" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            expect_open(b, 12)
+            expect_open(b, 13)
+            b.fake.with_mutex { mut f => f.step_ms = 20 }
+            write_one(b, 12, 5, frame(0))
+            wait_for_log(b)
+            write_one(b, 12, 1, .Focus)
+            write_one(b, 13, 2, .Focus)
+            settle(b, 12)
+            settle(b, 13)
+            let log = take_log(b)
+            assert !log.contains("focus:12:1") && log.contains("focus:13:2")
+            write_one(b, 12, 5, frame(0))
+            write_one(b, 12, 1, .Focus)
+            b.jobs.cancel_focus()
+            settle(b, 12)
+            assert !take_log(b).contains("focus:12:1")
+        }
+    }
+}
+
+test "a write that waits" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            expect_open(b, 14)
+            b.fake.with_mutex { mut f => f.step_ms = 200 }
+            let start = std.sys.Clock.now()
+            b.jobs.write(at(14, 1), frame(3), 50)  // gives up
+            assert ms_since(start) >= 50 && ms_since(start) < 180
+            start = std.sys.Clock.now()
+            b.jobs.write(at(14, 2), frame(0), 5000)  // doesn't wait for a stuck app
+            assert ms_since(start) < 100
+            b.fake.with_mutex { mut f => f.step_ms = 0 }
+            nap(300)
+            let _ = take_log(b)
+            b.jobs.write(at(14, 1), frame(3), 5000)
+            assert take_log(b) == ["frame3:14:1", "done"]
+            start = std.sys.Clock.now()
+            b.jobs.write(at(77777, 1), frame(0), 5000)
+            assert ms_since(start) < 100
+        }
+    }
+}
+
+test "restore all" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            expect_open(b, 15)
+            expect_open(b, 16)
+            b.fake.with_mutex { mut f => f.step_ms = 20 }
+            write_one(b, 15, 1, frame(0))
+            wait_for_log(b)
+            write_one(b, 15, 2, frame(0))
+            let home = Home { at: at(16, 7), size: common.Size { width: 1.0, height: 1.0 } }
+            b.jobs.restore_all([home], [], 5000)
+            let log = take_log(b)
+            assert log.contains("restore0:15:0") && log.contains("restore1:16:0") && !log.contains("frame0:15:2")
+            expect_open(b, HUNG + 200)
+            b.fake.with_mutex { mut f => f.hang_ms = 300 }
+            assert read_all(b, [id_of(HUNG + 200, 1)], false, 10) == .Some([.Timeout])
+            let start = std.sys.Clock.now()
+            b.jobs.restore_all([], [], 50)
+            assert ms_since(start) < 250
+        }
+    }
+}
+
+test "holding windows starts the app, and only the last request waits" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.open_ms = 50 }
+            for i in 0u32..5 { b.jobs.hold(18, [n for n in 0u32..i]) }
+            settle(b, 18)
+            assert take_log(b) == ["hold4:18:0", "done", "frame0:18:9999", "done"]
+        }
+    }
+}
+
+test "a new request to hold windows lets the running one finish, but a restore ends it" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.hold_writes = true }
+            b.jobs.hold(19, [1])
+            wait_for_log(b)
+            b.jobs.hold(19, [1, 2])
+            nap(20)
+            b.fake.with_mutex { mut f => f.hold_writes = false }
+            settle(b, 19)
+            assert take_log(b) == ["hold1:19:0", "done", "hold2:19:0", "done", "frame0:19:9999", "done"]
+            b.fake.with_mutex { mut f => f.step_ms = 1000 }
+            b.jobs.hold(19, [1])
+            wait_for_log(b)
+            b.fake.with_mutex { mut f => f.step_ms = 0 }
+            b.jobs.restore_all([], [], 5000)
+            let log = take_log(b)
+            assert log.contains("restore0:19:0") && log[log.len() - 1] == "done"
+        }
+    }
+}
+
+/// Everything at once, for the sanitizers.
+test "storm" {
+    provide { std.sys.Host, Loops, Threads, JobProbe } {
+        let b = new_bed()
+        defer close_bed(move b)
+        provide { AppThreads.Fake(b.fake.share()) } {
+            b.fake.with_mutex { mut f =>
+                f.hang_ms = 3
+                f.step_ms = 1
+            }
+            start_storm(b, true)
+            start_storm(b, false)
+            let answered: u64 = 0
+            for i in 0u64..150 {
+                let k = (i % 5).to_i32()
+                let asks = [windows_of(HUNG + 300 + k), id_of(20 + k, 1), windows_of(CLOSED + k % 3)]
+                if read_all(b, asks, i % 2 == 1, i % 6) is .Some(all) { answered += all.len() }
+                let _ = b.hub.next(.Some(1))
+            }
+            assert answered >= 75 * 3
+            b.jobs.restore_all([], [], 5000)
+        }
+    }
+}
