@@ -1,0 +1,16 @@
+namespace wm.tests
+
+test "volume changes the volume and shows it unless told not to" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        let lines: Vec<str> = ["volume up", "volume down", "volume mute-toggle", "volume mute-on",
+            "volume mute-off", "volume set 40", "volume --no-gui up"]
+        for line in lines { assert run_line(mut w, line) == printed([]) }
+        assert wm.FakeCtl.log() == [
+            "volume AudioChange.Up true", "volume AudioChange.Down true",
+            "volume AudioChange.MuteToggle true", "volume AudioChange.MuteOn true",
+            "volume AudioChange.MuteOff true", "volume AudioChange.Set { 0: 40 } true",
+            "volume AudioChange.Up false",
+        ]
+    }
+}

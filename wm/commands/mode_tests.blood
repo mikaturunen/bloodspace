@@ -1,0 +1,113 @@
+namespace wm.tests
+
+/// `main` has alt-h and `resize` has h.
+priv fn world_with_modes() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = world_on("a", .None)
+    let text = "[mode.main.binding]\nalt-h = 'echo -- main'\n[mode.resize.binding]\nh = ['echo -- one', 'false']\n"
+    let parsed = wm.parse_config(text, Map.new())
+    assert parsed.error_texts() == []
+    w.config.modes = parsed.config.modes.clone()
+    w
+}
+
+test "mode registers the hotkeys of the mode" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        assert run_line(mut w, "mode resize") == printed([])
+        assert w.mode == .Some("resize")
+        let keys = wm.FakeCtl.hotkeys()
+        assert keys.len() == 1 && !keys[0].modifiers.option
+        assert w.outbox == [.ModeChanged { mode: .Some("resize") }]
+    }
+}
+
+test "the same mode again registers the hotkeys but isn't a change" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        w.config.on_mode_changed = command_shell("volume up")
+        assert run_line(mut w, "mode main") == printed([])
+        assert wm.FakeCtl.hotkeys().len() == 1
+        assert w.outbox.is_empty() && wm.FakeCtl.log().is_empty()
+        assert run_line(mut w, "mode resize") == printed([])
+        assert wm.FakeCtl.log() == ["volume AudioChange.Up true"]
+    }
+}
+
+test "a mode without a config has no hotkeys" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        assert run_line(mut w, "mode nope") == printed([])
+        assert w.mode == .Some("nope") && wm.FakeCtl.hotkeys().is_empty()
+    }
+}
+
+test "on-mode-changed can change the mode again" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        w.config.on_mode_changed = command_shell("test %{workspace} = b || mode main")
+        w.activate_mode(.Some("resize"))
+        assert w.mode == .Some("main")
+        assert w.outbox.len() == 2
+        assert wm.FakeCtl.hotkeys()[0].modifiers.option
+    }
+}
+
+test "trigger-binding runs the commands of the binding" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        assert run_line(mut w, "trigger-binding --mode main alt-h") == printed(["main"])
+        assert run_line(mut w, "trigger-binding --mode resize h")
+            == CmdResult { code: 1, out: ["one"] }
+        // It doesn't count as pressing the key.
+        assert w.outbox.is_empty()
+    }
+}
+
+test "trigger-binding: errors" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        assert run_line(mut w, "trigger-binding --mode main alt-j")
+            == failed("Binding 'alt-j' is not presented in mode 'main'")
+        assert run_line(mut w, "trigger-binding --mode x alt-h")
+            == failed("Mode 'x' doesn't exist. Available modes: main,resize")
+    }
+}
+
+test "enable off removes the hotkeys and enable on brings the main mode back" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        w.activate_mode(.Some("resize"))
+        assert run_line(mut w, "enable off") == printed([])
+        assert !w.enabled && w.mode is .None && wm.FakeCtl.hotkeys().is_empty()
+        assert run_line(mut w, "enable toggle") == printed([])
+        assert w.enabled && w.mode == .Some("main") && wm.FakeCtl.hotkeys().len() == 1
+        assert w.outbox == [
+            .ModeChanged { mode: .Some("resize") }, .ModeChanged { mode: .None },
+            .ModeChanged { mode: .Some("main") },
+        ]
+    }
+}
+
+test "enable that changes nothing" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        let tip = "Tip: use --fail-if-noop to exit with non-zero code"
+        assert run_line(mut w, "enable on") == CmdResult { code: 0, err: ["Already enabled. $tip"] }
+        assert run_line(mut w, "enable on --fail-if-noop") == CmdResult { code: 2 }
+        assert run_line(mut w, "enable off").code == 0
+        assert run_line(mut w, "enable off") == CmdResult { code: 0, err: ["Already disabled. $tip"] }
+    }
+}
+
+test "enable remembers the size that floating windows have now" {
+    provide { wm.FakeMac } {
+        let w = world_with_modes()
+        let ws = w.workspace_or_create("a")
+        let rect = common.Rect { x: 0.0, y: 0.0, width: 30.0, height: 40.0 }
+        let parent = w.floating_container(ws)
+        let window = w.test_add_window(parent, wm.TestWindow { id: 1, rect: .Some(rect) })
+        assert run_line(mut w, "enable off; enable on").code == 0
+        assert w.tree.at(window).window.last_floating_size
+            == .Some(common.Size { width: 30.0, height: 40.0 })
+    }
+}

@@ -1,0 +1,77 @@
+namespace wm.tests
+
+test "EchoCommandTest: run plain no window" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "echo -- foo") == printed(["foo"])
+    }
+}
+
+test "EchoCommandTest: run multiple args" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "echo -- foo bar baz") == printed(["foo", "bar", "baz"])
+    }
+}
+
+test "EchoCommandTest: run stderr" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "echo --stderr -- foo") == CmdResult { code: 0, err: ["foo"] }
+    }
+}
+
+test "EchoCommandTest: run window interpolation" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "echo -- '%{window-id}'") == printed(["1"])
+    }
+}
+
+test "EchoCommandTest: run window interpolation no window" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "echo -- '%{window-id}'") == failed("No window is focused")
+    }
+}
+
+test "EchoCommandTest: run workspace interpolation" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "echo -- '%{workspace}'") == printed(["a"])
+    }
+}
+
+test "EchoCommandTest: run mixed literal and interpolation" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(42))
+        assert run_line(mut w, "echo -- 'id: %{window-id}'") == printed(["id: 42"])
+    }
+}
+
+test "EchoCommandTest: run stderr with interpolation" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(5))
+        assert run_line(mut w, "echo --stderr -- '%{window-id}'") == CmdResult { code: 0, err: ["5"] }
+    }
+}
+
+test "echo prints the arguments before the one that fails" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        let r = run_line(mut w, "echo -- one '%{window-id} %{app-name}' two")
+        assert r.code == 2 && r.out == ["one"]
+        assert r.err == ["No window is focused", "No window is focused"]
+    }
+}
+
+test "echo prints the title" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let rect = common.Rect { x: 0.0, y: 0.0, width: 9.0, height: 9.0 }
+        let root = w.test_root("a")
+        let window = w.test_add_window(root, wm.TestWindow { id: 3, rect: .Some(rect) })
+        assert w.focus_window(window)
+        assert run_line(mut w, "echo -- '%{window-title}'") == printed(["TestWindow(3)"])
+    }
+}

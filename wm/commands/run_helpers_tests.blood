@@ -1,0 +1,51 @@
+/// Runs a command line as the server does, for the tests of the commands.
+namespace wm.tests
+
+@derive(Eq, Show)
+priv struct CmdResult { code: i32, out: Vec<str> = [], err: Vec<str> = [] }
+
+priv fn run_line(mut w: wm.World, line: str) -> CmdResult needs { wm.Mac } {
+    run_line_in(mut w, line, wm.CmdEnv {}, "")
+}
+
+priv fn run_line_in(mut w: wm.World, line: str, env: wm.CmdEnv, stdin: str) -> CmdResult
+    needs { wm.Mac } {
+    let rules = wm.ShellRules { allow_exec_and_forget: true, allow_eval: true }
+    let io = wm.CmdIo { stdin: stdin.clone() }
+    let code = match wm.parse_shell(line, rules) {
+        .Shell(sh) => wm.run_shell(mut w, sh, env, mut io),
+        .Help(_) => io.fail("printed the help"),
+        .Failure { message, .. } => io.fail("didn't parse: $message"),
+    }
+    CmdResult { code, out: io.out.clone(), err: io.err.clone() }
+}
+
+priv fn printed(lines: Vec<str>) -> CmdResult { CmdResult { code: 0, out: lines.clone() } }
+priv fn failed(message: str) -> CmdResult { CmdResult { code: 2, err: [message.clone()] } }
+
+/// The focus is on workspace `name`, on the window `id` if there is one.
+priv fn world_on(name: str, id: Option<u64>) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let root = w.test_root(name)
+    match id {
+        .Some(n) => {
+            w.test_add(root, [.Window(n)])
+            assert w.focus_window(w.test_window(n))
+        },
+        .None => {
+            let ws = w.workspace_or_create(name)
+            assert w.focus_workspace(ws)
+        },
+    }
+    w
+}
+
+priv fn command_shell(line: str) -> wm.Shell<common.Cmd> {
+    match wm.parse_shell(line, wm.ShellRules { allow_exec_and_forget: true, allow_eval: true }) {
+        .Shell(sh) => sh.clone(),
+        _ => {
+            assert false
+            .Empty
+        },
+    }
+}
