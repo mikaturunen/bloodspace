@@ -1,0 +1,13 @@
+/// The app itself is never started in a test: it would take over the windows of whoever runs it.
+namespace app_native
+
+test "read-only starts no watchdog" {
+    assert is_read_only(["Bloodspace", "--read-only"])
+    assert !is_read_only(["Bloodspace"])
+    // The server refuses these arguments before it asks for the permission.
+    assert !is_read_only(["Bloodspace", "--read-only", "--nonsense"])
+}
+
+test "the first argument is the program" {
+    provide { std.sys.Host } { assert program_and_args().len() == std.os.args().len() + 1 }
+}
