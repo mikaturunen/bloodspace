@@ -1,0 +1,2 @@
+/// The server on a fake macOS, for end-to-end tests: not implemented yet.
+namespace server_fake

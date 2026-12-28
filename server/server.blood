@@ -1,0 +1,2 @@
+/// The app's core and socket server: not implemented yet.
+namespace server

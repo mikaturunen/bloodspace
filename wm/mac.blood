@@ -126,15 +126,80 @@ pub struct Modifiers {
     pub shift: bool = false
 }
 
+/// One workspace in the menu. `suffix` lists its apps or names its monitor, ready to print.
 @derive(Eq, Show)
-pub struct TrayWorkspace { pub name: str, pub focused: bool, pub visible: bool, pub monitor: str }
+pub struct TrayWorkspace {
+    pub name: str
+    pub suffix: str
+    pub focused: bool
+    pub visible: bool
+    pub effectively_empty: bool
+    pub has_fullscreen_windows: bool
+}
 
-/// The menu bar item: its text and what its menu lists.
+@derive(Copy, Eq, Show)
+pub enum TrayItemKind { Mode, Workspace }
+
+/// One symbol of the menu bar item, for the styles that draw symbols instead of `Tray.text`.
+@derive(Eq, Show)
+pub struct TrayItem {
+    pub kind: TrayItemKind
+    pub name: str
+    pub active: bool
+    pub has_fullscreen_windows: bool
+}
+
+/// What the menu bar item and its menu show.
 @derive(Eq, Show)
 pub struct Tray {
     pub text: str = ""
+    pub items: Vec<TrayItem> = []
     pub enabled: bool = true
     pub workspaces: Vec<TrayWorkspace> = []
+    pub config_has_warnings: bool = false
+}
+
+@derive(Eq, Show)
+pub enum MenuAction {
+    FocusWorkspace(str)
+    ToggleEnabled
+    ReloadConfig { warnings_as_errors: bool }
+    OpenConfig
+}
+
+/// What wakes the core up. Handlers read the live mouse position and button instead of trusting an
+/// event, because events can be old.
+@derive(Eq, Show)
+pub enum MacEvent {
+    /// The menu, SIGTERM, SIGINT or logout.
+    Quit
+    /// A client request waits in the server's own queue.
+    Request
+    /// An index into the keys of the last `Mac.set_hotkeys`.
+    KeyPressed(u64)
+    Menu(MenuAction)
+    LeftMouseUp
+    /// Only while `Mac.watch_mouse_moves` is on.
+    MouseMoved
+    WindowMoved(NativeWindow)
+    WindowResized(NativeWindow)
+    /// The file of `Mac.watch_file` changed and was quiet for 200 ms.
+    FileChanged
+    ScreensChanged
+    AppActivated
+    AppHidden
+    /// Any other accessibility or workspace notification, by name.
+    Notification(str)
+}
+
+/// The queue of events. It returns them in the order of the cases of `MacEvent`, and keeps only the
+/// last of equal ones, except for `KeyPressed`, `Menu` and `Request`. From `Quit` to `Menu` they
+/// cancel a `Cancellable` read.
+pub shareable service MacEvents {
+    /// Waits for an event, at most `timeout_ms` if given.
+    fn next(timeout_ms: Option<u64>) -> Option<MacEvent>
+    /// Called by any task, such as the socket server with `Request`.
+    fn post(event: MacEvent)
 }
 
 pub shareable service Mac {
@@ -143,6 +208,9 @@ pub shareable service Mac {
     fn mouse_location() -> common.Point
     fn left_mouse_down() -> bool
     fn move_mouse(to: common.Point)
+    fn watch_mouse_moves(on: bool)
+    /// False over menus and other things that aren't in a window, `.None` if macOS doesn't say.
+    fn window_is_at(p: common.Point) -> Option<bool>
 
     /// Never includes Bloodspace itself or the lock screen.
     fn running_apps() -> Vec<RunningApp>
@@ -175,13 +243,23 @@ pub shareable service Mac {
     fn spawn(program: str, args: Vec<str>, env: Map<str, str>)
     fn change_volume(change: AudioChange, show: bool)
     fn now_ms() -> u64
+    /// Changes at every login.
+    fn login_session_id() -> Option<u32>
+    /// Asks whether to restore the windows after a crash, and waits. Only while starting.
+    fn ask_to_restore() -> bool
 
     /// `.None` if the file is missing or isn't UTF-8.
     fn read_file(path: str) -> Option<str>
     /// Replaces the file in one step. Returns false if that failed.
     fn write_file(path: str, text: str) -> bool
+    fn remove_file(path: str)
+    /// Watches one file instead of the previous one. `.None` stops it.
+    fn watch_file(path: Option<str>)
+    fn open_in_editor(path: str)
     /// Shows a window with a text, such as the errors in the config.
     fn show_message(title: str, body: str)
     fn set_tray(tray: Tray)
+    /// The lock badge that explains why hotkeys don't work. Showing it twice does nothing.
+    fn show_secure_input(on: bool)
     fn set_start_at_login(on: bool)
 }

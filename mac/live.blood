@@ -1,0 +1,2 @@
+/// The real macOS layer: not implemented yet.
+namespace mac

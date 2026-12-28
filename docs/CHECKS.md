@@ -17,7 +17,7 @@ git config core.hooksPath .githooks
 |---|---|---|
 | `.githooks/commit-msg` | AI attribution in commit messages: any `Co-Authored-By` line, or "Generated with/by" and an AI tool's name | Pull request text; check it by hand |
 | `.githooks/pre-commit` | Blood code that doesn't typecheck | Lint and tests; run them yourself |
-| `tools/done.sh` | An unfinished build: stubs, missing packages or documents, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
+| `tools/done.sh` | An unfinished build: stubs, missing packages or documents, a `LICENSE` without both copyright lines, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
 
 ## Adding a check
 

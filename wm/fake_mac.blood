@@ -34,6 +34,9 @@ pub struct FakeState {
     pub now_ms: u64 = 0
     pub files: Map<str, str> = Map.new()
     pub tray: Tray = Tray {}
+    pub window_is_at: Option<bool> = .Some(true)
+    pub ask_to_restore: bool = false
+    pub events: Vec<MacEvent> = []
 }
 
 pub fn fake_screen(id: u64, x: f64, width: f64) -> Screen {
@@ -56,6 +59,17 @@ pub shareable service FakeCtl {
     fn focus(w: Option<NativeWindow>)
     fn set_now(ms: u64)
     fn tray() -> Tray
+    fn hotkeys() -> Vec<Hotkey>
+    fn window(w: NativeWindow) -> Option<FakeWindow>
+    /// Replaces a window with the same id.
+    fn put_window(w: FakeWindow)
+    fn set_file(path: str, text: Option<str>)
+    fn file(path: str) -> Option<str>
+    fn set_secure_input(on: bool)
+    fn set_window_is_at(answer: Option<bool>)
+    fn set_ask_to_restore(answer: bool)
+    fn focused() -> Option<NativeWindow>
+    fn clear_log()
 }
 
 priv fn fake_state() -> FakeState { FakeState { screens: [fake_screen(1, 0.0, 1920.0)] } }
@@ -129,7 +143,8 @@ priv fn FakeState.move_window(mut s: FakeState, w: NativeWindow, change: FrameCh
     }
 }
 
-pub layer FakeMac(): Mac, FakeCtl {
+/// `MacEvents.next` never waits: it gives the first posted event or `.None`.
+pub layer FakeMac(): Mac, FakeCtl, MacEvents {
     let st: std.sync.Shared<std.sync.Mutex<FakeState>> =
         std.sync.Shared.new_mutex<FakeState>(fake_state())
 
@@ -206,6 +221,50 @@ pub layer FakeMac(): Mac, FakeCtl {
     fn set_tray(tray: Tray) { st.with_mutex { mut s => s.tray = tray.clone() } }
     fn set_start_at_login(on: bool) { st.with_mutex { mut s => s.log.push("start-at-login $on") } }
     fn tray() -> Tray { st.with_mutex { mut s => s.tray.clone() } }
+
+    fn watch_mouse_moves(on: bool) { st.with_mutex { mut s => s.log.push("watch-mouse $on") } }
+    fn window_is_at(p: common.Point) -> Option<bool> {
+        let _ = p
+        st.with_mutex { mut s => s.window_is_at }
+    }
+    fn remove_file(path: str) { st.with_mutex { mut s => { let _ = s.files.remove(path) } } }
+    fn watch_file(path: Option<str>) { st.with_mutex { mut s => s.log.push("watch-file $path") } }
+    fn open_in_editor(path: str) { st.with_mutex { mut s => s.log.push("open $path") } }
+    fn login_session_id() -> Option<u32> { .Some(1) }
+    fn ask_to_restore() -> bool { st.with_mutex { mut s => s.ask_to_restore } }
+    fn show_secure_input(on: bool) { st.with_mutex { mut s => s.log.push("secure-input $on") } }
+
+    fn next(timeout_ms: Option<u64>) -> Option<MacEvent> {
+        let _ = timeout_ms
+        st.with_mutex { mut s => s.events.try_remove(0) }
+    }
+    fn post(event: MacEvent) { st.with_mutex { mut s => s.events.push(event.clone()) } }
+
+    fn hotkeys() -> Vec<Hotkey> { st.with_mutex { mut s => s.hotkeys.clone() } }
+    fn window(w: NativeWindow) -> Option<FakeWindow> {
+        st.with_mutex { mut s =>
+            match s.find(w) { .Some(i) => Option.Some(s.windows[i].clone()), .None => .None }
+        }
+    }
+    fn put_window(w: FakeWindow) {
+        st.with_mutex { mut s =>
+            if s.find(w.at) is .Some(i) { s.windows[i] = w.clone() } else { s.windows.push(w.clone()) }
+        }
+    }
+    fn set_file(path: str, text: Option<str>) {
+        st.with_mutex { mut s =>
+            match text {
+                .Some(t) => { let _ = s.files.insert(path.clone(), t.clone()) }
+                .None => { let _ = s.files.remove(path) }
+            }
+        }
+    }
+    fn file(path: str) -> Option<str> { st.with_mutex { mut s => s.files.lookup(path) } }
+    fn set_secure_input(on: bool) { st.with_mutex { mut s => s.secure_input = on } }
+    fn set_window_is_at(answer: Option<bool>) { st.with_mutex { mut s => s.window_is_at = answer } }
+    fn set_ask_to_restore(answer: bool) { st.with_mutex { mut s => s.ask_to_restore = answer } }
+    fn focused() -> Option<NativeWindow> { st.with_mutex { mut s => s.focused } }
+    fn clear_log() { st.with_mutex { mut s => s.log = [] } }
 
     fn log() -> Vec<str> { st.with_mutex { mut s => s.log.clone() } }
     fn frame(w: NativeWindow) -> Option<common.Rect> {

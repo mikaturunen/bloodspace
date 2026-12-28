@@ -1,0 +1,1 @@
+Package { name: "server_fake", deps: [Dep { name: "common" }, Dep { name: "wm" }, Dep { name: "server" }] }

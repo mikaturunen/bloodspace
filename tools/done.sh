@@ -13,6 +13,10 @@ for f in README.md docs/ARCHITECTURE.md docs/BEHAVIOR.md docs/DESIGN.md docs/INS
   tools/build-app.sh tools/install.sh tools/uninstall.sh tools/e2e.sh; do
   [ -s "$f" ] || gap "$f is missing"
 done
+for who in 'Mika Turunen' 'Nikita Bobko'; do
+  grep -q "^Copyright .*$who" LICENSE 2>/dev/null || gap "LICENSE lacks the copyright line of $who"
+done
+[ ! -d legal ] || gap "legal/ is back; the only license file is LICENSE"
 blood check >/dev/null 2>&1 || gap "blood check fails"
 lint=$(blood lint 2>&1 | grep -c ' lint\[')
 [ "$lint" = 0 ] || gap "$lint lint findings"

@@ -1,0 +1,5 @@
+Package {
+    name: "mac"
+    deps: [Dep { name: "common" }, Dep { name: "wm" }]
+    ffi: Ffi { symbols: ["bs_*"] }
+}
