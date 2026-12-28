@@ -1,0 +1,113 @@
+namespace wm.tests
+
+priv fn exits(code: i32) -> CmdResult { CmdResult { code } }
+
+test "TestCommandTest: exec" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "test %{window-id} = 1") == exits(0)
+        assert run_line(mut w, "test %{window-id} = 2") == exits(1)
+        assert run_line(mut w, "test %{workspace-is-focused} = foo")
+            == failed("Can't convert String 'foo' to Bool")
+        assert run_line(mut w, "test %{workspace-is-focused} ~= foo")
+            == failed("Interpolation variable: 'workspace-is-focused' has a type of Bool. The Bool type is not compatible with '~=' operator.")
+    }
+}
+
+test "TestCommandTest: exec no window" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "test %{window-id} = 1") == failed("No window is focused")
+    }
+}
+
+test "TestCommandTest: exec workspace context success" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "test %{workspace-is-focused} = true") == exits(0)
+    }
+}
+
+test "TestCommandTest: exec bool equals" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "test %{workspace-is-focused} = true") == exits(0)
+        assert run_line(mut w, "test %{workspace-is-focused} = false") == exits(1)
+    }
+}
+
+test "TestCommandTest: exec int equals rhs not int" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "test %{window-id} = abc")
+            == failed("Can't convert String 'abc' to Int")
+    }
+}
+
+test "TestCommandTest: exec int matches regex incompatible" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "test %{window-id} ~= 1")
+            == failed("Interpolation variable: 'window-id' has a type of Int. The Int type is not compatible with '~=' operator.")
+    }
+}
+
+test "TestCommandTest: exec string equals" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "test %{app-bundle-id} = bobko.AeroSpace.test-app") == exits(0)
+        assert run_line(mut w, "test %{app-bundle-id} = other.bundle.id") == exits(1)
+    }
+}
+
+test "TestCommandTest: exec string matches regex" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "test %{app-bundle-id} ~= AERO") == exits(0)
+        assert run_line(mut w, "test %{app-bundle-id} ~= zzzzz") == exits(1)
+    }
+}
+
+test "TestCommandTest: exec string matches regex invalid pattern" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        let r = run_line(mut w, "test %{app-bundle-id} ~= [")
+        assert r.code == 2 && r.out.is_empty() && r.err.len() == 1
+        assert r.err[0].contains("Can't parse '[' regex")
+    }
+}
+
+test "TestCommandTest: exec target resolution failure" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        let env = wm.CmdEnv { window: .Some(common.WindowId { raw: 9999 }) }
+        assert run_line_in(mut w, "test %{window-id} = 1", env, "")
+            == failed("Invalid <window-id> 9999 specified in BLOODSPACE_WINDOW_ID env variable")
+    }
+}
+
+test "TestCommandTest: not exec" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(1))
+        assert run_line(mut w, "test-not %{window-id} = 1") == exits(1)
+        assert run_line(mut w, "test-not %{window-id} = 2") == exits(0)
+        assert run_line(mut w, "test-not %{workspace-is-focused} = foo")
+            == failed("Can't convert String 'foo' to Bool")
+    }
+}
+
+test "test compares text by what it looks like" {
+    provide { wm.FakeMac } {
+        let w = world_on("caf\u{e9}", .None)
+        assert run_line(mut w, "test %{workspace} = cafe\u{301}") == exits(0)
+        assert run_line(mut w, "test %{workspace} ~= cafe\u{301}") == exits(0)
+    }
+}
+
+test "test reads numbers as Swift does" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .Some(5))
+        assert run_line(mut w, "test %{window-id} = +05") == exits(0)
+        assert run_line(mut w, "test %{window-id} = ' 5'").code == 2
+    }
+}

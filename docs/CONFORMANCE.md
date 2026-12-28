@@ -9,13 +9,14 @@ differences found while building.
 | `Common/util/CaseInsensitiveRegex.swift` | Error text of an invalid regex | `common/regex.blood` | deliberate difference: we give the regex package's reason; Swift prints an unreadable internal error |
 | `Common/util/CaseInsensitiveRegex.swift` | `.` matches one visible character | `common/regex.blood` | deliberate difference: it matches one code point, so `^.$` doesn't match an emoji made of several |
 | `Common/util/CaseInsensitiveRegex.swift` | Composed and decomposed accents match each other in titles and app names | `wm/text_match.blood` | same |
-| `Common/util/CaseInsensitiveRegex.swift` | The same for `test` and monitor names | `common/regex.blood` | open |
+| `Common/util/CaseInsensitiveRegex.swift` | The same for `test` | `wm/commands/test.blood` | same |
+| `Common/util/CaseInsensitiveRegex.swift` | The same for monitor names | `common/monitor_description.blood` | open |
 | `Common/util/CaseInsensitiveRegex.swift` | Rejects `a**` and lookbehind | `common/regex.blood` | deliberate difference: we accept more patterns; every pattern that Swift accepts is meant to work |
 | `Common/cmdArgs/impl/ConfigCmdArgs.swift` | Order of conflicting flags in the error | `common/parse_cmd.blood` | deliberate difference: fixed order; upstream's is random |
 | `Common/model/clientServer.swift` | `"windowId": 1.0` in a request | `common/protocol.blood` | deliberate difference: rejected; no client sends it |
 | `AppBundle/config/parseConfig.swift` | Text of TOML syntax errors | `wm/config_parser.blood` | deliberate difference: same form with the line number; the reason is worded by Blood's TOML package except for the two commonest mistakes |
 | `AppBundle/config/parseConfig.swift` | Order of inferred persistent workspaces (config version 1) | `wm/config_parser.blood` | deliberate difference: sorted; upstream's is random |
-| `AppBundle/config/parseConfig.swift` | "Can't read contents of ... as a utf8 string" | `wm/mac.blood` | open |
+| `AppBundle/config/parseConfig.swift` | "Can't read contents of ... as a utf8 string" | `wm/config_apply.blood` | deliberate difference: the reason after the colon is worded by Blood |
 | `AppBundle/config/ConfigFile.swift` | Config locations | `wm/config_file.blood` | deliberate difference: our own paths first, then AeroSpace's, so its users keep their config |
 | `AppBundle/shell/shellParser.swift` | Depth of nested parentheses | `wm/shell_parser.blood` | deliberate difference: at most 100, so no input can overflow the stack |
 | `AppBundle/shell/Shell.swift` | Refresh of the model after each command | `wm/shell_run.blood` | same |
@@ -42,3 +43,8 @@ differences found while building.
 | `AppBundle/util/appBundleUtil.swift` | Quitting waits for each window | `mac/shim_ax_sys.m` | deliberate difference: at most 3 seconds, and a hung app is waited for once |
 | `Common/util/commonUtil.swift` | Text for states that should be impossible | `wm/commands/shared_messages.blood` | deliberate difference: one short sentence instead of the dump for AeroSpace's bug tracker |
 | `AppBundle/tree/Window.swift` | Weight of a floating window that `swap` exchanges with a tile | `wm/place_window.blood` | deliberate difference: 1.0; upstream keeps the placeholder -2, which is not meant to be used for tiles |
+| `AppBundle/command/impl/ConfigCommand.swift` | `config --config-path` without a config file | `wm/commands/config.blood` | deliberate difference: an error; the default config is built in, so there is no file to name |
+| `AppBundle/command/impl/ListExecEnvVarsCommand.swift` | Variables that depend on the window or workspace | `wm/commands/list_exec_env_vars.blood` | deliberate difference: printed too when the command has them, under both names |
+| `AppBundle/initAppBundle.swift` | Loads the default config before the user's | `wm/config_apply.blood` | deliberate difference: only if the user's can't be used, so the login item isn't switched off and on |
+| `AppBundle/command/impl/ReloadConfigCommand.swift` | Message window for ambiguous config files | `wm/config_apply.blood` | deliberate difference: "Failed to parse the config" without a path; the text lists the files |
+| `AppBundle/command/impl/DebugWindowsCommand.swift` | Names in the output | `wm/debug_hook.blood` | deliberate difference: our names for tree nodes, plain paths instead of `file://`, `duringBloodspaceStartup`; upstream calls its output unstable |

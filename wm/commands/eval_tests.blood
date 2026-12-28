@@ -1,0 +1,70 @@
+namespace wm.tests
+
+// The upstream tests that change the workspace are in `shell_with_commands_tests.blood`.
+
+test "EvalCommandTest: run forwards stdout" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "eval 'echo -- hello'") == printed(["hello"])
+    }
+}
+
+test "EvalCommandTest: run empty shell expr" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "eval ''") == printed([])
+    }
+}
+
+test "EvalCommandTest: run unrecognized subcommand" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "eval 'no-such-command'")
+            == failed("Unrecognized subcommand 'no-such-command'")
+    }
+}
+
+test "EvalCommandTest: run inner parse failure forwards error and exit code" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "eval 'workspace'")
+            == failed("ERROR: Argument '(<workspace-name>|next|prev)' is mandatory")
+    }
+}
+
+test "EvalCommandTest: run rejects inner help" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "eval 'workspace --help'")
+            == failed("--help is not supported inside eval command")
+    }
+}
+
+test "EvalCommandTest: run nested eval" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "eval 'eval \"workspace b\"'")
+            == failed("Illegal eval (Tip: nested evals are forbidden)")
+        let focus = w.global_focus()
+        assert w.workspace_name(focus.workspace) == "a"
+    }
+}
+
+test "eval refuses subscribe and exec-and-forget" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "eval 'subscribe --all'")
+            == failed("subscribe is not supported in the eval")
+        assert run_line(mut w, "eval 'exec-and-forget ls'").code == 2
+        assert wm.FakeCtl.log().is_empty()
+    }
+}
+
+test "subscribe fails without a connection" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        let io = wm.CmdIo {}
+        let code = wm.run_subscribe(mut w, common.Cmd { args: .QuitServer }, wm.CmdEnv {}, mut io)
+        assert code == 2 && io.err == ["subscribe is not supported in the eval"]
+    }
+}

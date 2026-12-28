@@ -18,6 +18,7 @@ git config core.hooksPath .githooks
 | `.githooks/commit-msg` | AI attribution in commit messages: any `Co-Authored-By` line, or "Generated with/by" and an AI tool's name | Pull request text; check it by hand |
 | `.githooks/pre-commit` | Staged Blood code that doesn't typecheck; a `docs/`, `tools/` or `.githooks/` path in `CLAUDE.md` that doesn't exist | Lint and tests; run them yourself |
 | `.githooks/pre-merge-commit` | The same in a merge, such as two branches that define the same name | Merges with conflicts; `pre-commit` runs when you commit those |
+| `tools/check-merge.sh [branch]` | A branch that conflicts or doesn't typecheck once merged with `port` (or `branch`). Run it before you hand a branch over | Behaviour; run the tests after the merge |
 | `tools/done.sh` | An unfinished build: stubs, missing packages or documents, a `LICENSE` without both copyright lines, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
 
 ## Tests that `blood test` doesn't run

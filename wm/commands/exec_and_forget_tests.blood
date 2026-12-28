@@ -1,0 +1,39 @@
+namespace wm.tests
+
+test "exec-and-forget gives bash the rest of the line and the environment" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        w.config.exec_env.insert("PATH", "/bin")
+        w.config.exec_env.insert("BLOODSPACE_WORKSPACE", "old")
+        let env = wm.CmdEnv { window: .Some(common.WindowId { raw: 7 }), workspace: .Some("b") }
+        assert run_line_in(mut w, "exec-and-forget echo 'x' | cat", env, "") == printed([])
+        assert wm.FakeCtl.log() == ["spawn /bin/bash -c  echo 'x' | cat"]
+        let got = wm.FakeCtl.last_spawn_env()
+        assert got.len() == 5
+        assert got.lookup("PATH") == .Some("/bin")
+        for app in ["BLOODSPACE", "AEROSPACE"] {
+            assert got.lookup("${app}_WINDOW_ID") == .Some("7")
+            assert got.lookup("${app}_WORKSPACE") == .Some("b")
+        }
+    }
+}
+
+test "list-exec-env-vars prints what exec-and-forget passes on" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        w.config.exec_env.insert("PATH", "/bin")
+        w.config.exec_env.insert("A", "x=y")
+        assert run_line(mut w, "list-exec-env-vars") == printed(["PATH=/bin", "A=x=y"])
+        let env = wm.CmdEnv { workspace: .Some("b") }
+        assert run_line_in(mut w, "list-exec-env-vars", env, "")
+            == printed(["PATH=/bin", "A=x=y", "BLOODSPACE_WORKSPACE=b", "AEROSPACE_WORKSPACE=b"])
+    }
+}
+
+test "a child variable can be removed under both names" {
+    let vars: Map<str, str> = Map.new()
+    wm.set_child_var(mut vars, common.ENV_WINDOW_ID, .Some("1"))
+    assert vars.len() == 2
+    wm.set_child_var(mut vars, common.ENV_WINDOW_ID, .None)
+    assert vars.is_empty()
+}

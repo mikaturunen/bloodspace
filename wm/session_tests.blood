@@ -18,6 +18,7 @@ priv fn booted(config: str) -> wm.World needs { wm.Mac, wm.FakeCtl } {
 }
 
 priv fn started(config: str) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    assert errors_of(config) == []
     wm.FakeCtl.set_file("/home/.bloodspace.toml", .Some(config.clone()))
     let w = wm.World.new()
     w.load_config("/home", .None, .None, Map.new())

@@ -1,0 +1,108 @@
+namespace wm.tests
+
+priv fn in_short(e: wm.ServerEvent) -> str {
+    match e {
+        .FocusChanged { window, workspace } => match window {
+            .Some(id) => "focus ${id.raw} on $workspace",
+            .None => "focus none on $workspace",
+        },
+        .FocusedWorkspaceChanged { workspace, prev_workspace } => "$prev_workspace to $workspace",
+        .FocusedMonitorChanged { workspace, monitor } => "monitor $monitor with $workspace",
+        .ModeChanged { mode } => "mode ${mode ?? "none"}",
+        .WindowDetected { window, .. } => "detected ${window.raw}",
+        .BindingTriggered { mode, binding } => "$binding in $mode",
+    }
+}
+
+/// What the subscribers were told since the last call.
+priv fn told(mut w: wm.World) -> Vec<str> { w.take_outbox().map { e => in_short(e) } }
+
+test "the callbacks come in a fixed order, once" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        open_window(1, 1)
+        let w = booted("""
+            on-focus-changed = 'exec-and-forget focus'
+            on-focused-monitor-changed = 'exec-and-forget monitor'
+            exec-on-workspace-change = ['/bin/x', 'a', 'b']
+            """)
+        assert request(mut w, "focus-monitor 2") == 0
+        assert told(mut w) == ["focus none on 2", "1 to 2", "monitor 2 with 2"]
+        let log = wm.FakeCtl.log().filter { x => x.starts_with("spawn") }
+        assert log.len() == 3
+        assert log[0].contains("focus")
+        assert log[1] == "spawn /bin/x a b"
+        assert log[2].contains("monitor")
+        notify(mut w)
+        assert told(mut w) == []
+    }
+}
+
+test "a focus that changed since the last session is reported exactly once" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(2, 2)
+        let w = booted("on-focus-changed = 'exec-and-forget focus'")
+        wm.FakeCtl.focus(.Some(wm.NativeWindow { pid: 1, id: 1 }))
+        w.schedule_refresh(.Notification("test"), false)
+        settle(mut w)
+        notify(mut w)
+        assert request(mut w, "true") == 0
+        assert told(mut w) == ["focus 1 on 1"]
+        assert wm.FakeCtl.log().filter({ x => x.starts_with("spawn") }).len() == 1
+    }
+}
+
+test "callbacks that change the focus don't call each other" {
+    provide { wm.FakeMac } {
+        let w = booted("on-focus-changed = ['workspace b', 'workspace c']")
+        assert request(mut w, "workspace a") == 0
+        assert focused_workspace(mut w) == "c"
+        assert told(mut w)[0] == "focus none on a"
+        assert !w.in_focus_callback
+        // The change was remembered, so nothing is left to report.
+        notify(mut w)
+        assert told(mut w) == []
+        assert focused_workspace(mut w) == "c"
+    }
+}
+
+test "exec-on-workspace-change gets the workspaces and the window" {
+    provide { wm.FakeMac } {
+        open_window(1, 7)
+        let w = booted("""
+            exec-on-workspace-change = ['/bin/x']
+            [exec]
+            inherit-env-vars = false
+            [exec.env-vars]
+            MINE = 'yes'
+            """)
+        assert request(mut w, "workspace b") == 0
+        let env = wm.FakeCtl.last_spawn_env()
+        assert env.lookup("MINE") == .Some("yes")
+        for prefix in ["BLOODSPACE", "AEROSPACE"] {
+            assert env.lookup("${prefix}_FOCUSED_WORKSPACE") == .Some("b")
+            assert env.lookup("${prefix}_PREV_WORKSPACE") == .Some("1")
+            assert env.lookup("${prefix}_WORKSPACE") == .Some("b")
+            assert env.lookup("${prefix}_WINDOW_ID") == .None
+        }
+        assert request(mut w, "workspace 1") == 0
+        let back = wm.FakeCtl.last_spawn_env()
+        assert back.lookup("BLOODSPACE_FOCUSED_WORKSPACE") == .Some("1")
+        assert back.lookup("BLOODSPACE_WINDOW_ID") == .Some("7")
+        assert back.lookup("BLOODSPACE_WORKSPACE") == .None
+    }
+}
+
+test "the focus follows macOS, and macOS follows commands" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(2, 2)
+        let w = booted("")
+        wm.FakeCtl.focus(.Some(wm.NativeWindow { pid: 1, id: 1 }))
+        send(mut w, .AppActivated)
+        assert told(mut w) == ["focus 1 on 1"]
+        assert request(mut w, "focus --window-id 2") == 0
+        assert wm.FakeCtl.focused() == .Some(wm.NativeWindow { pid: 2, id: 2 })
+    }
+}

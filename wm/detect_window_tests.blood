@@ -177,6 +177,7 @@ test "callbacks run in order until one doesn't check further" {
             if.window-title-regex-substring = 'window 1'
             run = 'move-node-to-workspace b'
             [[on-window-detected]]
+            if = 'true'
             run = 'move-node-to-workspace c'
             """)
         open_window(1, 1)

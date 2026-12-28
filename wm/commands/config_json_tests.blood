@@ -1,0 +1,25 @@
+/// The parts of `config` that no config reaches, because it has no arrays.
+namespace wm
+
+test "ConfigCommandTest: find array index" {
+    let items: Json = .Array([.Str("a"), .Str("b")])
+    assert find_json(items, ["1"]) == .Ok(.Str("b"))
+    assert find_json(items, ["5"]) == .Err("Index out of bounds. Index: 5, Size: 2")
+    assert find_json(items, ["foo"]) == .Err("Can't convert key token 'foo' to Int")
+}
+
+test "ConfigCommandTest: dump all keys array" {
+    let value: Json = .Array([.Str("a"), .Dict([json_field("k", .Int(1))])])
+    assert json_key_paths(value) == [".", "0", "1", "1.k"]
+}
+
+test "an array prints sorted lines, but only of scalars" {
+    assert get_config_key(.Array([.Str("b"), .Int(10), .Str("a")]), ".", false, false) == .Ok("10\na\nb")
+    assert get_config_key(.Array([.Array([])]), ".", false, false).is_err()
+    assert get_config_key(.Array([.Null, .Null]), ".", false, true) == .Ok("0\n1")
+}
+
+test "the keys error quotes text as Swift does" {
+    assert keys_of_json(.Str("a \"b\"\\\n"))
+        == .Err("--keys flag cannot be applied to scalar object 'string(\"a \\\"b\\\"\\\\\\n\")'")
+}
