@@ -36,3 +36,7 @@ differences found while building.
 | `Cli/_main.swift` | `AEROSPACE_WINDOW_ID` and `AEROSPACE_WORKSPACE` | `common/protocol.blood` | deliberate difference: the `BLOODSPACE_` names win |
 | `Cli/_main.swift` | Output that can't be written | `cli/client.blood` | deliberate difference: an error on stderr; upstream says nothing. `subscribe` also ends if SIGPIPE is ignored |
 | `AppBundle/command/impl/ExecAndForgetCommand.swift` | `/bin/bash` can't be started | `wm/mac.blood` | deliberate difference: exit code 0 instead of 2 |
+| `AppBundle/tree/MacApp.swift` | Listens to `AXMainWindowChanged` | `mac/shim_ax_app.m` | deliberate difference: always, because the shim doesn't know the config; upstream only with `experimental-native-tabs` |
+| `AppBundle/tree/MacApp.swift` | An app answers after the deadline of a read | `mac/shim_ax_jobs.m` | deliberate difference: if its windows changed, a `BloodspaceLateWindows` notification makes the core look again |
+| `AppBundle/util/appBundleUtil.swift` | Puts windows back when there is no core | `mac/shim_ax_app.m` | deliberate difference: centred on the window's own monitor at the size it had when found; upstream's formula leaves out the origin of the monitor |
+| `AppBundle/util/appBundleUtil.swift` | Quitting waits for each window | `mac/shim_ax_sys.m` | deliberate difference: at most 3 seconds, and a hung app is waited for once |

@@ -4,6 +4,9 @@
 #import <IOKit/IOKitLib.h>
 #import <libproc.h>
 
+BS_LINK(Carbon);
+BS_LINK(IOKit);
+
 static NSString *string_from(const uint8_t *bytes, size_t len) {
   return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding] ?: @"";
 }

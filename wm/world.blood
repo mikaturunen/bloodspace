@@ -53,7 +53,7 @@ pub enum Cause {
 @derive(Copy, Eq, Show)
 pub enum DebugState { NotRecording, Recording, Aborted }
 
-/// What `debug-windows` recorded: the window, a hash of what it looked like, and the text.
+/// What `debug-windows` recorded: the window, its native window id, and the text.
 @derive(Eq, Show)
 pub struct DebugWindows {
     pub state: DebugState = .NotRecording
