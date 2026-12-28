@@ -140,3 +140,9 @@ Format:
 ## Q21: Do the review, the notes and the user documents compare Blood with Swift?
 - Asked by: the main session, 2026-12-28 (**User**, answered)
 - Answer: No, they don't mention Swift at all, and nobody runs a comparison.
+
+## Q22: What happens to a window title that contains half a surrogate pair?
+- Asked by: 6b, 2026-12-28
+- Answer: The lone half becomes U+FFFD and the rest of the title stays. The Objective-C layer made the whole title empty by mistake.
+- Based on: what 6b measured in small programs; AeroSpace gets such a title through the same replacement
+- Changed: the text conversion in `native/ax_api.blood`
