@@ -1,0 +1,72 @@
+namespace wm.tests
+
+/// The menu entries of the workspaces.
+priv fn menu(w: wm.World) -> Vec<str> needs { wm.FakeCtl } {
+    assert w.tray == .Some(wm.FakeCtl.tray())
+    wm.FakeCtl.tray().workspaces.map { x => "${x.name}${x.suffix}" }
+}
+
+test "the menu bar text has the visible workspaces" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        open_window(1, 1)
+        let w = booted("")
+        assert wm.FakeCtl.tray().text == "*1 │ 2"
+        assert request(mut w, "fullscreen") == 0
+        assert wm.FakeCtl.tray().text == "*[1] │ 2"
+        assert request(mut w, "focus-monitor 2") == 0
+        assert wm.FakeCtl.tray().text == "[1] │ *2"
+        let items = wm.FakeCtl.tray().items
+        assert items.map({ x => x.name.clone() }) == ["1", "2"]
+        assert items.map({ x => x.active }) == [false, true]
+        assert items.map({ x => x.has_fullscreen_windows }) == [true, false]
+    }
+}
+
+test "the menu bar text starts with the mode" {
+    provide { wm.FakeMac } {
+        let w = booted("""
+            [mode.main.binding]
+            [mode.'élan'.binding]
+            """)
+        assert request(mut w, "mode élan") == 0
+        assert wm.FakeCtl.tray().text == "(É) 1"
+        assert wm.FakeCtl.tray().items[0]
+            == wm.TrayItem { kind: .Mode, name: "É", active: true, has_fullscreen_windows: false }
+        assert request(mut w, "mode main") == 0
+        assert wm.FakeCtl.tray().text == "1"
+    }
+}
+
+test "the menu lists apps, or the monitor of an empty workspace" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        open_window(2, 20)
+        open_window(1, 10)
+        open_window(1, 11)
+        let w = booted("""
+            config-version = 2
+            persistent-workspaces = ['1', '5']
+            """)
+        assert menu(w) == ["1 - App1, App2", "2 - Test Monitor 2", "5"]
+        assert request(mut w, "workspace 5") == 0
+        assert menu(w) == ["1 - App1, App2", "2 - Test Monitor 2", "5 - Test Monitor 1"]
+    }
+}
+
+test "secure input is shown only if there are hotkeys" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_secure_input(true)
+        let w = booted("""
+            [mode.main.binding]
+            alt-a = 'workspace a'
+            [mode.empty.binding]
+            """)
+        notify(mut w)
+        assert wm.FakeCtl.log().contains("secure-input true")
+        assert request(mut w, "mode empty") == 0
+        wm.FakeCtl.clear_log()
+        notify(mut w)
+        assert wm.FakeCtl.log() == ["secure-input false"]
+    }
+}

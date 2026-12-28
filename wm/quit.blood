@@ -1,0 +1,27 @@
+/// The end of the server. A port of `AppServerTerminationHandler` in `appBundleUtil.swift`.
+namespace wm
+
+/// Brings all windows back to the middle of the screen, also those that were hidden in a corner, and
+/// saves the layout for the next start. `is_die` is for a crash.
+pub fn World.shut_down(mut w: World, user: str, is_die: bool) needs { Mac } {
+    w.sync_screens()
+    let windows = w.windows.values()
+    let rects = (try w.ax_rects(windows, .Uninterrupted)).ok() ?? []
+    for i in 0..windows.len() {
+        let rect = rects.get_cloned(i) ?? .None
+        let screen = match rect { .Some(r) => w.screen_near(r.center()), .None => w.main_screen() }
+        w.restore_for_quit(windows[i], screen.visible_rect)
+    }
+    w.save_persisted_world(user, is_die)
+}
+
+/// As in AeroSpace, the place is relative to the main monitor.
+priv fn World.restore_for_quit(w: World, window: NodeId, area: common.Rect) needs { Mac } {
+    let size = w.tree.at(window).window.last_floating_size ?? area.size()
+    let x = (area.width - size.width) / 2.0
+    let y = (area.height - size.height) / 2.0
+    Mac.set_frame_and_wait(w.native_window(window), FrameChange {
+        top_left: .Some(common.Point { x, y })
+        size: .Some(size)
+    })
+}

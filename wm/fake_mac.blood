@@ -11,7 +11,48 @@ pub struct FakeWindow {
     pub level: i64 = 0
     /// On this Space and not a background tab.
     pub listed: bool = true
+    /// The app didn't report it yet, and it doesn't while the mouse button is down.
+    pub is_new: bool = false
+    pub fingerprint: TabFingerprint = fake_fingerprint("AXStandardWindow")
     pub snapshot: AxSnapshot = AxSnapshot {}
+}
+
+pub fn fake_fingerprint(subrole: str) -> TabFingerprint {
+    TabFingerprint {
+        subrole: subrole.clone()
+        close_button: true
+        fullscreen_button: true
+        minimize_button: true
+    }
+}
+
+/// A normal window, which gets tiled. `AxSnapshot {}` alone looks like a popup.
+pub fn fake_window(pid: i32, id: u32) -> FakeWindow {
+    let button: Attr<AxButton> = .Present(AxButton { enabled: .Present(true) })
+    let snapshot = AxSnapshot {
+        subrole: .Present("AXStandardWindow")
+        title: .Present("Window $id")
+        close_button: button
+        fullscreen_button: button
+        zoom_button: button
+        minimize_button: button
+        is_focused: .Present(false)
+        is_main: .Present(false)
+        is_focused_window_of_app: .Present(false)
+    }
+    FakeWindow { at: NativeWindow { pid, id }, title: "Window $id", snapshot }
+}
+
+pub fn fake_app(pid: i32) -> RunningApp {
+    RunningApp {
+        pid
+        bundle_id: .Some("test.app$pid")
+        name: .Some("App$pid")
+        exec_path: .None
+        bundle_path: .None
+        policy: .Regular
+        hidden: false
+    }
 }
 
 pub struct FakeState {
@@ -19,16 +60,23 @@ pub struct FakeState {
     pub apps: Vec<RunningApp> = []
     pub windows: Vec<FakeWindow> = []
     pub focused: Option<NativeWindow> = .None
+    /// The window that gets the focus when only the app is activated.
+    pub focused_in_app: Map<i32, u32> = Map.new()
     pub frontmost: Option<i32> = .None
     /// Apps that don't answer.
     pub hung: Set<i32> = Set.new()
     /// Apps that can't be asked to quit.
     pub refuses_to_quit: Set<i32> = Set.new()
     pub locked: bool = false
+    /// No app shows its windows, but the screen doesn't count as locked. It happens around a lock.
+    pub blind: bool = false
     pub mouse: common.Point = common.Point { x: 0.0, y: 0.0 }
     pub mouse_down: bool = false
     /// Cancels every `Cancellable` read, as if a command were waiting.
     pub interrupt: bool = false
+    /// Cancels one `Cancellable` read after this many others.
+    pub interrupt_after: Option<u64> = .None
+    pub cancellable_reads: u64 = 0
     pub secure_input: bool = false
     pub hotkeys: Vec<Hotkey> = []
     /// Actions in order, for asserting on them, such as `spawn /bin/sh`.
@@ -55,13 +103,21 @@ pub shareable service FakeCtl {
     fn log() -> Vec<str>
     fn frame(w: NativeWindow) -> Option<common.Rect>
     fn add_app(app: RunningApp)
+    /// Replaces an app with the same pid.
+    fn put_app(app: RunningApp)
+    fn remove_app(pid: i32)
     fn add_window(w: FakeWindow)
     fn remove_window(w: NativeWindow)
     fn set_screens(screens: Vec<Screen>)
     fn set_hung(pid: i32, on: bool)
     fn set_refuses_to_quit(pid: i32)
     fn set_locked(on: bool)
+    fn set_blind(on: bool)
     fn set_interrupt(on: bool)
+    /// Cancels one `Cancellable` read, after `reads` others.
+    fn interrupt_after(reads: u64)
+    /// How many `Cancellable` reads there were.
+    fn cancellable_reads() -> u64
     fn set_mouse(at: common.Point, down: bool)
     fn focus(w: Option<NativeWindow>)
     fn set_now(ms: u64)
@@ -97,6 +153,49 @@ priv fn AxRequest.pid(r: AxRequest) -> i32 {
     }
 }
 
+priv fn FakeState.shows(s: FakeState, w: NativeWindow) -> bool {
+    let i = s.find(w) ?? { return false }
+    !s.windows[i].is_new
+}
+
+/// Whether a command, a hotkey or quit is waiting.
+priv fn FakeState.interrupts(mut s: FakeState) -> bool {
+    s.cancellable_reads += 1
+    let left = s.interrupt_after ?? { return s.interrupt }
+    s.interrupt_after = if left == 0 { .None } else { .Some(left - 1) }
+    left == 0 || s.interrupt
+}
+
+/// Apps notice new windows only while the mouse button is up.
+priv fn FakeState.notice_new_windows(mut s: FakeState) {
+    if s.mouse_down || s.locked || s.blind { return }
+    for i in 0..s.windows.len() {
+        if !s.hung.contains(s.windows[i].at.pid) { s.windows[i].is_new = false }
+    }
+}
+
+priv fn FakeState.set_focus(mut s: FakeState, w: NativeWindow) {
+    s.focused = .Some(w)
+    s.frontmost = .Some(w.pid)
+    s.focused_in_app.insert(w.pid, w.id)
+}
+
+/// Queued presses are of keys, not of positions.
+priv fn FakeState.replace_hotkeys(mut s: FakeState, keys: Vec<Hotkey>) {
+    let events: Vec<MacEvent> = []
+    for e in s.events {
+        match e {
+            .KeyPressed(old) => {
+                let key = s.hotkeys.get_cloned(old) ?? { continue }
+                if keys.find_index({ k => k == key }) is .Some(i) { events.push(.KeyPressed(i)) }
+            },
+            _ => events.push(e.clone()),
+        }
+    }
+    s.events = events
+    s.hotkeys = keys.clone()
+}
+
 priv fn FakeState.reply(s: FakeState, r: AxRequest) -> AxReply {
     let pid = r.pid()
     // The window server knows the level, so a hung app doesn't matter.
@@ -104,26 +203,16 @@ priv fn FakeState.reply(s: FakeState, r: AxRequest) -> AxReply {
     match r {
         .Windows { keep_missing, .. } => {
             let found: Vec<FoundWindow> = []
-            if !s.locked {
-                for w in s.windows {
-                    if w.at.pid != pid { continue }
-                    found.push(FoundWindow {
-                        id: w.at.id
-                        listed: w.listed
-                        fingerprint: TabFingerprint {
-                            subrole: "AXStandardWindow"
-                            close_button: true
-                            fullscreen_button: true
-                            minimize_button: true
-                        }
-                    })
-                }
+            for w in s.windows {
+                if w.at.pid != pid || w.is_new { continue }
+                if (s.locked || s.blind) && !keep_missing { continue }
+                let fingerprint = w.fingerprint.clone()
+                found.push(FoundWindow { id: w.at.id, listed: w.listed, fingerprint })
             }
-            let _ = keep_missing
             .Windows(found)
         }
         .FocusedWindow { .. } => match s.focused {
-            .Some(w) if w.pid == pid => .Focused(w.id),
+            .Some(w) if w.pid == pid && s.shows(w) => .Focused(w.id),
             _ => .Absent,
         },
         .WindowsCount { .. } => .Count(s.windows.filter({ w => w.at.pid == pid }).len()),
@@ -169,9 +258,10 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
     fn screen_is_locked() -> bool { st.with_mutex { mut s => s.locked } }
     fn read(requests: Vec<AxRequest>, mode: ReadMode) -> Option<Vec<AxReply>> {
         st.with_mutex { mut s =>
-            if s.interrupt && mode is .Cancellable {
+            if mode is .Cancellable && s.interrupts() {
                 Option<Vec<AxReply>>.None
             } else {
+                s.notice_new_windows()
                 let replies: Vec<AxReply> = []
                 for r in requests { replies.push(s.reply(r)) }
                 Option.Some(replies)
@@ -199,11 +289,16 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
     }
     fn focus_window(w: NativeWindow, app_only: bool) {
         st.with_mutex { mut s =>
-            s.frontmost = .Some(w.pid)
-            if !app_only { s.focused = .Some(w) }
+            let id = if app_only { s.focused_in_app.lookup(w.pid) ?? w.id } else { w.id }
+            s.set_focus(NativeWindow { pid: w.pid, id })
         }
     }
-    fn unhide_app(pid: i32) { st.with_mutex { mut s => s.log.push("unhide $pid") } }
+    fn unhide_app(pid: i32) {
+        st.with_mutex { mut s =>
+            s.log.push("unhide $pid")
+            for i in 0..s.apps.len() { if s.apps[i].pid == pid { s.apps[i].hidden = false } }
+        }
+    }
     fn terminate_app(pid: i32) -> bool {
         st.with_mutex { mut s =>
             let quits = !s.refuses_to_quit.contains(pid)
@@ -215,7 +310,7 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
             quits
         }
     }
-    fn set_hotkeys(keys: Vec<Hotkey>) { st.with_mutex { mut s => s.hotkeys = keys.clone() } }
+    fn set_hotkeys(keys: Vec<Hotkey>) { st.with_mutex { mut s => s.replace_hotkeys(keys) } }
     fn secure_input_enabled() -> bool { st.with_mutex { mut s => s.secure_input } }
     fn spawn(program: str, args: Vec<str>, env: Map<str, str>) {
         st.with_mutex { mut s =>
@@ -313,6 +408,20 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         }
     }
     fn add_app(app: RunningApp) { st.with_mutex { mut s => s.apps.push(app.clone()) } }
+    fn put_app(app: RunningApp) {
+        st.with_mutex { mut s =>
+            match s.apps.find_index({ a => a.pid == app.pid }) {
+                .Some(i) => s.apps[i] = app.clone(),
+                .None => s.apps.push(app.clone()),
+            }
+        }
+    }
+    fn remove_app(pid: i32) {
+        st.with_mutex { mut s =>
+            s.apps.retain { a => a.pid != pid }
+            s.windows.retain { x => x.at.pid != pid }
+        }
+    }
     fn add_window(w: FakeWindow) { st.with_mutex { mut s => s.windows.push(w.clone()) } }
     fn remove_window(w: NativeWindow) {
         st.with_mutex { mut s => s.windows.retain { x => x.at != w } }
@@ -324,15 +433,23 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         }
     }
     fn set_locked(on: bool) { st.with_mutex { mut s => s.locked = on } }
+    fn set_blind(on: bool) { st.with_mutex { mut s => s.blind = on } }
+    fn interrupt_after(reads: u64) { st.with_mutex { mut s => s.interrupt_after = .Some(reads) } }
+    fn cancellable_reads() -> u64 { st.with_mutex { mut s => s.cancellable_reads } }
     fn set_interrupt(on: bool) { st.with_mutex { mut s => s.interrupt = on } }
     fn set_mouse(at: common.Point, down: bool) {
         st.with_mutex { mut s => { s.mouse = at; s.mouse_down = down } }
     }
     fn focus(w: Option<NativeWindow>) {
-        st.with_mutex { mut s => {
-            s.focused = w
-            s.frontmost = match w { .Some(x) => .Some(x.pid), .None => .None }
-        } }
+        st.with_mutex { mut s =>
+            match w {
+                .Some(x) => s.set_focus(x),
+                .None => {
+                    s.focused = .None
+                    s.frontmost = .None
+                },
+            }
+        }
     }
     fn set_now(ms: u64) { st.with_mutex { mut s => s.now_ms = ms } }
 }

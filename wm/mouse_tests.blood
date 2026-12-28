@@ -1,0 +1,199 @@
+namespace wm.tests
+
+/// Tiles 1 and 2 on workspace `1` of the left monitor and 3 on `2` of the right one. Window 1 has
+/// the focus.
+priv fn desktop() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    wm.FakeCtl.set_screens(two_screens())
+    let w = booted("")
+    for id in 1..=2 {
+        open_window(1, id.to_u32())
+        notify(mut w)
+    }
+    assert request(mut w, "focus-monitor 2") == 0
+    open_window(1, 3)
+    notify(mut w)
+    assert request(mut w, "focus --window-id 1") == 0
+    settle(mut w)
+    assert (shape(w, "1"), shape(w, "2")) == ("h_tiles([window(1), window(2)])", "h_tiles([window(3)])")
+    let _ = w.take_outbox()
+    w
+}
+
+priv fn of_app_1(id: u32) -> wm.NativeWindow { wm.NativeWindow { pid: 1, id } }
+
+/// Changes the frame of a window as the user does, with the mouse at `x`.
+priv fn drag_frame(id: u32, x: f64, change: (mut common.Rect) -> ()) needs { wm.FakeCtl } {
+    wm.FakeCtl.set_mouse(common.Point { x, y: 540.0 }, true)
+    edit_window(of_app_1(id), { mut n => change(mut n.frame) })
+}
+
+priv fn release(mut w: wm.World, x: f64) needs { wm.Mac, wm.FakeCtl } {
+    wm.FakeCtl.set_mouse(common.Point { x, y: 540.0 }, false)
+    send(mut w, .LeftMouseUp)
+}
+
+priv fn width(id: u32) -> f64 needs { wm.FakeCtl } {
+    let r = wm.FakeCtl.frame(of_app_1(id)) ?? { return 0.0 }
+    r.width
+}
+
+test "dragging a tile over another one swaps them" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        drag_frame(1, 1500.0, { mut r => r.x = 900.0 })
+        send(mut w, .WindowMoved(of_app_1(1)))
+        assert shape(w, "1") == "h_tiles([window(2), window(1)])"
+        // The user still holds it.
+        assert wm.FakeCtl.frame(of_app_1(1)) is .Some(r) && r.x == 900.0
+        assert wm.FakeCtl.frame(of_app_1(2)) is .Some(r) && r.x == 0.0
+        release(mut w, 1500.0)
+        assert w.manipulated_with_mouse == .None
+        assert wm.FakeCtl.frame(of_app_1(1)) is .Some(r) && r.x == 960.0
+    }
+}
+
+test "dragging a tile to another monitor inserts it at the mouse" {
+    let cases: Vec<(f64, str)> = [
+        (2000.0, "h_tiles([window(1), window(3)])"),
+        (3700.0, "h_tiles([window(3), window(1)])"),
+    ]
+    for (x, expected) in cases {
+        provide { wm.FakeMac } {
+            let w = desktop()
+            drag_frame(1, x, { mut r => r.x = 2000.0 })
+            send(mut w, .WindowMoved(of_app_1(1)))
+            assert shape(w, "2") == expected
+            assert shape(w, "1") == "h_tiles([window(2)])"
+            release(mut w, x)
+            assert focused_workspace(mut w) == "2"
+        }
+    }
+}
+
+test "a floating window belongs to the monitor under its center" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        assert request(mut w, "layout floating") == 0
+        settle(mut w)
+        drag_frame(1, 2500.0, { mut r => r.x = 2400.0 })
+        send(mut w, .WindowMoved(of_app_1(1)))
+        assert shape(w, "2") == "h_tiles([window(3)]) floating 1"
+        assert shape(w, "1") == "h_tiles([window(2)])"
+    }
+}
+
+test "resizing with the mouse takes the space from the neighbour" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        let widths: Vec<f64> = [1000.0, 1160.0]
+        for width_now in widths {
+            drag_frame(1, width_now, { mut r => r.width = width_now })
+            send(mut w, .WindowResized(of_app_1(1)))
+            assert w.manipulated_with_mouse == .Some(common.WindowId { raw: 1 })
+            // The distance counts from the start of the drag, so it doesn't add up.
+            assert width(2) == 1920.0 - width_now
+        }
+        release(mut w, 1160.0)
+        assert (width(1), width(2)) == (1160.0, 760.0)
+        assert w.tree.at(w.test_window(1)).weight_before_resize == .None
+    }
+}
+
+test "a difference of up to 5 pixels is no resize" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        drag_frame(1, 965.0, { mut r => r.width = 965.0 })
+        send(mut w, .WindowResized(of_app_1(1)))
+        release(mut w, 965.0)
+        assert (width(1), width(2)) == (960.0, 960.0)
+    }
+}
+
+test "windows that Bloodspace or an app moves aren't dragged" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        // Window 2 moves, but the user has window 1.
+        drag_frame(2, 100.0, { mut r => r.x = 0.0 })
+        w.handle_event(.WindowMoved(of_app_1(2)))
+        assert w.manipulated_with_mouse == .None && w.refresh_pending
+        // The button is already up when an old event arrives.
+        wm.FakeCtl.set_mouse(screen_center(1), false)
+        settle(mut w)
+        w.handle_event(.WindowMoved(of_app_1(1)))
+        w.handle_event(.WindowResized(of_app_1(1)))
+        w.handle_event(.WindowMoved(of_app_1(99)))
+        assert w.manipulated_with_mouse == .None && w.refresh_pending
+        settle(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(2)])"
+    }
+}
+
+test "a flood of drag events ends in the same layout as one" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        for i in 0..500 {
+            drag_frame(1, 960.0 + i.to_f64(), { mut r => r.width = 960.0 + i.to_f64() })
+            if i % 7 == 0 { wm.FakeCtl.interrupt_after(i % 3) }
+            w.handle_event(.WindowResized(of_app_1(1)))
+            assert w.broken() == .None
+        }
+        wm.FakeCtl.interrupt_after(1000)
+        send(mut w, .WindowResized(of_app_1(1)))
+        release(mut w, 1459.0)
+        assert (width(1), width(2)) == (1459.0, 461.0)
+    }
+}
+
+test "a click on another monitor focuses its workspace" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        assert request(mut w, "move-node-to-workspace --window-id 3 b") == 0
+        let center = screen_center(2)
+        wm.FakeCtl.set_mouse(center, false)
+        send(mut w, .LeftMouseUp)
+        assert focused_workspace(mut w) == "2"
+    }
+}
+
+test "the focus follows the mouse without a layout or a refresh" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        w.config.focus_follows_mouse = true
+        wm.FakeCtl.set_mouse(common.Point { x: 1500.0, y: 500.0 }, false)
+        w.handle_event(.MouseMoved)
+        assert w.focused_id() == .Some(2)
+        assert wm.FakeCtl.focused() == .Some(of_app_1(2))
+        assert !w.refresh_pending
+        assert told(mut w) == ["focus 2 on 1"]
+
+        // Over a menu.
+        wm.FakeCtl.set_window_is_at(.Some(false))
+        wm.FakeCtl.set_mouse(common.Point { x: 100.0, y: 500.0 }, false)
+        w.handle_event(.MouseMoved)
+        assert w.focused_id() == .Some(2)
+
+        wm.FakeCtl.set_window_is_at(.None)
+        w.handle_event(.MouseMoved)
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "the mouse finds floating windows before the tiles" {
+    provide { wm.FakeMac } {
+        let w = desktop()
+        assert request(mut w, "layout floating") == 0
+        settle(mut w)
+        assert request(mut w, "focus --window-id 2") == 0
+        settle(mut w)
+        w.config.focus_follows_mouse = true
+        edit_window(of_app_1(1), { mut x =>
+            x.frame = common.Rect { x: 100.0, y: 100.0, width: 200.0, height: 200.0 }
+        })
+        wm.FakeCtl.set_mouse(common.Point { x: 150.0, y: 150.0 }, false)
+        w.handle_event(.MouseMoved)
+        assert w.focused_id() == .Some(1)
+        wm.FakeCtl.set_mouse(common.Point { x: 600.0, y: 150.0 }, false)
+        w.handle_event(.MouseMoved)
+        assert w.focused_id() == .Some(2)
+    }
+}

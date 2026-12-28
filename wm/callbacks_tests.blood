@@ -34,6 +34,8 @@ priv fn world_with_callbacks(callbacks: Vec<WindowDetectedCallback>) -> World ne
     let _ = w.test_add_window(root, TestWindow { id: 2, rect: .Some(rect) })
     assert w.focus_window(one)
     w.config.on_window_detected = callbacks.clone()
+    // The server has settled, so no focus change is waiting to be reported.
+    w.last_known_focus = w.focus.clone()
     w
 }
 

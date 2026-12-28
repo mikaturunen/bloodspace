@@ -37,6 +37,8 @@ priv fn world_on(name: str, id: Option<u64>) -> wm.World needs { wm.Mac, wm.Fake
             assert w.focus_workspace(ws)
         },
     }
+    // The server has settled, so no focus change is waiting to be reported.
+    w.last_known_focus = w.focus.clone()
     w
 }
 

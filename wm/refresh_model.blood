@@ -1,10 +1,16 @@
 /// What runs after every single command, so that the next one sees a clean model.
 namespace wm
 
-/// `refreshModel_nonCancellable` in `refresh.swift`.
-pub fn World.refresh_model(mut w: World) {
+/// `refreshModel_nonCancellable` in `refresh.swift`. The focus callbacks can run commands, which call
+/// this again.
+pub fn World.refresh_model(mut w: World) needs { Mac } {
+    if w.cause is .FocusFollowsMouse {
+        w.check_focus_callbacks()
+        return
+    }
     w.gc_workspaces()
     w.force_assign_workspaces()
+    w.check_focus_callbacks()
     w.normalize_containers()
 }
 

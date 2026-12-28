@@ -1,0 +1,79 @@
+namespace wm.tests
+
+const TABS: str = "experimental-native-tabs = true"
+
+/// Puts a tab of app 1 in front, or behind another one.
+priv fn list_tab(id: u32, on: bool) needs { wm.FakeCtl } {
+    edit_window(wm.NativeWindow { pid: 1, id }, { mut x => x.listed = on })
+}
+
+priv fn native_ids(w: wm.World) -> Vec<u32> {
+    let ids = w.windows.values().map { x => w.native_window(x).id }
+    ids.sort()
+    ids
+}
+
+test "without native tabs the ids are macOS's" {
+    provide { wm.FakeMac } {
+        open_window(1, 40)
+        let w = booted("")
+        assert w.focused_id() == .Some(40)
+    }
+}
+
+test "a new tab takes the place of the one before" {
+    provide { wm.FakeMac } {
+        open_window(1, 40)
+        open_window(2, 50)
+        let w = booted(TABS)
+        let before = shape(w, "1")
+        let opaque = w.window_id_of_native(wm.NativeWindow { pid: 1, id: 40 })
+
+        list_tab(40, false)
+        wm.FakeCtl.put_window(wm.fake_window(1, 41))
+        notify(mut w)
+        assert shape(w, "1") == before
+        assert native_ids(w) == [41, 50]
+        assert w.window_id_of_native(wm.NativeWindow { pid: 1, id: 41 }) == opaque
+
+        // Back to the first tab.
+        list_tab(41, false)
+        list_tab(40, true)
+        notify(mut w)
+        assert shape(w, "1") == before
+        assert native_ids(w) == [40, 50]
+        assert w.window_id_of_native(wm.NativeWindow { pid: 1, id: 40 }) == opaque
+    }
+}
+
+test "windows that look different aren't tabs of each other" {
+    provide { wm.FakeMac } {
+        open_window(1, 40)
+        let w = booted(TABS)
+        list_tab(40, false)
+        let other = wm.fake_window(1, 41)
+        other.fingerprint = wm.fake_fingerprint("AXDialog")
+        wm.FakeCtl.put_window(other)
+        notify(mut w)
+        assert native_ids(w) == [40, 41]
+    }
+}
+
+test "closed tabs and windows are forgotten" {
+    provide { wm.FakeMac } {
+        open_window(1, 40)
+        let w = booted(TABS)
+        list_tab(40, false)
+        wm.FakeCtl.focus(.None)
+        wm.FakeCtl.put_window(wm.fake_window(1, 41))
+        notify(mut w)
+        assert native_ids(w) == [41]
+        wm.FakeCtl.remove_window(wm.NativeWindow { pid: 1, id: 40 })
+        wm.FakeCtl.remove_window(wm.NativeWindow { pid: 1, id: 41 })
+        notify(mut w)
+        assert w.windows.len() == 0
+        w.reset_closed_windows_cache()
+        notify(mut w)
+        assert w.tabs.ids.len() == 0
+    }
+}

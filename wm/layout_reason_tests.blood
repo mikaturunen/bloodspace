@@ -1,0 +1,115 @@
+namespace wm.tests
+
+/// Windows 1 to 3 of apps 1 to 3 as tiles in this order.
+priv fn three_apps(config: str) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = booted(config)
+    for i in 1..=3 {
+        open_window(i.to_i32(), i.to_u32())
+        notify(mut w)
+    }
+    assert shape(w, "1") == "h_tiles([window(1), window(2), window(3)])"
+    w
+}
+
+priv fn hide_app(pid: i32, on: bool) needs { wm.FakeCtl } {
+    let app = wm.fake_app(pid)
+    app.hidden = on
+    wm.FakeCtl.put_app(app)
+}
+
+test "a minimized window leaves the layout and comes back to the focused workspace" {
+    provide { wm.FakeMac } {
+        let w = three_apps("")
+        set_state(2, 2, .Minimized)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(3)])"
+        assert w.tree.parent_kind(w.test_window(2)) == .Some(.Minimized)
+        assert request(mut w, "workspace b") == 0
+        set_state(2, 2, .Normal)
+        notify(mut w)
+        assert shape(w, "b") == "h_tiles([window(2)])"
+    }
+}
+
+test "a window in native fullscreen stays on its workspace" {
+    provide { wm.FakeMac } {
+        let w = three_apps("")
+        set_state(3, 3, .Fullscreen)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(2)]) fullscreen 3"
+        set_state(3, 3, .Normal)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(2), window(3)])"
+    }
+}
+
+test "a floating window floats again after fullscreen" {
+    provide { wm.FakeMac } {
+        let w = three_apps("")
+        assert request(mut w, "layout floating") == 0
+        settle(mut w)
+        set_state(3, 3, .Fullscreen)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(2)]) fullscreen 3"
+        set_state(3, 3, .Normal)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(2)]) floating 3"
+    }
+}
+
+test "the windows of a hidden app leave the layout until it is shown" {
+    provide { wm.FakeMac } {
+        let w = three_apps("")
+        hide_app(2, true)
+        send(mut w, .AppHidden)
+        assert shape(w, "1") == "h_tiles([window(1), window(3)]) hidden 2"
+        hide_app(2, false)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(3), window(2)])"
+        assert !wm.FakeCtl.log().contains("unhide 2")
+    }
+}
+
+test "hidden apps can be shown again at once" {
+    provide { wm.FakeMac } {
+        let w = three_apps("automatically-unhide-macos-hidden-apps = true")
+        // cmd-h hides the focused app 3, and macOS activates another one.
+        hide_app(3, true)
+        wm.FakeCtl.focus(.Some(wm.NativeWindow { pid: 1, id: 1 }))
+        send(mut w, .AppHidden)
+        assert shape(w, "1") == "h_tiles([window(1), window(2), window(3)])"
+        assert wm.FakeCtl.log().contains("unhide 3")
+        assert w.focused_id() == .Some(3)
+        assert wm.FakeCtl.focused() == .Some(wm.NativeWindow { pid: 3, id: 3 })
+    }
+}
+
+test "Hide Others keeps the focus" {
+    provide { wm.FakeMac } {
+        let w = three_apps("automatically-unhide-macos-hidden-apps = true")
+        hide_app(1, true)
+        hide_app(2, true)
+        send(mut w, .AppHidden)
+        assert w.focused_id() == .Some(3)
+        let log = wm.FakeCtl.log()
+        assert log.contains("unhide 1") && log.contains("unhide 2")
+    }
+}
+
+test "a window of an app that hangs keeps its place" {
+    provide { wm.FakeMac } {
+        let w = three_apps("")
+        set_state(2, 2, .Minimized)
+        wm.FakeCtl.set_hung(2, true)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(2), window(3)])"
+        wm.FakeCtl.set_hung(2, false)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(3)])"
+        // Back to normal, but the app doesn't say so yet.
+        set_state(2, 2, .Normal)
+        wm.FakeCtl.set_hung(2, true)
+        notify(mut w)
+        assert w.tree.parent_kind(w.test_window(2)) == .Some(.Minimized)
+    }
+}
