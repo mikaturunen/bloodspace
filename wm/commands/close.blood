@@ -6,7 +6,8 @@ pub fn run_close(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i
     let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
     let window = target.window ?? { return io.fail("Empty workspace") }
     let pid = w.tree.at(window).window.pid
-    if quit_if_last_window && has_one_window(pid) { w.quit_app(pid) } else { w.close_window(window) }
+    if quit_if_last_window && has_one_window(pid) { return w.quit_app(pid, mut io) }
+    w.close_window(window)
     common.EXIT_OK
 }
 
@@ -16,11 +17,15 @@ priv fn has_one_window(pid: i32) -> bool needs { Mac } {
     replies[0] == .Count(1)
 }
 
-priv fn World.quit_app(mut w: World, pid: i32) needs { Mac } {
-    Mac.terminate_app(pid)
+priv fn World.quit_app(mut w: World, pid: i32, mut io: CmdIo) -> i32 needs { Mac } {
+    if !Mac.terminate_app(pid) {
+        let name: Option<str> = match w.apps.lookup(pid) { .Some(a) => a.name.clone(), .None => .None }
+        return io.fail("Failed to quit '${name ?? "Unknown app"}'")
+    }
     for ws in w.all_workspaces() {
         for window in w.tree.windows(ws) {
             if w.tree.at(window).window.pid == pid { w.garbage_collect_window(window, true) }
         }
     }
+    common.EXIT_OK
 }

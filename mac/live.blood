@@ -20,7 +20,7 @@ pub shareable extern service Shim {
     fn screen_is_locked() -> bool = "bs_screen_is_locked"
     fn focus_app(pid: i32) = "bs_focus_app"
     fn unhide_app(pid: i32) = "bs_unhide_app"
-    fn terminate_app(pid: i32) = "bs_terminate_app"
+    fn terminate_app(pid: i32) -> bool = "bs_terminate_app"
 
     fn mouse(mut xy: [f64]) = "bs_mouse"
     fn left_mouse_down() -> bool = "bs_left_mouse_down"
@@ -141,7 +141,7 @@ pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock
         if app_only { Shim.focus_app(w.pid) } else { Shim.ax_write(WRITE_FOCUS, w.pid, w.id, true) }
     }
     fn unhide_app(pid: i32) { Shim.unhide_app(pid) }
-    fn terminate_app(pid: i32) { Shim.terminate_app(pid) }
+    fn terminate_app(pid: i32) -> bool { Shim.terminate_app(pid) }
 
     fn set_hotkeys(keys: Vec<wm.Hotkey>) { Shim.set_hotkeys(encode_hotkeys(keys)) }
     fn secure_input_enabled() -> bool { Shim.secure_input() }

@@ -40,3 +40,5 @@ differences found while building.
 | `AppBundle/tree/MacApp.swift` | An app answers after the deadline of a read | `mac/shim_ax_jobs.m` | deliberate difference: if its windows changed, a `BloodspaceLateWindows` notification makes the core look again |
 | `AppBundle/util/appBundleUtil.swift` | Puts windows back when there is no core | `mac/shim_ax_app.m` | deliberate difference: centred on the window's own monitor at the size it had when found; upstream's formula leaves out the origin of the monitor |
 | `AppBundle/util/appBundleUtil.swift` | Quitting waits for each window | `mac/shim_ax_sys.m` | deliberate difference: at most 3 seconds, and a hung app is waited for once |
+| `Common/util/commonUtil.swift` | Text for states that should be impossible | `wm/commands/shared_messages.blood` | deliberate difference: one short sentence instead of the dump for AeroSpace's bug tracker |
+| `AppBundle/tree/Window.swift` | Weight of a floating window that `swap` exchanges with a tile | `wm/window.blood` | open |

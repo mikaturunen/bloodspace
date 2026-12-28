@@ -245,7 +245,8 @@ pub shareable service Mac {
     /// `app_only` skips the raise, when the window is known to be the app's focused one.
     fn focus_window(w: NativeWindow, app_only: bool)
     fn unhide_app(pid: i32)
-    fn terminate_app(pid: i32)
+    /// Asks the app to quit. False if the request couldn't be sent.
+    fn terminate_app(pid: i32) -> bool
     /// Like `set_frame`, but waits until it is done. Only for quitting.
     fn set_frame_and_wait(w: NativeWindow, change: FrameChange)
 

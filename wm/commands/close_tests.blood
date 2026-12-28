@@ -67,3 +67,14 @@ test "close doesn't quit an app that hangs" {
         assert w.focused_id() == .None
     }
 }
+
+test "close reports an app that can't quit" {
+    provide { wm.FakeMac } {
+        let w = world_with_real_windows(1)
+        wm.FakeCtl.set_refuses_to_quit(wm.TEST_PID)
+        let r = run_tree_cmd(mut w, "close --quit-if-last-window")
+        assert r.code == 2
+        assert r.err.len() == 1 && r.err[0].starts_with("Failed to quit '")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}

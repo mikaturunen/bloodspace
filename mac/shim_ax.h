@@ -183,7 +183,7 @@ bool bs_screen_is_locked(void);
 // Doesn't ask the app anything, so it works even if the app hangs.
 void bs_focus_app(int32_t pid);
 void bs_unhide_app(int32_t pid);
-void bs_terminate_app(int32_t pid);
+bool bs_terminate_app(int32_t pid);
 
 void bs_mouse(double *xy, size_t count);
 bool bs_left_mouse_down(void);
