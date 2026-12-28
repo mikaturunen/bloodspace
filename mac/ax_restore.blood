@@ -3,7 +3,7 @@
 namespace mac
 
 /// How the watchdog reaches the windows of an app. Tests put a fake one here.
-priv service Reach {
+pub service Reach {
     /// The app itself. For `drop`.
     fn app(pid: i32) -> Obj
     fn listed(app: Obj) -> wm.Attr<Vec<Element>>
@@ -20,7 +20,7 @@ priv service Reach {
     fn drop(o: Obj)
 }
 
-priv layer Reach.Live: Reach needs { AxApi, Rt, Foundation } {
+pub layer Reach.Live: Reach needs { AxApi, AxWire, Rt, Foundation } {
     fn app(pid: i32) -> Obj {
         limit_ax_requests()
         AxApi.app_element(pid)
@@ -42,7 +42,7 @@ priv layer Reach.Live: Reach needs { AxApi, Rt, Foundation } {
     fn set_frame(w: Obj, change: wm.FrameChange, job: Running) { change_frame(w, change, job) }
     fn animates(app: Obj) -> wm.Attr<bool> { attr_bool(ax_get(app, ENHANCED_UI)) }
     fn set_animates(app: Obj, on: bool) { ax_set_bool(app, ENHANCED_UI, on) }
-    fn hurry(w: Obj) { let _ = AxApi.set_timeout(w, 0.1) }
+    fn hurry(w: Obj) { let _ = AxWire.set_timeout(w, 0.1) }
     fn keep(o: Obj) { let _ = Rt.retain(o) }
     fn drop(o: Obj) { Rt.release(o) }
 }
@@ -193,7 +193,7 @@ pub shareable extern service RestorerEntry {
 @export("bs_ax_restorer_thread")
 fn on_restorer_thread(ticket: u64) -> u64 {
     provide { std.sys.Host, Rt, Foundation, Threads, Loops, AxApi } {
-        provide { Reach.Live, Backend.Holding } { run_app(ticket) }
+        provide { AxWire.Live, Reach.Live, Backend.Holding } { run_app(ticket) }
     }
     0
 }

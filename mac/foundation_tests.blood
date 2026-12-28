@@ -1,5 +1,25 @@
 namespace mac
 
+extern service FoundationProbe {
+    fn type_of(o: Obj) -> u64 = "CFGetTypeID"
+    fn boolean_type() -> u64 = "CFBooleanGetTypeID"
+}
+
+/// `CFBoolean`, not a number that is 0 or 1.
+priv fn is_boolean(o: Obj) -> bool needs { FoundationProbe } {
+    FoundationProbe.type_of(o) == FoundationProbe.boolean_type()
+}
+
+test "a boolean isn't a number" {
+    provide { Rt, Foundation, FoundationProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        assert is_boolean(boolean(true)) && is_boolean(boolean(false))
+        assert as_int(boolean(true)) == .Some(1) && as_int(boolean(false)) == .Some(0)
+        assert !is_boolean(number(1)) && !is_boolean(number(0)) && !is_boolean(text("true"))
+    }
+}
+
 test "lists and numbers go to macOS and back" {
     provide { Rt, Foundation } {
         let pool = Rt.pool_push()

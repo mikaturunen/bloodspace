@@ -7,8 +7,6 @@ pub shareable extern service AxDumps {
     @objc("setObject:forKey:") priv fn put(d: Obj, value: Obj, key: Obj)
     @objc_class("NSNull") priv fn ns_null() -> Class
     @objc("null") priv fn null(c: Class) -> Obj
-    @objc_class("NSNumber") priv fn ns_number() -> Class
-    @objc("numberWithBool:") priv fn make_bool(c: Class, on: bool) -> Obj
     @objc("isEqual:") priv fn is_equal(a: Obj, b: Obj) -> bool
     @objc("description") priv fn description(o: Obj) -> Obj
     @objc_class("NSJSONSerialization") priv fn ns_json() -> Class
@@ -58,7 +56,7 @@ priv fn describe_window(id: u32, about: [wm.Attr<Obj>]) -> str needs { AxApi, Rt
 }
 
 /// An object that `NSJSONSerialization` can write.
-priv fn dump_value(value: Obj, depth: u64, job: Running) -> Obj needs { AxApi, AxDumps, Rt, Foundation } {
+priv fn dump_value(value: Obj, depth: u64, job: Running) -> Obj needs { AxApi, AxDumps, Rt, Foundation, AxWire } {
     if is_a(value, c"NSArray") { return array([dump_value(v, depth, job) for v in elements(value)]) }
     // Booleans become 0 and 1, as in AeroSpace's dumps, and a fraction becomes text. So there is never a number
     // that JSON doesn't have, at which macOS would throw.
@@ -79,10 +77,10 @@ priv fn put_list(into: Obj, key: str, names: Vec<str>) needs { AxDumps, Rt } {
 }
 
 priv fn dump_attribute(into: Obj, e: Obj, name: Obj, mut notes: DumpNotes, depth: u64, job: Running)
-    needs { AxApi, AxDumps, Rt, Foundation } {
+    needs { AxApi, AxDumps, Rt, Foundation, AxWire } {
     let key = clean_text(name)
     let raw: Option<Obj> = .None
-    let error = AxApi.copy_value(e, name, mut raw)
+    let error = AxWire.copy_value(e, name, mut raw)
     if error != 0 { notes.failed.push("get.$key(${ax_error_name(error)})") }
     let value = match taken(raw) {
         .Some(v) => dump_value(v, depth + 1, job),
@@ -90,22 +88,22 @@ priv fn dump_attribute(into: Obj, e: Obj, name: Obj, mut notes: DumpNotes, depth
     }
     AxDumps.put(into, value, text(key))
     let settable: u8 = 0
-    let refused = AxApi.is_settable(e, name, mut settable)
+    let refused = AxWire.is_settable(e, name, mut settable)
     if refused != 0 { notes.failed.push("isWritable.$key(${ax_error_name(refused)})") }
     if settable != 0 { notes.writable.push(key) }
 }
 
-priv fn dump_element(e: Obj, kind: DumpKind, depth: u64, job: Running) -> Obj needs { AxApi, AxDumps, Rt, Foundation } {
+priv fn dump_element(e: Obj, kind: DumpKind, depth: u64, job: Running) -> Obj needs { AxApi, AxDumps, Rt, Foundation, AxWire } {
     let result = AxDumps.make_dictionary(AxDumps.ns_dictionary())
     if depth > 5 {
         for key in ["dumpAxRecursive infinite recursion", "Aero.synthetic"] {
-            AxDumps.put(result, AxDumps.make_bool(AxDumps.ns_number(), true), text(key))
+            AxDumps.put(result, boolean(true), text(key))
         }
         return result
     }
     let notes = DumpNotes {}
     let raw: Option<Obj> = .None
-    let error = AxApi.copy_names(e, mut raw)
+    let error = AxWire.copy_names(e, mut raw)
     if error != 0 { notes.failed.push("AXUIElementCopyAttributeNames(${ax_error_name(error)})") }
     let names = if taken(raw) is .Some(list) { elements(list) } else { [] }
     for name in names {
@@ -131,6 +129,6 @@ priv fn json_of(o: Obj) -> str needs { AxApi, AxDumps, Rt } {
     to_str(AxApi.autorelease(written))
 }
 
-priv fn ax_dump(e: Obj, kind: DumpKind, job: Running) -> str needs { AxApi, AxDumps, Rt, Foundation } {
+priv fn ax_dump(e: Obj, kind: DumpKind, job: Running) -> str needs { AxApi, AxDumps, Rt, Foundation, AxWire } {
     json_of(dump_element(e, kind, 0, job))
 }
