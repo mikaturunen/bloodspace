@@ -1,0 +1,190 @@
+namespace mac
+
+priv struct Golden { replies: Vec<u8>, event: Vec<u8>, screens: Vec<u8>, apps: Vec<u8> }
+
+priv fn digit(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else { c - '0' } }
+
+/// One line of `mac/test/golden.txt`, which `shim_test.m` compares with what the C side writes.
+priv fn golden_line(text: str, name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for line in text.lines() {
+        if !line.starts_with("$name ") { continue }
+        let hex = std.bytes.of_str(line[name.len() + 1..])
+        for i in 0..hex.len() / 2 { out.push(digit(hex[i * 2]) * 16 + digit(hex[i * 2 + 1])) }
+    }
+    out
+}
+
+priv fn golden() -> Golden needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("mac/test/golden.txt")?
+    Golden {
+        replies: golden_line(text, "replies")
+        event: golden_line(text, "event")
+        screens: golden_line(text, "screens")
+        apps: golden_line(text, "apps")
+    }
+}
+
+priv const REPLIES: u64 = 11
+
+priv fn golden_replies() -> Vec<wm.AxReply> {
+    [
+        .Timeout
+        .Absent
+        .Windows([
+            wm.FoundWindow {
+                id: 7
+                listed: true
+                fingerprint: wm.TabFingerprint {
+                    subrole: "AXStandardWindow"
+                    close_button: true
+                    fullscreen_button: false
+                    minimize_button: true
+                }
+            }
+            wm.FoundWindow {
+                id: 4_000_000_000
+                listed: false
+                fingerprint: wm.TabFingerprint {
+                    subrole: ""
+                    close_button: false
+                    fullscreen_button: true
+                    minimize_button: false
+                }
+            }
+        ])
+        .Focused(7)
+        .Count(3)
+        .Frame(common.Rect { x: -10.5, y: 20.0, width: 300.0, height: 400.25 })
+        .Title("héllo")
+        .State(.Fullscreen)
+        .Snapshot(wm.AxSnapshot {
+            subrole: .Present("AXDialog")
+            title: .Absent
+            identifier: .Timeout
+            close_button: .Present(wm.AxButton { enabled: .Present(true) })
+            fullscreen_button: .Present(wm.AxButton { enabled: .Timeout })
+            zoom_button: .Absent
+            minimize_button: .Timeout
+            is_focused: .Present(false)
+            is_main: .Absent
+            is_focused_window_of_app: .Present(true)
+        })
+        .Level(-3)
+        .Dump("{\"a\":1}")
+    ]
+}
+
+test "replies written by the shim decode" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        assert decode_replies(g.replies, REPLIES) == .Some(golden_replies())
+        assert decode_replies(g.replies, REPLIES - 1) == .None
+        assert decode_replies(g.replies, REPLIES + 1) == .None
+    }
+}
+
+test "an event written by the shim decodes" {
+    provide { std.sys.Host } {
+        let w = wm.NativeWindow { pid: 42, id: 4_000_000_000 }
+        assert decode_event(golden()?.event) == .Some(.WindowMoved(w))
+    }
+}
+
+test "screens written by the shim decode" {
+    provide { std.sys.Host } {
+        let left = common.Rect { x: -100.0, y: -200.0, width: 100.0, height: 200.0 }
+        let want: Vec<wm.Screen> = [
+            wm.Screen {
+                appkit_id: 1
+                name: "Main"
+                rect: common.Rect { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 }
+                visible_rect: common.Rect { x: 0.0, y: 25.0, width: 1920.0, height: 1055.0 }
+                is_main: true
+            }
+            wm.Screen { appkit_id: 2, name: "", rect: left, visible_rect: left, is_main: false }
+        ]
+        assert decode_screens(golden()?.screens) == .Some(want)
+    }
+}
+
+test "apps written by the shim decode" {
+    provide { std.sys.Host } {
+        let want: Vec<wm.RunningApp> = [
+            wm.RunningApp {
+                pid: 5
+                bundle_id: .Some("a.b")
+                name: .Some("A")
+                exec_path: .Some("/a")
+                bundle_path: .Some("/A.app")
+                policy: .Accessory
+                hidden: true
+            }
+            wm.RunningApp {
+                pid: 6
+                bundle_id: .None
+                name: .None
+                exec_path: .None
+                bundle_path: .None
+                policy: .Regular
+                hidden: false
+            }
+        ]
+        assert decode_apps(golden()?.apps) == .Some(want)
+    }
+}
+
+test "bytes that are cut off never decode" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        for n in 0..g.replies.len() { assert decode_replies(g.replies.view_of()[..n], REPLIES) == .None }
+        for n in 0..g.event.len() { assert decode_event(g.event.view_of()[..n]) == .None }
+        for n in 0..g.screens.len() { assert decode_screens(g.screens.view_of()[..n]) == .None }
+        for n in 0..g.apps.len() { assert decode_apps(g.apps.view_of()[..n]) == .None }
+    }
+}
+
+test "any bytes decode or are refused without a trap" {
+    verify.property(seed: 1, trials: 500) { mut t =>
+        let bytes = t.vec(60) { mut u => u.pick(12).to_u8() }
+        let _ = decode_event(bytes)
+        let _ = decode_screens(bytes)
+        let _ = decode_apps(bytes)
+        let replies = decode_replies(bytes, 2)
+        replies.is_none() || (replies ?? []).len() == 2
+    }
+}
+
+test "requests have the layout that the shim reads" {
+    let w = wm.NativeWindow { pid: 258, id: 7 }
+    let all: Vec<wm.AxRequest> = [
+        .Windows { pid: 258, keep_missing: true }
+        .FocusedWindow { pid: 258 }
+        .WindowsCount { pid: 258 }
+        .Frame(w)
+        .Title(w)
+        .State(w)
+        .Snapshot(w)
+        .Level(w)
+        .DumpWindow(w)
+        .DumpApp { pid: -1 }
+    ]
+    let b = encode_requests(all).into_vec()
+    assert b.len() == 120
+    for i in 0..all.len() { assert b[i * 12].to_u64() == i }
+    assert b.slice(0, 12) == [0, 1, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0]
+    assert b.slice(36, 48) == [3, 0, 0, 0, 2, 1, 0, 0, 7, 0, 0, 0]
+    assert b.slice(108, 120) == [9, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0]
+}
+
+test "hotkeys and processes have the layout that the shim reads" {
+    let keys: Vec<wm.Hotkey> = [
+        wm.Hotkey { key_code: 258, modifiers: wm.Modifiers { command: true, shift: true } }
+        wm.Hotkey { key_code: 1, modifiers: wm.Modifiers { option: true, control: true } }
+    ]
+    assert encode_hotkeys(keys).into_vec() == [2, 1, 9, 0, 1, 0, 6, 0]
+    let env: Map<str, str> = Map.new()
+    env.insert("K", "v=1")
+    let want: Vec<u8> = b"\x02\x00\x00\x00/p\x01\x00\x00\x00\x01\x00\x00\x00a\x01\x00\x00\x00\x05\x00\x00\x00K=v=1"
+    assert encode_spawn("/p", ["a"], env).into_vec() == want
+}
