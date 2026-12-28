@@ -7,7 +7,12 @@ pub fn run_shell(
     env: CmdEnv,
     mut io: CmdIo,
 ) -> i32 needs { Mac } {
-    run_with(sh, mut io, { cmd, mut io => run_command(mut w, cmd, env, mut io) })
+    run_with(sh, mut io, { cmd, mut io =>
+        let code = run_command(mut w, cmd, env, mut io)
+        if resets_closed_windows_cache(cmd.args) { w.reset_closed_windows_cache() }
+        w.refresh_model()
+        code
+    })
 }
 
 /// Runs `sh` with `run` for the single commands.

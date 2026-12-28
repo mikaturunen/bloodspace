@@ -202,6 +202,10 @@ pub shareable service MacEvents {
     fn post(event: MacEvent)
 }
 
+/// `Unreadable` has the reason, such as text that isn't UTF-8.
+@derive(Eq, Show)
+pub enum FileText { Text(str), Missing, Unreadable(str) }
+
 pub shareable service Mac {
     fn screens() -> Vec<Screen>
     fn screens_have_separate_spaces() -> bool
@@ -216,6 +220,9 @@ pub shareable service Mac {
     fn running_apps() -> Vec<RunningApp>
     fn frontmost_pid() -> Option<i32>
     fn screen_is_locked() -> bool
+    /// Joins letters and separate accents into single characters where Unicode has them, so that
+    /// equal-looking texts match. macOS and users write both forms.
+    fn composed(text: str) -> str
 
     /// Asks all apps at the same time and answers in the order of `requests`. `.None` means the
     /// read was cancelled; only a `Cancellable` read can be.
@@ -248,8 +255,7 @@ pub shareable service Mac {
     /// Asks whether to restore the windows after a crash, and waits. Only while starting.
     fn ask_to_restore() -> bool
 
-    /// `.None` if the file is missing or isn't UTF-8.
-    fn read_file(path: str) -> Option<str>
+    fn read_file(path: str) -> FileText
     /// Replaces the file in one step. Returns false if that failed.
     fn write_file(path: str, text: str) -> bool
     fn remove_file(path: str)

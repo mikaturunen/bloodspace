@@ -38,8 +38,10 @@ pub fn World.save_persisted_world(mut w: World, user: str, is_die: bool) needs {
 /// Reads the file and deletes it. `.None` if there is nothing to restore.
 pub fn load_persisted_world(user: str) -> Option<PersistedWorld> needs { Mac } {
     let path = persisted_world_path(user)
-    let text = Mac.read_file(path)?
+    let file = Mac.read_file(path)
+    if file is .Missing { return .None }
     Mac.remove_file(path)
+    let .Text(text) = file else { return .None }
     let world = (try std.json.decode<PersistedWorld>(text)).ok()?
     if world.version != PERSISTED_VERSION { return .None }
     if world.login_session_id != Mac.login_session_id() { return .None }

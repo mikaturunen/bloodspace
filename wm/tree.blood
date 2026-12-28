@@ -77,8 +77,6 @@ pub struct Node {
     pub tiling: TilingData = TilingData {}
     pub window: WindowData = WindowData {}
     pub name: str = ""
-    /// Workspace: the monitor's visible area without the outer gaps. It is the weight of the root.
-    pub area: common.Size = common.Size { width: 0.0, height: 0.0 }
 }
 
 priv struct Slot { gen: u32, live: bool, node: Node }

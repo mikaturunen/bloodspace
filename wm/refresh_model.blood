@@ -1,0 +1,16 @@
+/// What runs after every single command, so that the next one sees a clean model.
+namespace wm
+
+/// `refreshModel_nonCancellable` in `refresh.swift`.
+pub fn World.refresh_model(mut w: World) {
+    w.gc_workspaces()
+    w.force_assign_workspaces()
+    w.normalize_containers()
+}
+
+/// Commands that can change the tree. They make the closed-windows cache useless.
+pub fn resets_closed_windows_cache(a: common.CmdArgs) -> bool {
+    a is .Eval { .. } | .FlattenWorkspaceTree | .JoinWith { .. } | .Layout(_) | .Move(_)
+        | .MoveNodeToMonitor { .. } | .MoveNodeToWorkspace { .. } | .MoveWorkspaceToMonitor { .. }
+        | .Resize { .. } | .RunCallback { .. } | .Split { .. } | .SummonWorkspace { .. } | .Swap { .. }
+}

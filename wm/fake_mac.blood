@@ -33,6 +33,7 @@ pub struct FakeState {
     pub log: Vec<str> = []
     pub now_ms: u64 = 0
     pub files: Map<str, str> = Map.new()
+    pub unreadable: Set<str> = Set.new()
     pub tray: Tray = Tray {}
     pub window_is_at: Option<bool> = .Some(true)
     pub ask_to_restore: bool = false
@@ -65,6 +66,7 @@ pub shareable service FakeCtl {
     fn put_window(w: FakeWindow)
     fn set_file(path: str, text: Option<str>)
     fn file(path: str) -> Option<str>
+    fn set_unreadable(path: str)
     fn set_secure_input(on: bool)
     fn set_window_is_at(answer: Option<bool>)
     fn set_ask_to_restore(answer: bool)
@@ -210,7 +212,14 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         st.with_mutex { mut s => s.log.push("volume $change $show") }
     }
     fn now_ms() -> u64 { st.with_mutex { mut s => s.now_ms } }
-    fn read_file(path: str) -> Option<str> { st.with_mutex { mut s => s.files.lookup(path) } }
+    fn composed(text: str) -> str { text.replace("e\u{301}", "é") }
+    fn read_file(path: str) -> FileText {
+        st.with_mutex { mut s =>
+            if s.unreadable.contains(path) { FileText.Unreadable("not UTF-8") } else {
+                match s.files.lookup(path) { .Some(t) => .Text(t), .None => .Missing }
+            }
+        }
+    }
     fn write_file(path: str, text: str) -> bool {
         st.with_mutex { mut s => { let _ = s.files.insert(path.clone(), text.clone()) } }
         true
@@ -260,6 +269,9 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         }
     }
     fn file(path: str) -> Option<str> { st.with_mutex { mut s => s.files.lookup(path) } }
+    fn set_unreadable(path: str) {
+        st.with_mutex { mut s => { let _ = s.unreadable.insert(path.clone()) } }
+    }
     fn set_secure_input(on: bool) { st.with_mutex { mut s => s.secure_input = on } }
     fn set_window_is_at(answer: Option<bool>) { st.with_mutex { mut s => s.window_is_at = answer } }
     fn set_ask_to_restore(answer: bool) { st.with_mutex { mut s => s.ask_to_restore = answer } }

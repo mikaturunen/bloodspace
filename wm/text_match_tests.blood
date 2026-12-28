@@ -1,0 +1,9 @@
+namespace wm.tests
+
+test "composed and separate accents match each other" {
+    provide { wm.FakeMac } {
+        assert wm.text_matches("Cafe\u{301} menu", "café")
+        assert wm.text_matches("Café menu", "cafe\u{301}")
+        assert !wm.text_matches("Cafe menu", "café")
+    }
+}
