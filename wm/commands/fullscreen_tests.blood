@@ -22,13 +22,13 @@ test "fullscreen toggles" {
 test "fullscreen that changes nothing" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
-        let off = run_line(mut w, "fullscreen off")
+        let off = run_tree_cmd(mut w, "fullscreen off")
         assert off.code == 0
         assert off.err == ["Already not fullscreen. Tip: use --fail-if-noop to exit with non-zero code"]
         expect_silent(mut w, "fullscreen on")
-        let on = run_line(mut w, "fullscreen on")
+        let on = run_tree_cmd(mut w, "fullscreen on")
         assert on.err == ["Already fullscreen. Tip: use --fail-if-noop to exit with non-zero code"]
-        let failed = run_line(mut w, "fullscreen on --fail-if-noop")
+        let failed = run_tree_cmd(mut w, "fullscreen on --fail-if-noop")
         assert failed.code == 2
         assert failed.err == []
     }
@@ -48,7 +48,7 @@ test "fullscreen makes the window the most recent one of its workspace but doesn
 test "fullscreen needs a window" {
     provide { wm.FakeMac } {
         let w = wm.test_world()
-        let r = run_line(mut w, "fullscreen")
+        let r = run_tree_cmd(mut w, "fullscreen")
         assert r.code == 2
         assert r.err == ["No window is focused"]
     }

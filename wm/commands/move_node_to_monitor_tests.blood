@@ -43,11 +43,11 @@ test "move node to monitor enters at the near side only along the root" {
 test "move node to monitor that it is on" {
     provide { wm.FakeMac } {
         let w = world_with_windows_on_main()
-        let r = run_line(mut w, "move-node-to-monitor main")
+        let r = run_tree_cmd(mut w, "move-node-to-monitor main")
         assert r.code == 0
         let tip = "Tip: use --fail-if-noop to exit with non-zero code"
         assert r.err == ["Window '1' already belongs to workspace 'main'. $tip"]
-        let failed = run_line(mut w, "move-node-to-monitor --fail-if-noop main")
+        let failed = run_tree_cmd(mut w, "move-node-to-monitor --fail-if-noop main")
         assert failed.code == 2
         assert failed.err == []
     }
@@ -56,12 +56,12 @@ test "move node to monitor that it is on" {
 test "move node to monitor says what is wrong" {
     provide { wm.FakeMac } {
         let w = world_with_windows_on_main()
-        let r = run_line(mut w, "move-node-to-monitor right")
+        let r = run_tree_cmd(mut w, "move-node-to-monitor right")
         assert r.code == 2
         assert r.err == ["No monitors in direction right"]
         expect_silent(mut w, "move-node-to-monitor --wrap-around right")
         assert tiles_of(mut w, "left") == .HTiles([.Window(1), .Window(3)])
         let empty = wm.test_world()
-        assert run_line(mut empty, "move-node-to-monitor main").err == ["No window is focused"]
+        assert run_tree_cmd(mut empty, "move-node-to-monitor main").err == ["No window is focused"]
     }
 }

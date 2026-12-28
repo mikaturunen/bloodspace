@@ -46,11 +46,11 @@ test "move workspace to monitor respects the assignment in the config" {
     provide { wm.FakeMac } {
         let w = world_on_three_screens()
         w.config.workspace_monitors.insert("main", [.Main])
-        let r = run_line(mut w, "move-workspace-to-monitor left")
+        let r = run_tree_cmd(mut w, "move-workspace-to-monitor left")
         assert r.code == 2
         let problem = "Can't move workspace 'main' to monitor 'Test Monitor 2'."
         assert r.err == ["$problem workspace-to-monitor-force-assignment doesn't allow it"]
         assert shown_on(mut w, MAIN) == "main"
-        assert run_line(mut w, "move-workspace-to-monitor up").err == ["No monitors in direction up"]
+        assert run_tree_cmd(mut w, "move-workspace-to-monitor up").err == ["No monitors in direction up"]
     }
 }

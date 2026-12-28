@@ -4,7 +4,8 @@ namespace wm
 pub fn run_split(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
     let .Split { arg } = cmd.args else { return common.EXIT_FAIL }
     if w.config.flatten_containers {
-        let problem = "'split' has no effect when 'enable-normalization-flatten-containers' normalization enabled"
+        let setting = "'enable-normalization-flatten-containers'"
+        let problem = "'split' has no effect when $setting normalization enabled"
         let advice = "My recommendation: keep the normalizations enabled, and prefer 'join-with' over 'split'"
         return io.fail("$problem. $advice.")
     }

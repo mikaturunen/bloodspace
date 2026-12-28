@@ -5,7 +5,7 @@ test "move: fail if fullscreen" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
         w.tree.edit(w.test_window(1), { mut n => n.window.fullscreen = true })
-        assert run_line(mut w, "move --fail-if-fullscreen right").code == 2
+        assert run_tree_cmd(mut w, "move --fail-if-fullscreen right").code == 2
         assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
     }
 }
@@ -14,7 +14,7 @@ test "move: fail if macos native fullscreen" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
         set_native_state(1, .Fullscreen)
-        assert run_line(mut w, "move --fail-if-macos-native-fullscreen right").code == 2
+        assert run_tree_cmd(mut w, "move --fail-if-macos-native-fullscreen right").code == 2
         assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
     }
 }
@@ -180,7 +180,7 @@ test "move: create implicit container" {
 priv fn after_move(before: Vec<wm.LayoutDescription>, focused: u64, args: str) -> (i32, wm.LayoutDescription)
     needs { wm.Mac, wm.FakeCtl } {
     let w = world_with(before, focused)
-    let r = run_line(mut w, "move $args")
+    let r = run_tree_cmd(mut w, "move $args")
     assert r.err == []
     (r.code, tiles_of(mut w, "a"))
 }
@@ -255,14 +255,14 @@ test "move out with normalization, left" {
 test "move only works for tiles" {
     provide { wm.FakeMac } {
         let w = world_with_one_floating()
-        assert run_line(mut w, "move left").err == ["moving floating windows isn't yet supported"]
+        assert run_tree_cmd(mut w, "move left").err == ["moving floating windows isn't yet supported"]
         let parent = w.hidden_apps_container(w.workspace_or_create("a"))
         w.bind_to(w.test_window(1), wm.NewBinding { parent })
-        let r = run_line(mut w, "move left")
+        let r = run_tree_cmd(mut w, "move left")
         assert r.code == 2
         assert r.err[0].starts_with("moving macOS fullscreen, minimized windows")
         let empty = wm.test_world()
-        assert run_line(mut empty, "move left").err == ["No window is focused"]
+        assert run_tree_cmd(mut empty, "move left").err == ["No window is focused"]
     }
 }
 
@@ -281,7 +281,7 @@ test "move to the next monitor" {
         expect_silent(mut w, "$line right")
         assert tiles_of(mut w, "main") == .HTiles([.Window(1), .Window(2)])
         // Above is no monitor.
-        assert run_line(mut w, "$line --boundaries-action fail up").code == 2
+        assert run_tree_cmd(mut w, "$line --boundaries-action fail up").code == 2
         expect_silent(mut w, "$line up")
         assert tiles_of(mut w, "main") == .VTiles([.Window(1), .HTiles([.Window(2)])])
         assert w.broken() == .None

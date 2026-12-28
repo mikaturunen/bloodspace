@@ -73,7 +73,7 @@ test "resize, single inhabited child parent, fails cleanly" {
     provide { wm.FakeMac } {
         let w = world_with_weights([4.0, 4.0])
         w.test_set_status(2, .Invisible)
-        assert run_line(mut w, "resize width +2").code == 2
+        assert run_tree_cmd(mut w, "resize width +2").code == 2
         assert window_weight(w, 1) == 4.0
         assert window_weight(w, 2) == 4.0
     }
@@ -122,7 +122,7 @@ test "resize smart opposite resizes ancestor container" {
 test "resize height, no vertical ancestor, returns fail" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
-        let r = run_line(mut w, "resize height +2")
+        let r = run_tree_cmd(mut w, "resize height +2")
         assert r.code == 2
         assert r.err.len() == 1
         assert r.err[0].starts_with("resize command doesn't support floating windows yet")
@@ -132,7 +132,7 @@ test "resize height, no vertical ancestor, returns fail" {
 test "resize, single child parent, fails cleanly" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
-        let r = run_line(mut w, "resize width +2")
+        let r = run_tree_cmd(mut w, "resize width +2")
         assert r.code == 2
         assert r.err == []
     }

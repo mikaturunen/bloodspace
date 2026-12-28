@@ -38,7 +38,7 @@ test "close via window id flag" {
 test "close needs a window" {
     provide { wm.FakeMac } {
         let w = wm.test_world()
-        let r = run_line(mut w, "close")
+        let r = run_tree_cmd(mut w, "close")
         assert r.code == 2
         assert r.err == ["Empty workspace"]
     }

@@ -1,8 +1,6 @@
 /// Messages that several commands print.
 namespace wm
 
-const NO_WINDOW_IS_FOCUSED: str = "No window is focused"
-
 /// For states that should be impossible. `bugPrompt` upstream, without its long dump.
 priv fn bug_prompt(message: str) -> str {
     let ask = "This is a bug in Bloodspace. Please report what you did to trigger it."

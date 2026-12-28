@@ -58,7 +58,7 @@ test "join with must-be-flattened container of window, joins with window" {
 test "join with fails without a neighbour" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
-        let r = run_line(mut w, "join-with left")
+        let r = run_tree_cmd(mut w, "join-with left")
         assert r.code == 2
         assert r.err == ["No windows in the specified direction"]
     }

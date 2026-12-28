@@ -15,7 +15,7 @@ test "a minimized window can't be found by the command" {
     provide { wm.FakeMac } {
         let w = world_with_real_windows(2)
         expect_silent(mut w, "macos-native-minimize")
-        let r = run_line(mut w, "macos-native-minimize --window-id 1")
+        let r = run_tree_cmd(mut w, "macos-native-minimize --window-id 1")
         assert r.code == 2
         assert r.err.len() == 1
         assert r.err[0].starts_with("Window 1 doesn't belong to any monitor.")
@@ -26,7 +26,7 @@ test "a window that macOS minimized a moment ago isn't unminimized" {
     provide { wm.FakeMac } {
         let w = world_with_real_windows(1)
         set_native_state(1, .Minimized)
-        let r = run_line(mut w, "macos-native-minimize")
+        let r = run_tree_cmd(mut w, "macos-native-minimize")
         assert r.code == 2
         assert r.err == ["The command is uncapable of unminimizing windows yet. Sorry"]
         assert place_of(w, 1) == .Some(.Tiling)

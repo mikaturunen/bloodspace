@@ -35,7 +35,7 @@ test "focus back and forth fails without another window to go to" {
         assert w.focus_window(w.test_window(2))
         let _ = w.record_focus_change(1)
         expect_silent(mut w, "close --window-id 1")
-        let r = run_line(mut w, "focus-back-and-forth")
+        let r = run_tree_cmd(mut w, "focus-back-and-forth")
         assert r.code == 2
         assert r.err == ["Prev window has been closed"]
         assert w.focused_id() == .Some(2)

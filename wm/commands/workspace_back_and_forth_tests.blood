@@ -30,7 +30,7 @@ test "workspace back and forth between monitors" {
 test "workspace back and forth fails without a previous workspace" {
     provide { wm.FakeMac } {
         let w = wm.test_world()
-        let r = run_line(mut w, "workspace-back-and-forth")
+        let r = run_tree_cmd(mut w, "workspace-back-and-forth")
         assert r.code == 2
         assert r.err == []
     }

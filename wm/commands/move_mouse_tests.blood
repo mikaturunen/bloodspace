@@ -15,11 +15,11 @@ test "move mouse to a window" {
         expect_silent(mut w, "move-mouse window-lazy-center")
         assert mouse_is_at(150.0, 50.0)
         set_mouse(110.0, 10.0)
-        let r = run_line(mut w, "move-mouse window-lazy-center")
+        let r = run_tree_cmd(mut w, "move-mouse window-lazy-center")
         assert r.code == 0
         let tip = "Tip: use --fail-if-noop to exit with non-zero code"
         assert r.err == ["The mouse already belongs to the window. $tip"]
-        let failed = run_line(mut w, "move-mouse --fail-if-noop window-lazy-center")
+        let failed = run_tree_cmd(mut w, "move-mouse --fail-if-noop window-lazy-center")
         assert failed.code == 2
         assert failed.err == []
         assert mouse_is_at(110.0, 10.0)
@@ -45,10 +45,10 @@ test "move mouse to a monitor" {
         expect_silent(mut w, "move-mouse monitor-lazy-center")
         assert mouse_is_at(-500.0, 540.0)
         set_mouse(-10.0, 10.0)
-        let r = run_line(mut w, "move-mouse monitor-lazy-center")
+        let r = run_tree_cmd(mut w, "move-mouse monitor-lazy-center")
         let tip = "Tip: use --fail-if-noop to exit with non-zero code"
         assert r.err == ["The mouse already belongs to the monitor. $tip"]
-        assert run_line(mut w, "move-mouse monitor-lazy-center --fail-if-noop").code == 2
+        assert run_tree_cmd(mut w, "move-mouse monitor-lazy-center --fail-if-noop").code == 2
         assert mouse_is_at(-10.0, 10.0)
         expect_silent(mut w, "move-mouse monitor-force-center")
         assert mouse_is_at(-500.0, 540.0)
@@ -58,12 +58,12 @@ test "move mouse to a monitor" {
 test "move mouse says why there is no window to go to" {
     provide { wm.FakeMac } {
         let empty = wm.test_world()
-        let r = run_line(mut empty, "move-mouse window-lazy-center")
+        let r = run_tree_cmd(mut empty, "move-mouse window-lazy-center")
         assert r.code == 2
         assert r.err == ["No window is focused"]
         // macOS doesn't know this window.
         let w = world_with([.Window(1)], 1)
-        let unknown = run_line(mut w, "move-mouse window-force-center")
+        let unknown = run_tree_cmd(mut w, "move-mouse window-force-center")
         assert unknown.code == 2
         assert unknown.err == ["Failed to get rect of window '1'"]
     }

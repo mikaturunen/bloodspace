@@ -20,7 +20,7 @@ test "close all windows but current" {
 test "close all windows but current needs a window" {
     provide { wm.FakeMac } {
         let w = wm.test_world()
-        let r = run_line(mut w, "close-all-windows-but-current")
+        let r = run_tree_cmd(mut w, "close-all-windows-but-current")
         assert r.code == 2
         assert r.err == ["Empty workspace"]
     }

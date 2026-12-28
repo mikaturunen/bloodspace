@@ -36,12 +36,12 @@ test "focus monitor takes the first pattern that matches" {
 test "focus monitor says why there is none" {
     provide { wm.FakeMac } {
         let w = world_on_three_screens()
-        let up = run_line(mut w, "focus-monitor up")
+        let up = run_tree_cmd(mut w, "focus-monitor up")
         assert up.code == 2
         assert up.err == ["No monitors in direction up"]
         expect_silent(mut w, "focus-monitor left")
-        assert run_line(mut w, "focus-monitor prev").err == ["Can't find target monitor"]
-        assert run_line(mut w, "focus-monitor nothing").err
+        assert run_tree_cmd(mut w, "focus-monitor prev").err == ["Can't find target monitor"]
+        assert run_tree_cmd(mut w, "focus-monitor nothing").err
             == ["None of the monitors match the pattern(s)"]
         assert focused_workspace(mut w) == "left"
     }

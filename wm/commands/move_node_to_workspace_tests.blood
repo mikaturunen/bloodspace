@@ -50,7 +50,7 @@ test "move node to workspace, summon window" {
 test "move node to workspace, no window is focused" {
     provide { wm.FakeMac } {
         let w = wm.test_world()
-        let r = run_line(mut w, "move-node-to-workspace b")
+        let r = run_tree_cmd(mut w, "move-node-to-workspace b")
         assert r.code == 2
         assert r.err == ["No window is focused"]
     }
@@ -59,7 +59,7 @@ test "move node to workspace, no window is focused" {
 test "move node to workspace, noop succeeds with message" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
-        let r = run_line(mut w, "move-node-to-workspace a")
+        let r = run_tree_cmd(mut w, "move-node-to-workspace a")
         assert r.code == 0
         assert r.err.len() == 1
         assert r.err[0].contains("already belongs to workspace 'a'")
@@ -70,7 +70,7 @@ test "move node to workspace, noop succeeds with message" {
 test "move node to workspace, fail if noop" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
-        let r = run_line(mut w, "move-node-to-workspace --fail-if-noop a")
+        let r = run_tree_cmd(mut w, "move-node-to-workspace --fail-if-noop a")
         assert r.code == 2
         assert r.err == []
         assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
@@ -100,7 +100,7 @@ test "move node to workspace, relative next" {
 test "move node to workspace, relative, no next workspace, fails to resolve" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
-        let r = run_line(mut w, "move-node-to-workspace prev")
+        let r = run_tree_cmd(mut w, "move-node-to-workspace prev")
         assert r.code == 2
         assert r.err == ["Rached the beginning of the supplied workspaces list"]
         assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
@@ -111,7 +111,7 @@ test "move node to workspace, relative wrap around" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
         let line = "move-node-to-workspace --wrap-around --stdin prev"
-        assert run_line_with(mut w, line, Input { stdin: "a\nb\n" }).code == 0
+        assert run_tree_cmd_with(mut w, line, Input { stdin: "a\nb\n" }).code == 0
         assert tiles_of(mut w, "a") == .HTiles([])
         assert tiles_of(mut w, "b") == .HTiles([.Window(1)])
     }
@@ -120,7 +120,7 @@ test "move node to workspace, relative wrap around" {
 test "move node to workspace, relative stdin" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
-        let r = run_line_with(mut w, "move-node-to-workspace --stdin next", Input { stdin: "a\nx\ny\n" })
+        let r = run_tree_cmd_with(mut w, "move-node-to-workspace --stdin next", Input { stdin: "a\nx\ny\n" })
         assert r.code == 0
         assert tiles_of(mut w, "a") == .HTiles([])
         assert tiles_of(mut w, "x") == .HTiles([.Window(1)])

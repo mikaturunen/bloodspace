@@ -7,7 +7,7 @@ priv struct Reply { code: i32, out: Vec<str>, err: Vec<str> }
 priv struct Input { env: wm.CmdEnv = wm.CmdEnv {}, stdin: str = "" }
 
 /// Parses and runs one command line, as a client would.
-priv fn run_line_with(mut w: wm.World, line: str, input: Input) -> Reply needs { wm.Mac } {
+priv fn run_tree_cmd_with(mut w: wm.World, line: str, input: Input) -> Reply needs { wm.Mac } {
     let io = wm.CmdIo { stdin: input.stdin.clone() }
     match wm.parse_shell(line, wm.ShellRules {}) {
         .Shell(sh) => {
@@ -19,13 +19,13 @@ priv fn run_line_with(mut w: wm.World, line: str, input: Input) -> Reply needs {
     }
 }
 
-priv fn run_line(mut w: wm.World, line: str) -> Reply needs { wm.Mac } {
-    run_line_with(mut w, line, Input {})
+priv fn run_tree_cmd(mut w: wm.World, line: str) -> Reply needs { wm.Mac } {
+    run_tree_cmd_with(mut w, line, Input {})
 }
 
 /// Runs a command that has to succeed without printing anything.
 priv fn expect_silent(mut w: wm.World, line: str) needs { wm.Mac } {
-    let r = run_line(mut w, line)
+    let r = run_tree_cmd(mut w, line)
     assert r.err == []
     assert r.out == []
     assert r.code == 0
@@ -196,7 +196,7 @@ test "any sequence of commands keeps the tree whole" {
             for step in 0..t.pick(25) {
                 let line = random_line(mut t, windows)
                 // A command line that doesn't parse would test nothing.
-                ok = ok && run_line(mut w, line).code >= 0 && w.broken() is .None
+                ok = ok && run_tree_cmd(mut w, line).code >= 0 && w.broken() is .None
                 if t.pick(3) == 0 { ok = ok && (try w.layout_workspaces()).is_ok() }
                 let _ = w.record_focus_change(step)
             }

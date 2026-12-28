@@ -42,12 +42,12 @@ test "macos native fullscreen that changes nothing" {
     provide { wm.FakeMac } {
         let w = world_with_real_windows(1)
         let tip = "Tip: use --fail-if-noop to exit with non-zero exit code"
-        let off = run_line(mut w, "macos-native-fullscreen off")
+        let off = run_tree_cmd(mut w, "macos-native-fullscreen off")
         assert off.code == 0
         assert off.err == ["Already not fullscreen. $tip"]
         expect_silent(mut w, "macos-native-fullscreen on")
-        assert run_line(mut w, "macos-native-fullscreen on").err == ["Already fullscreen. $tip"]
-        let failed = run_line(mut w, "macos-native-fullscreen on --fail-if-noop")
+        assert run_tree_cmd(mut w, "macos-native-fullscreen on").err == ["Already fullscreen. $tip"]
+        let failed = run_tree_cmd(mut w, "macos-native-fullscreen on --fail-if-noop")
         assert failed.code == 2
         assert failed.err == []
     }
@@ -59,6 +59,7 @@ test "a window stays for the next try if its app doesn't answer" {
         let window = w.test_window(1)
         let parent = w.fullscreen_container(w.workspace_or_create("a"))
         w.bind_to(window, wm.NewBinding { parent })
+        w.tree.edit(window, { mut n => n.window.layout_reason = .Macos { prev_parent: .Popup } })
         wm.FakeCtl.set_hung(wm.TEST_PID, true)
         let a = w.workspace_or_create("a")
         let left =

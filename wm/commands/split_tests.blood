@@ -49,9 +49,9 @@ test "split: toggle orientation" {
 test "split refuses what it can't do" {
     provide { wm.FakeMac } {
         let w = world_with_one_floating()
-        assert run_line(mut w, "split vertical").err == ["Can't split floating windows"]
+        assert run_tree_cmd(mut w, "split vertical").err == ["Can't split floating windows"]
         w.config.flatten_containers = true
-        let r = run_line(mut w, "split vertical")
+        let r = run_tree_cmd(mut w, "split vertical")
         assert r.code == 2
         assert r.err[0].starts_with("'split' has no effect when 'enable-normalization-flatten-containers'")
     }

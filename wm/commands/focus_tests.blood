@@ -9,7 +9,7 @@ priv fn set_native_state(id: u64, state: wm.NativeState) needs { wm.FakeCtl } {
 
 /// Runs `line` and then compares the focused window.
 priv fn assert_focus_after(mut w: wm.World, line: str, id: u64) needs { wm.Mac } {
-    let _ = run_line(mut w, line)
+    let _ = run_tree_cmd(mut w, line)
     assert w.focused_id() == .Some(id)
 }
 
@@ -17,7 +17,7 @@ test "focus: fail if fullscreen" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
         w.tree.edit(w.test_window(1), { mut n => n.window.fullscreen = true })
-        assert run_line(mut w, "focus --fail-if-fullscreen right").code == 2
+        assert run_tree_cmd(mut w, "focus --fail-if-fullscreen right").code == 2
         assert w.focused_id() == .Some(1)
     }
 }
@@ -26,7 +26,7 @@ test "focus: fail if macos native fullscreen" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
         set_native_state(1, .Fullscreen)
-        assert run_line(mut w, "focus --fail-if-macos-native-fullscreen right").code == 2
+        assert run_tree_cmd(mut w, "focus --fail-if-macos-native-fullscreen right").code == 2
         assert w.focused_id() == .Some(1)
     }
 }
@@ -215,7 +215,7 @@ test "focus skips tombstones" {
         assert_focus_after(mut w, "focus --dfs-index 0", 1)
         assert_focus_after(mut w, "focus --dfs-index 1", 5)
         assert_focus_after(mut w, "focus --dfs-index 2", 7)
-        let r = run_line(mut w, "focus --dfs-index 3")
+        let r = run_tree_cmd(mut w, "focus --dfs-index 3")
         assert r.code == 2
         assert r.err == ["Can't find window with DFS index 3"]
         assert w.focused_id() == .Some(7)
@@ -237,7 +237,7 @@ test "focus dfs relative wrapping" {
             ("wrap-around-the-workspace dfs-next", 0, 1)
         ]
         for step in steps {
-            assert run_line(mut w, "focus --boundaries-action ${step.0}").code == step.1
+            assert run_tree_cmd(mut w, "focus --boundaries-action ${step.0}").code == step.1
             assert w.focused_id() == .Some(step.2)
         }
     }
@@ -246,7 +246,7 @@ test "focus dfs relative wrapping" {
 test "focus reports a window that doesn't exist" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
-        let r = run_line(mut w, "focus --window-id 9")
+        let r = run_tree_cmd(mut w, "focus --window-id 9")
         assert r.code == 2
         assert r.err == ["Invalid <window-id> 9 passed to --window-id"]
     }
@@ -263,8 +263,8 @@ test "focus stops, fails or wraps at the outer frame of all monitors" {
         assert_focus_after(mut w, "$outer stop left", 4)
         w.tree.mark_recent(w.test_window(3))
         assert w.focus_window(w.test_window(3))
-        assert run_line(mut w, "$outer stop left").code == 0
-        assert run_line(mut w, "$outer fail left").code == 2
+        assert run_tree_cmd(mut w, "$outer stop left").code == 0
+        assert run_tree_cmd(mut w, "$outer fail left").code == 2
         assert w.focused_id() == .Some(3)
         assert_focus_after(mut w, "$outer wrap-around-the-workspace left", 4)
         assert w.focus_window(w.test_window(3))

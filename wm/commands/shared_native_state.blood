@@ -16,24 +16,3 @@ pub fn World.should_fail_because_fullscreen(w: World, window: NodeId, flags: Fai
     if flags.fullscreen && w.tree.at(window).window.fullscreen { return true }
     flags.native_fullscreen && w.is_in_native_state(window, .Fullscreen)
 }
-
-/// Puts a window back into the layout after it left fullscreen, was unminimised or its app was
-/// unhidden. If the app doesn't answer in time, the window stays for the next try.
-pub fn World.exit_macos_native_unconventional_state(
-    mut w: World, window: NodeId, prev_parent: NodeKind, ws: NodeId, mode: ReadMode,
-) needs { Mac } fails { Cancelled } {
-    w.tree.edit(window, { mut n => n.window.layout_reason = .Standard })
-    let placed = match prev_parent {
-        .Floating => {
-            w.bind_as_floating(window, ws)
-            true
-        }
-        .Tiling => {
-            w.tile_window(window, ws)
-            true
-        }
-        // It was taken for a popup because it was minimised or in fullscreen.
-        _ => w.relayout_window(window, ws, mode)?,
-    }
-    if !placed { w.tree.edit(window, { mut n => n.window.layout_reason = .Macos { prev_parent } }) }
-}

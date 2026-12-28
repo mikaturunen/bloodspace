@@ -14,7 +14,7 @@ priv fn world_with_one_floating() -> wm.World needs { wm.Mac, wm.FakeCtl } {
 priv fn run_on_a(mut w: wm.World, line: str) -> Reply needs { wm.Mac } {
     // A visible workspace isn't removed between two commands.
     let _ = w.test_root("a")
-    run_line_with(mut w, line, Input { env: wm.CmdEnv { workspace: .Some("a") } })
+    run_tree_cmd_with(mut w, line, Input { env: wm.CmdEnv { workspace: .Some("a") } })
 }
 
 /// The layout of the root of `a`, which was empty, after `line`. Only for commands that succeed.
@@ -82,7 +82,7 @@ test "layout: toggle between, skips matching" {
 test "layout: toggle between, all match" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
-        let r = run_line(mut w, "layout h_tiles")
+        let r = run_tree_cmd(mut w, "layout h_tiles")
         assert r.code == 0
         let tip = "Tip: use --fail-if-noop to exit with non-zero exit code"
         assert r.err == ["Already in the requested h_tiles mode. $tip"]
@@ -167,7 +167,7 @@ test "layout: a window floats again in the size it had" {
 test "layout: tiling on tiled window is noop" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
-        assert run_line(mut w, "layout tiling").code == 0
+        assert run_tree_cmd(mut w, "layout tiling").code == 0
         assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
     }
 }
@@ -175,7 +175,7 @@ test "layout: tiling on tiled window is noop" {
 test "layout: floating on floating window is noop" {
     provide { wm.FakeMac } {
         let w = world_with_one_floating()
-        assert run_line(mut w, "layout floating").code == 0
+        assert run_tree_cmd(mut w, "layout floating").code == 0
         assert floating_ids(w, "a") == [1]
     }
 }
@@ -183,7 +183,7 @@ test "layout: floating on floating window is noop" {
 test "layout: change tiling layout on floating window fails" {
     provide { wm.FakeMac } {
         let w = world_with_one_floating()
-        let r = run_line(mut w, "layout v_tiles")
+        let r = run_tree_cmd(mut w, "layout v_tiles")
         assert r.code == 2
         assert r.err == ["The window is non-tiling"]
         assert floating_ids(w, "a") == [1]
@@ -226,7 +226,7 @@ test "layout: root, macos fullscreen focused window, changes root tiling contain
         let w = wm.test_world()
         let parent = w.fullscreen_container(w.workspace_or_create("a"))
         assert w.focus_window(w.test_add_window(parent, wm.TestWindow { id: 1 }))
-        let without_root = run_line(mut w, "layout v_accordion")
+        let without_root = run_tree_cmd(mut w, "layout v_accordion")
         assert without_root.code == 2
         assert without_root.err[0].starts_with("Can't change layout for macOS minimized, fullscreen")
         expect_silent(mut w, "layout --root v_accordion")
@@ -255,7 +255,7 @@ test "layout: window inside must-be-flattened container, targets alive ancestor"
         w.test_set_status(2, .Dead)
         set_parent_status(mut w, 3, .MustBeFlattened)
         let inner: wm.LayoutDescription = .VTiles([.Window(2), .Window(3)])
-        assert run_line(mut w, "layout horizontal --fail-if-noop").code == 2
+        assert run_tree_cmd(mut w, "layout horizontal --fail-if-noop").code == 2
         assert tiles_of(mut w, "a") == .HTiles([.Window(1), inner.clone()])
         expect_silent(mut w, "layout vertical")
         assert tiles_of(mut w, "a") == .VTiles([.Window(1), inner.clone()])
@@ -300,7 +300,7 @@ test "layout: root, toggle between, skips matching" {
 test "layout: root, already matches" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1), .Window(2)], 1)
-        assert run_line(mut w, "layout --root h_tiles").code == 0
+        assert run_tree_cmd(mut w, "layout --root h_tiles").code == 0
         assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
     }
 }

@@ -51,8 +51,8 @@ priv fn World.layout_subject(mut w: World, target: LiveFocus, root: bool, mut io
             }
         },
         .Some(.Fullscreen) | .Some(.HiddenApps) | .Some(.Minimized) => {
-            let problem = "Can't change layout for macOS minimized, fullscreen windows or windows or hidden apps"
-            io.err.push("$problem. This behavior is subject to change")
+            let kinds = "macOS minimized, fullscreen windows or windows or hidden apps"
+            io.err.push("Can't change layout for $kinds. This behavior is subject to change")
             .None
         }
         _ => {
