@@ -99,10 +99,12 @@ priv fn is_there(files: Map<str, FileText>, path: str) -> bool {
     match files.get_view(path) { .None | .Some(.Missing) => false, _ => true }
 }
 
-priv fn World.parse_file(w: World, path: str, text: FileText) -> ParsedConfig {
+/// The text is composed, because in AeroSpace names with an accent are equal however they are written.
+/// The server does the same with the arguments of commands.
+priv fn World.parse_file(w: World, path: str, text: FileText) -> ParsedConfig needs { Mac } {
     let why = match text {
         .Text(t) => {
-            let parsed = parse_config(t, w.process_env)
+            let parsed = parse_config(Mac.composed(t), w.process_env)
             if w.native_tabs_at_start is .Some(running) { parsed.warn_about_native_tabs(running) }
             return parsed
         },

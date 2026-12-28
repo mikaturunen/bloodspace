@@ -55,6 +55,16 @@ test "syncing screens skips mirrors and keeps the last ones" {
     }
 }
 
+test "monitor names match however their accents are written" {
+    provide { wm.FakeMac } {
+        let screen = wm.fake_screen(1, 0.0, 1920.0)
+        screen.name = "E\u{301}cran e\u{301}tage"
+        let w = wm.test_world_on([screen])
+        w.sync_screens()
+        assert w.resolve_monitor(.Pattern("étage")) is .Some(_)
+    }
+}
+
 test "the first matching monitor rule gives the gaps" {
     provide { wm.FakeMac } {
         let w = wm.test_world_on(two())
