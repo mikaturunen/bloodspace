@@ -60,3 +60,12 @@ before anything is posted, because the project keeps changing.
 Newest last. One line per event worth telling: date, what happened, why it matters, source.
 
 - 2026-12-28: Objective-C goes. Version one is to be all Blood, with a check that fails if a C or Objective-C file is left.
+- 2026-12-28: The last review found a real bug that 940 passing tests had missed: an app that needs more than a second to start stayed
+  unmanaged, because its late answer was thrown away. The reviewer proved it with a small program. The bug was in the Objective-C part.
+  (Reported by the review agent; fix and three new tests run by the orchestrator, commit 93a155d.)
+- 2026-12-28: The same review found 17 open points in 91 files. Four needed no change, because they waited for code that was merged
+  meanwhile. The conformance table now has 352 rows, none open. (Counted, commit 93a155d.)
+- 2026-12-28: Dropping Blood's own `objc` package made the Objective-C removal easier. An outside project can't use its class builder, and
+  our own declarations needed fewer than 60 lines in the spike. (Compiler message and spike, orchestrator.)
+- 2026-12-28: Replacing the Objective-C host led to a better design. A watchdog process also brings windows back
+  after a force quit, which neither AeroSpace nor our first version can do. (Design, not built yet.)

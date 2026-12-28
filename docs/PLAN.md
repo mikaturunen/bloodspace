@@ -151,6 +151,7 @@ Tests compare the documented commands and config keys with the ones the parsers 
 | `docs/DESIGN.md` | Design decisions and their reasons, taken from this plan | 5b |
 | `docs/BEHAVIOR.md` | Observable behaviour and every deliberate difference from AeroSpace | 5b, from `docs/CONFORMANCE.md` |
 | `docs/BLOOD_REVIEW.md` | Where Blood helped this project and where it cost us, each with proof | orchestrator, from the workers' reports |
+| `docs/BUILD_NOTES.md` | Notes and a log of the build, for a write-up | orchestrator and main session |
 | `README.md` | What Bloodspace is, its status, AeroSpace and the MIT license, links to the documents | 5b |
 
 ### Checklist of features that are easy to miss
@@ -168,10 +169,83 @@ Tests compare the documented commands and config keys with the ones the parsers 
 
 ### Phase 6: no Objective-C
 
-Part of version one, because the user asked for it (`docs/QUESTIONS.md` Q17). Status: **design**.
-Four spikes in pure Blood work: AppKit calls and a class defined in Blood, Accessibility and run-loop
-calls with a Blood callback, and a parent process that sees its child crash. Until a part is replaced
-and passes the same tests, its Objective-C stays as reference and fallback.
+Part of version one, because the user asked for it (`docs/QUESTIONS.md` Q17, Q20). Status: **draft,
+being critiqued**. The goal: no `.m`, `.mm`, `.c` or `.h` file in the repo, no `clang` call of our own, and
+the same tests pass. `wm.Mac` and everything above it stay as they are. Until a part is replaced and
+passes its tests, its Objective-C stays as reference and fallback.
+
+**What spikes showed** (pure Blood, on this Mac):
+
+- AppKit calls, a class defined in Blood as menu target and app delegate, and a hand-made block that AppKit calls.
+- Our own loop on the main thread with `nextEventMatchingMask`, woken from another thread.
+- 60 threads made with `pthread_create`, each running an `@export` Blood function with its own `CFRunLoop` and a
+  callback with its own state. One that hangs delays nobody.
+- An index out of bounds on any thread ends the process with status 101 and prints the reason to stderr.
+- Not shown: anything that needs the Accessibility permission.
+
+**Rules for the new layer**
+
+- One package, `mac`, with `ffi` and `frameworks`. No dependency on Blood's `objc` package: its class builder needs
+  `std.Unsafe`, which Blood refuses to packages from outside, so `blood check` fails with it.
+- `mac/objc.blood` has the handles `Obj`, `Class` and `Sel` (copyable, `priv raw: u64`), strings, autorelease
+  pools, blocks and class creation. `mac/cf.blood` has the same for CoreFoundation. Who gets an object from `new`,
+  `alloc`, `copy` or a `Create`/`Copy` function releases it; anything kept longer than a pool is retained.
+- C calls Blood only through `@export` functions. They get their state from a `std.hot` box whose handle macOS
+  passes along (refcon, `info`, an ivar, a field of the block). A callback only puts something into a
+  queue. A callback that finds its box busy must not lose the event.
+- No packing of bytes: the layers share Blood values. `codec.blood` goes.
+
+**Threads**
+
+| Thread | Does |
+|---|---|
+| Main | AppKit: menu bar item, windows, alerts, screens, workspace notifications, hotkeys, mouse monitor |
+| Core | `server.run()`, on its own thread with an 8 MB stack |
+| One per app | Accessibility calls and notifications of that app, with a run loop |
+| Blood's pool | The socket task, as today |
+
+The core waits in one place only: on the event queue, a mutex around the state plus a wake-up channel. It
+checks its condition again after every wake-up. The queue keeps today's order and coalescing.
+
+**Bringing windows back after a crash: a watchdog**
+
+- macOS starts the app as today, so the Dock, logout, "Quit", the login item and the permission see one normal
+  app. Once the permission is there, and unless `--read-only`, the app starts its own program again as
+  the watchdog, in a session of its own, with a pipe to its stdin.
+- The app tells it over the pipe: each window when it is found (pid, id, size), each one that is gone, the file to write
+  after a crash (`write_file_on_crash`), and `clean` at the end of a normal quit.
+- If the pipe ends without `clean`, the app died: a trap, a force quit or `kill -9`. The watchdog then centres every window
+  on its monitor at the size it had, asks each app on a thread of its own, waits at most 3 s, writes the crash file, and exits. The app's stderr
+  goes through the watchdog, which passes it on. If the last lines are a trap report, it also shows the report as today.
+- It finds a window again by asking the app for its windows and comparing ids. It needs the Accessibility
+  permission too. macOS should count it as part of the app, because the app started it and it is the same signed program. Only the live run can show that.
+- It ignores SIGTERM, SIGINT and SIGHUP, because the end of the pipe tells it everything.
+- If the watchdog dies, the app starts it again and sends everything once more, at most three times. Without it the app
+  goes on and logs that a crash would leave windows off screen.
+
+**Ways to quit**
+
+| Way | What happens |
+|---|---|
+| Menu, `quit-server`, SIGTERM, SIGINT | One quit event. The core restores all windows and saves the layout, the app sends `clean` and exits |
+| Logout | The same. AppKit waits for the reply (`NSTerminateLater`) |
+| The core doesn't quit within 10 s | The main thread ends the process without `clean`, so the watchdog restores |
+| Crash, force quit, `kill -9` | The watchdog restores |
+| App and watchdog both die | Windows stay off screen until the next start, which puts them back into the layout |
+
+**Parts**
+
+| Part | Replaces | Files |
+|---|---|---|
+| 6a foundation (orchestrator) | `shim_ax_queue.m`, `shim_ax_codec.m`, `shim.h` | `objc`, `cf`, `queue`, thread start |
+| 6b Accessibility | `shim_ax_jobs.m`, `shim_ax_app.m` | `jobs`, `ax`, `ax_app` |
+| 6c system | `shim_ax_{sys,hotkeys,spawn,volume,watch}.m` | `screens`, `apps`, `mouse`, `hotkeys`, `spawn`, `volume`, `watch` |
+| 6d windows and menu | `shim_ui*.m` | `ui_*` |
+| 6e host | `app/main.m`, `tools/login-item.m`, the build script | `app/main`, `watchdog`, `quit` |
+
+The new code grows in a package `native`, so that `mac` keeps working. At the end `native` becomes `mac`. Each part
+brings the tests of the part it replaces, in Blood, also run with `--asan` and `--tsan`. `tools/done.sh` gets a check that no C or
+Objective-C file is left.
 
 ### The build loop
 

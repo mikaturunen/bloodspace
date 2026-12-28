@@ -49,6 +49,10 @@ nothing here says how it feels in daily use.
    Swift calls these directly. This is also the part with the most risk and the least protection: the
    worst bug of the final review was there. A slow app stayed unmanaged, because its late answer was
    dropped (`mac/shim_ax_jobs.m`). Both sides also need code to pack and unpack bytes.
+   Blood can call these interfaces itself, though. Spikes with a menu bar item, a class defined in Blood and 60 threads with run
+   loops worked, so version one replaces the Objective-C (`docs/PLAN.md`, "Phase 6"). Two things are in the way:
+   Blood's `objc` package can't be used from outside for this, because its class builder needs `std.Unsafe`
+   ("which an external dependency may never hold"), and Blood's own `ui` package has its Mac part in Objective-C, so there is no example to follow.
 2. **A trap skips cleanup.** After a bug such as an index out of bounds, no `defer` runs, so windows would
    stay hidden off screen. The app therefore needs an Objective-C host that keeps its own copy of the
    windows and restores them (`run_core` in `app/main.m`, `docs/QUESTIONS.md` Q10).
