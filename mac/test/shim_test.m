@@ -112,6 +112,7 @@ static void test_hotkeys_follow_their_key(void) {
 // ---- Jobs, on a fake back end ----
 
 enum { HUNG = 1000, CLOSED = 2000, SLOW_STEPS = 3000 };  // pids from here on behave like that
+static _Atomic bool hold_writes;
 static _Atomic int hang_ms, step_ms, version, gone_pid, opened, closed, steps_done;
 static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char log_text[8192];
@@ -182,7 +183,7 @@ static void fake_read(void *state, const bs_request *r, const bs_job *job, bs_bu
 static void fake_write(void *state, const bs_write *w, const bs_job *job) {
   (void)state;
   note("%d:%d:%u:%.0f", w->kind, w->pid, w->id, w->frame.x);
-  for (int i = 0; i < step_ms && !bs_job_cancelled(job); i++) usleep(1000);
+  for (int i = 0; (hold_writes || i < step_ms) && !bs_job_cancelled(job); i++) usleep(1000);
   note(bs_job_cancelled(job) ? "cancelled" : "done");
 }
 
@@ -338,19 +339,21 @@ static void open_app(int32_t pid) {
 
 static void test_one_write_slot_per_window(void) {
   open_app(10);
-  step_ms = 40;
-  bs_write other = frame(10, 2, 7);
+  hold_writes = true;
+  bs_write busy = frame(10, 3, 5), other = frame(10, 2, 7);
   bs_write minimise = {.kind = BS_WRITE_MINIMIZED, .pid = 10, .id = 1, .on = true};
   for (int i = 0; i < 100; i++) {
     bs_write w = frame(10, 1, i);
     bs_jobs_write(&w, 0);
-    if (i == 0) wait_for_log();  // the first one runs already
+    if (i > 0) continue;
+    wait_for_log();             // the first one runs already
+    bs_jobs_write(&busy, 0);  // keeps the thread, so all others wait
   }
   bs_jobs_write(&other, 0);
   bs_jobs_write(&minimise, 0);  // takes the place of the last frame of window 1
+  hold_writes = false;
   settle(10);
-  CHECK([take_log() isEqual:@"0:10:1:0;cancelled;0:10:2:7;done;2:10:1:0;done;0:10:9999:0;done;"]);
-  step_ms = 0;
+  CHECK([take_log() isEqual:@"0:10:1:0;cancelled;0:10:3:5;done;0:10:2:7;done;2:10:1:0;done;0:10:9999:0;done;"]);
 }
 
 // The layout moves a floating window and reads its frame right after.
