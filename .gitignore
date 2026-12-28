@@ -1,0 +1,6 @@
+/build/
+/.blood/
+.DS_Store
+*.dSYM
+.claude/settings.local.json
+.claude/worktrees/

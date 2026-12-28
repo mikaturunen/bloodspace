@@ -1,0 +1,104 @@
+/// All state of the window manager. The core task owns the only `World` and passes it by `mut`.
+namespace wm
+
+/// A focus that was saved. The window may be gone or may have moved to another workspace since.
+@derive(Eq, Show)
+pub struct Focus {
+    pub window: Option<common.WindowId>
+    pub workspace: str
+    /// 1-based, only for noticing that the focused monitor changed. 0 if unknown.
+    pub monitor: u64
+}
+
+/// The node behind each monitor. Monitors are identified by their top left corner.
+@derive(Eq, Show)
+pub struct MonitorEntry {
+    pub node: NodeId
+    pub screen: Screen
+    pub visible_workspace: Option<str> = .None
+    pub prev_visible_workspace: Option<str> = .None
+}
+
+/// What clients can subscribe to with `subscribe`.
+@derive(Eq, Show)
+pub enum ServerEvent {
+    FocusChanged { window: Option<common.WindowId>, workspace: str }
+    FocusedMonitorChanged { workspace: str, monitor: u64 }
+    FocusedWorkspaceChanged { workspace: str, prev_workspace: str }
+    ModeChanged { mode: Option<str> }
+    WindowDetected {
+        window: common.WindowId
+        workspace: Option<str>
+        app_bundle_id: Option<str>
+        app_name: Option<str>
+    }
+    BindingTriggered { mode: str, binding: str }
+}
+
+/// Why a session runs.
+@derive(Eq, Show)
+pub enum Cause {
+    Startup
+    Command
+    Hotkey
+    MenuBar
+    ConfigReload
+    /// The name of the accessibility or workspace notification.
+    Notification(str)
+    LeftMouseUp
+    MouseManipulationEnded
+    FocusFollowsMouse
+}
+
+pub struct World {
+    pub tree: Tree
+    pub monitors: Vec<MonitorEntry> = []
+    pub minimized: NodeId
+    pub popups: NodeId
+    pub workspaces: Map<str, NodeId> = Map.new()
+    pub windows: Map<u64, NodeId> = Map.new()
+    pub apps: Map<i32, RunningApp> = Map.new()
+    pub config: Config = Config {}
+    /// `.None` is the built-in default config.
+    pub config_path: Option<str> = .None
+    pub focus: Focus
+    pub last_known_focus: Focus
+    pub prev_focus: Option<Focus> = .None
+    pub prev_workspace: Option<str> = .None
+    pub prev_workspace_changed_ms: u64 = 0
+    pub mode: Option<str> = .Some("main")
+    pub enabled: bool = true
+    pub cause: Cause = .Startup
+    pub in_focus_callback: bool = false
+    pub refresh_pending: bool = false
+    pub manipulated_with_mouse: Option<common.WindowId> = .None
+    pub layout_for_next_window: Option<common.LayoutDescription> = .None
+    /// Events since the last time the server sent them to subscribers.
+    pub outbox: Vec<ServerEvent> = []
+    pub quit_requested: bool = false
+}
+
+pub fn World.new() -> World {
+    let tree = Tree.new()
+    let minimized = tree.add(Node { kind: .Minimized })
+    let popups = tree.add(Node { kind: .Popup })
+    let none = Focus { window: .None, workspace: "1", monitor: 0 }
+    World { tree, minimized, popups, focus: none.clone(), last_known_focus: none }
+}
+
+/// Which window or workspace a command acts on when it has no `--window-id` or `--workspace`.
+/// `.None` for both means the focused one.
+@derive(Eq, Show)
+pub struct CmdEnv {
+    pub window: Option<common.WindowId> = .None
+    pub workspace: Option<str> = .None
+}
+
+/// A command's streams. Each entry of `out` and `err` is one line or block without the last newline.
+pub struct CmdIo { pub stdin: str = "", pub out: Vec<str> = [], pub err: Vec<str> = [] }
+
+/// Records an error message and returns the exit code for failure.
+pub fn CmdIo.fail(mut io: CmdIo, message: str) -> i32 {
+    io.err.push(message.clone())
+    common.EXIT_FAIL
+}

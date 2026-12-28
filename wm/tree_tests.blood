@@ -1,0 +1,88 @@
+namespace wm.tests
+
+priv fn window(mut t: wm.Tree) -> wm.NodeId { t.add(wm.Node { kind: .Window }) }
+priv fn tiling(mut t: wm.Tree) -> wm.NodeId { t.add(wm.Node { kind: .Tiling }) }
+
+test "bind inserts, averages weights and marks as recent" {
+    let t = wm.Tree.new()
+    let root = tiling(mut t)
+    let a = window(mut t)
+    let b = window(mut t)
+    let c = window(mut t)
+    let _ = t.bind(a, root, .Of(2.0), .Last)
+    let _ = t.bind(b, root, .Of(4.0), .Last)
+    let _ = t.bind(c, root, .Auto, .At(1))
+    assert t.at(root).children == [a, c, b]
+    assert t.at(c).weight == 3.0
+    assert t.most_recent_window(root) == .Some(c)
+    t.mark_recent(a)
+    assert t.at(root).mru == [a, c, b]
+    assert t.unbind(c) == .Some(wm.Binding { parent: root, weight: 3.0, index: 1 })
+    assert t.unbind(c) == .None
+    assert t.broken() == .None
+}
+
+test "dead windows are skipped" {
+    let t = wm.Tree.new()
+    let root = tiling(mut t)
+    let a = window(mut t)
+    let b = window(mut t)
+    let _ = t.bind(a, root, .Auto, .Last)
+    let _ = t.bind(b, root, .Auto, .Last)
+    t.edit(b, { mut n => n.window.status = .Dead })
+    assert t.inhabited_children(root) == [a]
+    assert t.most_recent_inhabited_child(root) == .Some(a)
+    assert t.most_recent_window(root) == .Some(b)
+}
+
+test "an old id doesn't reach the node that reuses its slot" {
+    let t = wm.Tree.new()
+    let a = window(mut t)
+    t.remove(a)
+    let b = window(mut t)
+    assert b.idx == a.idx
+    assert !t.has(a)
+    assert t.has(b)
+}
+
+/// Whether `node` is `top` or somewhere under it.
+priv fn is_under(t: wm.Tree, node: wm.NodeId, top: wm.NodeId) -> bool {
+    let n = node
+    loop {
+        if n == top { return true }
+        n = t.at(n).parent ?? { return false }
+    }
+}
+
+test "random operations keep the tree consistent" {
+    verify.property(seed: 7, trials: 300) { mut d =>
+        let t = wm.Tree.new()
+        let root = tiling(mut t)
+        let nodes: Vec<wm.NodeId> = []
+        let ok = true
+        for _ in 0..40 {
+            let op = d.pick(5)
+            if op == 0 || nodes.is_empty() {
+                nodes.push(window(mut t))
+            } else if op == 1 {
+                nodes.push(tiling(mut t))
+            } else {
+                let x = nodes[d.pick(nodes.len())]
+                if op == 2 {
+                    let _ = t.unbind(x)
+                } else if op == 3 {
+                    t.mark_recent(x)
+                } else {
+                    let to = if d.pick(3) == 0 { root } else { nodes[d.pick(nodes.len())] }
+                    if t.at(to).kind is .Tiling && !is_under(t, to, x) {
+                        let place: wm.Place = if d.pick(2) == 0 { .Last } else { .At(0) }
+                        let _ = t.bind(x, to, .Auto, place)
+                        ok = ok && t.at(to).mru[0] == x
+                    }
+                }
+            }
+            ok = ok && t.broken() == .None
+        }
+        ok
+    }
+}

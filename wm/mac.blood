@@ -1,0 +1,187 @@
+/// Everything the window manager needs from macOS. This is a shared contract: `mac.Live` talks to
+/// the real system and `wm.FakeMac` is an in-memory stand-in for tests.
+namespace wm
+
+/// macOS's own window id. It is unique across apps; `pid` picks the thread to ask.
+@derive(Copy, Eq, Show)
+pub struct NativeWindow { pub pid: i32, pub id: u32 }
+
+@derive(Eq, Show)
+pub struct Screen {
+    /// The 1-based index in `NSScreen.screens`.
+    pub appkit_id: u64
+    pub name: str
+    pub rect: common.Rect
+    /// Without the menu bar and the Dock.
+    pub visible_rect: common.Rect
+    pub is_main: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum ActivationPolicy { Regular, Accessory, Prohibited }
+
+@derive(Eq, Show)
+pub struct RunningApp {
+    pub pid: i32
+    pub bundle_id: Option<str>
+    pub name: Option<str>
+    pub exec_path: Option<str>
+    pub bundle_path: Option<str>
+    pub policy: ActivationPolicy
+    pub hidden: bool
+}
+
+/// One accessibility attribute. A slow app gives `Timeout`, which isn't the same as `Absent`.
+@derive(Copy, Eq, Show)
+pub enum Attr<T> { Present(T), Absent, Timeout }
+
+@derive(Copy, Eq, Show)
+pub struct AxButton { pub enabled: Attr<bool> }
+
+/// What the window type rules read. See `AxUiElementWindowType.swift` upstream.
+@derive(Eq, Show)
+pub struct AxSnapshot {
+    pub subrole: Attr<str> = .Absent
+    pub title: Attr<str> = .Absent
+    pub identifier: Attr<str> = .Absent
+    pub close_button: Attr<AxButton> = .Absent
+    pub fullscreen_button: Attr<AxButton> = .Absent
+    pub zoom_button: Attr<AxButton> = .Absent
+    pub minimize_button: Attr<AxButton> = .Absent
+    pub is_focused: Attr<bool> = .Absent
+    pub is_main: Attr<bool> = .Absent
+    pub is_focused_window_of_app: Attr<bool> = .Absent
+}
+
+@derive(Copy, Eq, Show)
+pub enum NativeState { Normal, Minimized, Fullscreen }
+
+/// For recognising a background tab that came to the front.
+@derive(Eq, Show)
+pub struct TabFingerprint {
+    pub subrole: str
+    pub close_button: bool
+    pub fullscreen_button: bool
+    pub minimize_button: bool
+}
+
+/// `listed` is false for a window that still exists but isn't in the app's window list, because it
+/// is on another Space or is a background tab.
+@derive(Eq, Show)
+pub struct FoundWindow { pub id: u32, pub listed: bool, pub fingerprint: TabFingerprint }
+
+@derive(Copy, Eq, Show)
+pub enum AxRequest {
+    /// Registers new windows, unless the left mouse button is down, and forgets closed ones.
+    /// `keep_missing` keeps them all, for when the screen is locked.
+    Windows { pid: i32, keep_missing: bool }
+    FocusedWindow { pid: i32 }
+    WindowsCount { pid: i32 }
+    Frame(NativeWindow)
+    Title(NativeWindow)
+    State(NativeWindow)
+    Snapshot(NativeWindow)
+    /// The layer the window server draws the window in. 0 is a normal window.
+    Level(NativeWindow)
+    /// All attributes as a JSON object, for `debug-windows`.
+    DumpWindow(NativeWindow)
+    DumpApp { pid: i32 }
+}
+
+/// `Absent` also stands for an app or window that is gone.
+@derive(Eq, Show)
+pub enum AxReply {
+    Timeout
+    Absent
+    Windows(Vec<FoundWindow>)
+    Focused(u32)
+    Count(u64)
+    Frame(common.Rect)
+    Title(str)
+    State(NativeState)
+    Snapshot(AxSnapshot)
+    Level(i64)
+    Dump(str)
+}
+
+/// `Cancellable` reads give up when a command, a hotkey or quit is waiting.
+@derive(Copy, Eq, Show)
+pub enum ReadMode { Cancellable, Uninterrupted }
+
+/// `None` keeps the current position or size.
+@derive(Copy, Eq, Show)
+pub struct FrameChange { pub top_left: Option<common.Point>, pub size: Option<common.Size> }
+
+@derive(Copy, Eq, Show)
+pub enum AudioChange { Up, Down, MuteToggle, MuteOn, MuteOff, Set(u8) }
+
+@derive(Copy, Eq, Show)
+pub struct Hotkey { pub key_code: u16, pub modifiers: Modifiers }
+
+@derive(Copy, Eq, Show)
+pub struct Modifiers {
+    pub command: bool = false
+    pub option: bool = false
+    pub control: bool = false
+    pub shift: bool = false
+}
+
+@derive(Eq, Show)
+pub struct TrayWorkspace { pub name: str, pub focused: bool, pub visible: bool, pub monitor: str }
+
+/// The menu bar item: its text and what its menu lists.
+@derive(Eq, Show)
+pub struct Tray {
+    pub text: str = ""
+    pub enabled: bool = true
+    pub workspaces: Vec<TrayWorkspace> = []
+}
+
+pub shareable service Mac {
+    fn screens() -> Vec<Screen>
+    fn screens_have_separate_spaces() -> bool
+    fn mouse_location() -> common.Point
+    fn left_mouse_down() -> bool
+    fn move_mouse(to: common.Point)
+
+    /// Never includes Bloodspace itself or the lock screen.
+    fn running_apps() -> Vec<RunningApp>
+    fn frontmost_pid() -> Option<i32>
+    fn screen_is_locked() -> bool
+
+    /// Asks all apps at the same time and answers in the order of `requests`. `.None` means the
+    /// read was cancelled; only a `Cancellable` read can be.
+    fn read(requests: Vec<AxRequest>, mode: ReadMode) -> Option<Vec<AxReply>>
+
+    /// These return at once. Frame, fullscreen and minimise share one pending slot per window, where
+    /// a new request replaces the old one.
+    fn set_frame(w: NativeWindow, change: FrameChange)
+    fn set_native_fullscreen(w: NativeWindow, on: bool)
+    fn set_native_minimized(w: NativeWindow, on: bool)
+    fn close_window(w: NativeWindow)
+    /// Raises the window and activates its app. A new request replaces a pending one for any window.
+    /// `app_only` skips the raise, when the window is known to be the app's focused one.
+    fn focus_window(w: NativeWindow, app_only: bool)
+    fn unhide_app(pid: i32)
+    fn terminate_app(pid: i32)
+    /// Like `set_frame`, but waits until it is done. Only for quitting.
+    fn set_frame_and_wait(w: NativeWindow, change: FrameChange)
+
+    /// Replaces all registered hotkeys. `KeyPressed` reports an index into `keys`.
+    fn set_hotkeys(keys: Vec<Hotkey>)
+    fn secure_input_enabled() -> bool
+
+    /// Starts a detached process with exactly `env`. It is reaped when it ends.
+    fn spawn(program: str, args: Vec<str>, env: Map<str, str>)
+    fn change_volume(change: AudioChange, show: bool)
+    fn now_ms() -> u64
+
+    /// `.None` if the file is missing or isn't UTF-8.
+    fn read_file(path: str) -> Option<str>
+    /// Replaces the file in one step. Returns false if that failed.
+    fn write_file(path: str, text: str) -> bool
+    /// Shows a window with a text, such as the errors in the config.
+    fn show_message(title: str, body: str)
+    fn set_tray(tray: Tray)
+    fn set_start_at_login(on: bool)
+}

@@ -1,0 +1,25 @@
+#!/bin/sh
+# The build loop stops only when this passes. Prints every gap and exits 1 if there is one.
+cd "$(dirname "$0")/.." || exit 2
+export PATH="$HOME/.blood/bin:$PATH"
+gaps=0
+gap() { echo "GAP: $*"; gaps=$((gaps + 1)); }
+
+stubs=$(grep -rl 'not implemented yet' --include='*.blood' --include='*.m' . 2>/dev/null | grep -v '/\.')
+[ -z "$stubs" ] || gap "$(echo "$stubs" | wc -l | tr -d ' ') files still say 'not implemented yet'"
+for d in common wm mac server server_fake cli; do [ -d "$d" ] || gap "package $d is missing"; done
+for f in README.md docs/ARCHITECTURE.md docs/BEHAVIOR.md docs/DESIGN.md docs/INSTALL.md \
+  docs/USER_GUIDE.md docs/EFFECTIVE_USE.md docs/UNINSTALL.md docs/CONFORMANCE.md \
+  tools/build-app.sh tools/install.sh tools/uninstall.sh tools/e2e.sh; do
+  [ -s "$f" ] || gap "$f is missing"
+done
+blood check >/dev/null 2>&1 || gap "blood check fails"
+lint=$(blood lint 2>&1 | grep -c ' lint\[')
+[ "$lint" = 0 ] || gap "$lint lint findings"
+blood test 2>&1 | tail -1 | grep -q '^ok ' || gap "blood test fails"
+[ ! -x tools/build-app.sh ] || tools/build-app.sh >/dev/null 2>&1 || gap "the app doesn't build"
+[ ! -x tools/e2e.sh ] || tools/e2e.sh >/dev/null 2>&1 || gap "the end-to-end test fails"
+[ ! -s docs/CONFORMANCE.md ] || ! grep -q '| open |' docs/CONFORMANCE.md || gap "open conformance findings"
+[ "$gaps" = 0 ] && echo "DONE" && exit 0
+echo "$gaps gaps"
+exit 1

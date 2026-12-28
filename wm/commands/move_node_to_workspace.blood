@@ -1,0 +1,7 @@
+/// The `move-node-to-workspace` command.
+namespace wm
+
+pub fn run_move_node_to_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
+    let _ = (w.enabled, cmd.stdin, env.window)
+    io.fail("move-node-to-workspace: not implemented yet")
+}

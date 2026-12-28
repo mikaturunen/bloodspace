@@ -1,0 +1,33 @@
+# Automatic checks
+
+Checks that catch repeat issues early, before a full build, a test run, a sub-agent or a push.
+Lean heavily on them: a check runs every time, while a written rule has to be remembered.
+
+## Setup
+
+Git hooks need this once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+## Existing checks
+
+| Check | Catches | Doesn't cover |
+|---|---|---|
+| `.githooks/commit-msg` | AI attribution in commit messages: any `Co-Authored-By` line, or "Generated with/by" and an AI tool's name | Pull request text; check it by hand |
+| `.githooks/pre-commit` | Blood code that doesn't typecheck | Lint and tests; run them yourself |
+| `tools/done.sh` | An unfinished build: stubs, missing packages or documents, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
+
+## Adding a check
+
+1. Pick the earliest and cheapest place that can catch the issue: a `blood lint` rule or a
+   `blood rewrite` pattern, a git hook in `.githooks/`, a Claude Code hook in
+   `.claude/settings.json`, or a Blood test (`blood test`).
+2. Make the failure message say what is wrong and how to fix it.
+3. Prove it works: show that it rejects the bad case and accepts a good one.
+4. Keep hooks fast (about a second). Slower checks belong in the test suite.
+5. Add it to the table above.
+
+Write a rule in `CLAUDE.md` only when no lint rule, hook or test can catch the issue. If a check can
+catch part of it, add the check and write down only the rest.

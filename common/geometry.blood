@@ -1,0 +1,62 @@
+/// Screen geometry. The origin is the top left corner of the main monitor and y grows downwards.
+namespace common
+
+@derive(Copy, Eq, Show)
+pub enum Orientation { H, V }
+
+pub fn Orientation.opposite(o: Orientation) -> Orientation {
+    match o { .H => .V, .V => .H }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Size { pub width: f64, pub height: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+pub fn Point.projection(p: Point, o: Orientation) -> f64 {
+    match o { .H => p.x, .V => p.y }
+}
+
+pub fn Rect.max_x(r: Rect) -> f64 { r.x + r.width }
+pub fn Rect.max_y(r: Rect) -> f64 { r.y + r.height }
+pub fn Rect.top_left(r: Rect) -> Point { Point { x: r.x, y: r.y } }
+pub fn Rect.size(r: Rect) -> Size { Size { width: r.width, height: r.height } }
+pub fn Rect.center(r: Rect) -> Point {
+    Point { x: r.x + r.width / 2.0, y: r.y + r.height / 2.0 }
+}
+pub fn Rect.dimension(r: Rect, o: Orientation) -> f64 {
+    match o { .H => r.width, .V => r.height }
+}
+
+/// The right and bottom edges are outside the rectangle.
+pub fn Rect.contains(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.x < r.max_x() && p.y >= r.y && p.y < r.max_y()
+}
+
+priv fn clamp(v: f64, low: f64, high: f64) -> f64 {
+    if v > high { high } else { if v < low { low } else { v } }
+}
+
+/// The closest point inside `r`, or `.None` if `r` is smaller than one point.
+pub fn Point.coerce(p: Point, r: Rect) -> Option<Point> {
+    let high_x = r.max_x() - 1.0
+    let high_y = r.max_y() - 1.0
+    if high_x < r.x || high_y < r.y { return .None }
+    .Some(Point { x: clamp(p.x, r.x, high_x), y: clamp(p.y, r.y, high_y) })
+}
+
+/// Squared distance from `p` to the frame of `r`, 0 inside. Only for comparing distances.
+pub fn Point.distance_squared(p: Point, r: Rect) -> f64 {
+    let dx = max3(r.x - p.x, 0.0, p.x - (r.max_x() - 1.0))
+    let dy = max3(r.y - p.y, 0.0, p.y - (r.max_y() - 1.0))
+    dx * dx + dy * dy
+}
+
+priv fn max3(a: f64, b: f64, c: f64) -> f64 {
+    let m = if a > b { a } else { b }
+    if m > c { m } else { c }
+}

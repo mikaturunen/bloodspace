@@ -1,0 +1,30 @@
+namespace common.tests
+
+test "direction text round trips" {
+    for d in common.Direction.all() {
+        assert common.parse_raw(d.raw(), common.Direction.all(), { x => x.raw() }) == .Ok(d)
+        assert d.opposite().opposite() == d
+        assert d.opposite().is_positive() != d.is_positive()
+    }
+    assert common.parse_raw("lefft", common.Direction.all(), { x => x.raw() })
+        == .Err("Can't parse 'lefft'.\nPossible values: (left|down|up|right)")
+}
+
+test "workspace names" {
+    assert common.WorkspaceName.parse("1") is .Ok
+    assert common.WorkspaceName.parse("web-2") is .Ok
+    assert common.WorkspaceName.parse("next") == .Err("'next' is a reserved workspace name")
+    assert common.WorkspaceName.parse("") == .Err("Empty workspace name is forbidden")
+    for bad in ["a,b", "_x", "-x", "a b", "a\tb", "a\u{00a0}b"] {
+        assert common.WorkspaceName.parse(bad) is .Err
+    }
+}
+
+test "points are pulled inside a rectangle" {
+    let r = common.Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }
+    let p = common.Point { x: 50.0, y: -5.0 }
+    assert p.coerce(r) == .Some(common.Point { x: 9.0, y: 0.0 })
+    assert p.coerce(common.Rect { width: 0.0, ..r }) == .None
+    assert !r.contains(common.Point { x: 10.0, y: 0.0 })
+    assert common.Point { x: 3.0, y: 3.0 }.distance_squared(r) == 0.0
+}

@@ -1,0 +1,12 @@
+/// The command language: `|`, `&&`, `||` and `;`, listed from the tightest to the loosest.
+namespace wm
+
+@derive(Eq, Show)
+pub enum Shell<T> {
+    Empty
+    Cmd(T)
+    Pipe(Vec<Shell<T>>)
+    And(Vec<Shell<T>>)
+    Or(Vec<Shell<T>>)
+    Seq(Vec<Shell<T>>)
+}

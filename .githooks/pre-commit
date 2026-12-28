@@ -1,0 +1,8 @@
+#!/bin/sh
+# Rejects commits that don't typecheck. See docs/CHECKS.md.
+git diff --cached --name-only | grep -qE '\.blood$' || exit 0
+export PATH="$HOME/.blood/bin:$PATH"
+out=$(blood check 2>&1) && exit 0
+echo "pre-commit: blood check fails. Fix it before you commit:" >&2
+echo "$out" | head -30 >&2
+exit 1

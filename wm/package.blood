@@ -1,0 +1,1 @@
+Package { name: "wm", caps: [], deps: [Dep { name: "common" }], test_deps: [Dep { name: "verify", source: .Blood }] }

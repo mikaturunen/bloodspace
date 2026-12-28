@@ -1,0 +1,7 @@
+/// The `flatten-workspace-tree` command.
+namespace wm
+
+pub fn run_flatten_workspace_tree(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
+    let _ = (w.enabled, cmd.stdin, env.window)
+    io.fail("flatten-workspace-tree: not implemented yet")
+}

@@ -1,0 +1,269 @@
+/// Every command and its arguments, after parsing. This is a shared contract: the parsers in
+/// `common` produce these types and the command implementations in `wm` consume them.
+namespace common
+
+/// Bloodspace's own window id. It is not the macOS window id.
+@derive(Copy, Eq, Show)
+pub struct WindowId { pub raw: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum NextPrev { Next, Prev }
+
+@derive(Copy, Eq, Show)
+pub enum DfsNextPrev { DfsNext, DfsPrev }
+
+@derive(Copy, Eq, Show)
+pub enum DirectionOrDfs { Direction(Direction), Dfs(DfsNextPrev) }
+
+@derive(Copy, Eq, Show)
+pub enum Toggle { On, Off, Toggle }
+
+/// `Pattern` holds the source of a case-insensitive regex that is known to compile.
+@derive(Eq, Show)
+pub enum MonitorDescription { SequenceNumber(u64), Main, Secondary, Pattern(str) }
+
+@derive(Eq, Show)
+pub enum MonitorTarget {
+    Direction(Direction)
+    Relative(NextPrev)
+    Patterns(Vec<MonitorDescription>)
+}
+
+@derive(Eq, Show)
+pub enum WorkspaceTarget { Relative(NextPrev), Direct(WorkspaceName) }
+
+/// `Index` is 0-based and can be out of range, also negative, as in AeroSpace.
+@derive(Copy, Eq, Show)
+pub enum MonitorId { Focused, All, Mouse, Index(i64) }
+
+@derive(Eq, Show)
+pub enum WorkspaceFilter { Focused, Visible, Name(WorkspaceName) }
+
+@derive(Copy, Eq, Show)
+pub enum FormatVar {
+    WindowId
+    WindowIdNative
+    WindowIsFullscreen
+    WindowTitle
+    WindowLayout
+    WindowParentContainerLayout
+    WorkspaceName
+    WorkspaceIsFocused
+    WorkspaceIsVisible
+    WorkspaceRootContainerLayout
+    AppBundleId
+    AppName
+    AppPid
+    AppExecPath
+    AppBundlePath
+    MonitorId
+    MonitorAppkitNsscreenScreensId
+    MonitorName
+    MonitorIsMain
+}
+
+/// One piece of a `--format` string.
+@derive(Eq, Show)
+pub enum FormatToken { Literal(str), Var(FormatVar), RightPadding, Newline, Tab }
+
+/// What a list command prints. An empty `format` means the command's default format.
+@derive(Eq, Show)
+pub struct Output {
+    pub format: Vec<FormatToken> = []
+    pub count: bool = false
+    pub json: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Boundaries { Workspace, AllMonitorsOuterFrame }
+
+@derive(Copy, Eq, Show)
+pub enum FocusBoundariesAction { Stop, Fail, WrapAroundTheWorkspace, WrapAroundAllMonitors }
+
+@derive(Copy, Eq, Show)
+pub enum MoveBoundariesAction { Stop, Fail, CreateImplicitContainer }
+
+@derive(Copy, Eq, Show)
+pub enum FocusTarget { Direction(Direction), Window(WindowId), DfsIndex(u32), Dfs(DfsNextPrev) }
+
+@derive(Copy, Eq, Show)
+pub enum LayoutDescription {
+    Accordion
+    Tiles
+    Horizontal
+    Vertical
+    HAccordion
+    VAccordion
+    HTiles
+    VTiles
+    Tiling
+    Floating
+}
+
+@derive(Copy, Eq, Show)
+pub enum MouseTarget { MonitorLazyCenter, MonitorForceCenter, WindowLazyCenter, WindowForceCenter }
+
+@derive(Copy, Eq, Show)
+pub enum ResizeDimension { Width, Height, Smart, SmartOpposite }
+
+@derive(Copy, Eq, Show)
+pub enum ResizeUnits { Set(u64), Add(u64), Subtract(u64) }
+
+@derive(Copy, Eq, Show)
+pub enum CallbackKind { OnWindowDetected, OnFocusChanged, OnFocusedMonitorChanged }
+
+@derive(Copy, Eq, Show)
+pub enum SplitArg { Horizontal, Vertical, Opposite }
+
+@derive(Copy, Eq, Show)
+pub enum EventType {
+    FocusChanged
+    FocusedMonitorChanged
+    FocusedWorkspaceChanged
+    ModeChanged
+    WindowDetected
+    BindingTriggered
+}
+
+@derive(Copy, Eq, Show)
+pub enum TestOperator { Equals, MatchesRegex }
+
+@derive(Copy, Eq, Show)
+pub enum VolumeAction { Up, Down, MuteToggle, MuteOn, MuteOff, Set(u8) }
+
+@derive(Eq, Show)
+pub enum ConfigQuery { Get { key: str, json: bool, keys: bool }, MajorKeys, AllKeys, ConfigPath }
+
+@derive(Copy, Eq, Show)
+pub struct FocusArgs {
+    pub target: FocusTarget
+    pub boundaries: Boundaries = .Workspace
+    pub action: FocusBoundariesAction = .Stop
+    pub fail_if_fullscreen: bool = false
+    pub fail_if_macos_native_fullscreen: bool = false
+    pub floating_as_tiling: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub struct MoveArgs {
+    pub direction: Direction
+    pub boundaries: Boundaries = .Workspace
+    pub action: MoveBoundariesAction = .CreateImplicitContainer
+    pub fail_if_fullscreen: bool = false
+    pub fail_if_macos_native_fullscreen: bool = false
+}
+
+@derive(Eq, Show)
+pub struct LayoutArgs {
+    pub toggle_between: Vec<LayoutDescription>
+    pub root: bool = false
+    pub fail_if_noop: bool = false
+    pub for_next_detected_window: bool = false
+}
+
+@derive(Eq, Show)
+pub struct WindowFilter {
+    pub monitors: Vec<MonitorId> = []
+    pub focused: bool = false
+    pub workspaces: Vec<WorkspaceFilter> = []
+    pub pid: Option<i32> = .None
+    pub app_bundle_id: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct WorkspaceListFilter {
+    pub monitors: Vec<MonitorId> = []
+    pub visible: Option<bool> = .None
+    pub empty: Option<bool> = .None
+}
+
+@derive(Eq, Show)
+pub struct TestArgs { pub lhs: FormatVar, pub operator: TestOperator, pub rhs: str }
+
+@derive(Eq, Show)
+pub enum CmdArgs {
+    BalanceSizes
+    Close { quit_if_last_window: bool }
+    CloseAllWindowsButCurrent { quit_if_last_window: bool }
+    Config(ConfigQuery)
+    DebugWindows
+    Echo { args: Vec<Vec<FormatToken>>, to_stderr: bool }
+    Enable { target: Toggle, fail_if_noop: bool }
+    Eval { expr: str }
+    ExecAndForget { script: str }
+    False
+    FlattenWorkspaceTree
+    Focus(FocusArgs)
+    FocusBackAndForth
+    FocusMonitor { target: MonitorTarget, wrap_around: bool }
+    Fullscreen { toggle: Toggle, no_outer_gaps: bool, fail_if_noop: bool }
+    JoinWith { direction: Direction }
+    Layout(LayoutArgs)
+    ListApps { macos_hidden: Option<bool>, output: Output }
+    ListExecEnvVars
+    ListModes { current: bool, count: bool, json: bool }
+    ListMonitors { focused: Option<bool>, mouse: Option<bool>, output: Output }
+    ListWindows { filter: WindowFilter, output: Output }
+    ListWorkspaces { filter: WorkspaceListFilter, output: Output }
+    MacosNativeFullscreen { toggle: Toggle, fail_if_noop: bool }
+    MacosNativeMinimize
+    Mode { target: str }
+    Move(MoveArgs)
+    MoveMouse { target: MouseTarget, fail_if_noop: bool }
+    MoveNodeToMonitor {
+        target: MonitorTarget
+        wrap_around: bool
+        focus_follows_window: bool
+        fail_if_noop: bool
+    }
+    MoveNodeToWorkspace {
+        target: WorkspaceTarget
+        wrap_around: bool
+        focus_follows_window: bool
+        fail_if_noop: bool
+    }
+    MoveWorkspaceToMonitor { target: MonitorTarget, wrap_around: bool }
+    QuitServer
+    ReloadConfig { no_gui: bool, dry_run: bool, warnings_as_errors: bool }
+    Resize { dimension: ResizeDimension, units: ResizeUnits }
+    RunCallback { callback: CallbackKind, for_every_window: bool }
+    Split { arg: SplitArg }
+    Subscribe { events: Vec<EventType>, send_initial: bool }
+    SummonWorkspace { target: WorkspaceName, fail_if_noop: bool }
+    Swap { target: DirectionOrDfs, swap_focus: bool, wrap_around: bool }
+    Test(TestArgs)
+    TestNot(TestArgs)
+    TriggerBinding { mode: str, binding: str }
+    True
+    Volume { action: VolumeAction, gui: bool }
+    Workspace {
+        target: WorkspaceTarget
+        auto_back_and_forth: bool
+        wrap_around: bool
+        fail_if_noop: bool
+    }
+    WorkspaceBackAndForth
+}
+
+/// A parsed command with the options that several commands share.
+@derive(Eq, Show)
+pub struct Cmd {
+    pub args: CmdArgs
+    /// `--window-id`. For `focus` it is the target instead, and this is `.None`.
+    pub window_id: Option<WindowId> = .None
+    /// `--workspace`, where it picks the workspace to act on.
+    pub workspace: Option<WorkspaceName> = .None
+    /// `--stdin` is `.Some(true)` and `--no-stdin` is `.Some(false)`.
+    pub stdin: Option<bool> = .None
+    /// The arguments as written, for printing the command back.
+    pub raw: Vec<str> = []
+}
+
+pub const EXIT_OK: i32 = 0
+/// The condition of `test`, `test-not` or `false` does not hold.
+pub const EXIT_FALSE: i32 = 1
+pub const EXIT_FAIL: i32 = 2
+
+/// The outcome of parsing. `Help` is for `-h` and `--help`.
+@derive(Eq, Show)
+pub enum Parsed { Cmd(Cmd), Help(str), Failure { message: str, exit_code: i32 } }

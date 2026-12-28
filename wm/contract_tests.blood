@@ -1,0 +1,29 @@
+namespace wm.tests
+
+test "the fake reports windows, hung apps and cancelled reads" {
+    provide { wm.FakeMac } {
+        let at = wm.NativeWindow { pid: 5, id: 70 }
+        wm.FakeCtl.add_window(wm.FakeWindow { at, title: "Notes" })
+        assert wm.Mac.read([.Title(at)], .Cancellable) == .Some([.Title("Notes")])
+        wm.Mac.set_frame(at, wm.FrameChange {
+            top_left: .Some(common.Point { x: 9.0, y: 8.0 })
+            size: .None
+        })
+        assert wm.FakeCtl.frame(at)
+            == .Some(common.Rect { x: 9.0, y: 8.0, width: 400.0, height: 300.0 })
+        wm.FakeCtl.set_hung(5, true)
+        assert wm.Mac.read([.Title(at)], .Cancellable) == .Some([.Timeout])
+        wm.FakeCtl.set_interrupt(true)
+        assert wm.Mac.read([.Title(at)], .Cancellable) == .None
+        assert wm.Mac.read([.Title(at)], .Uninterrupted) == .Some([.Timeout])
+    }
+}
+
+test "every command goes through the dispatcher" {
+    provide { wm.FakeMac } {
+        let w = wm.World.new()
+        let io = wm.CmdIo {}
+        let code = wm.run_command(mut w, common.Cmd { args: .QuitServer }, wm.CmdEnv {}, mut io)
+        assert code == common.EXIT_FAIL || w.quit_requested
+    }
+}

@@ -1,0 +1,7 @@
+/// The `macos-native-fullscreen` command.
+namespace wm
+
+pub fn run_macos_native_fullscreen(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
+    let _ = (w.enabled, cmd.stdin, env.window)
+    io.fail("macos-native-fullscreen: not implemented yet")
+}

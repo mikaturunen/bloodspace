@@ -1,0 +1,7 @@
+/// The `balance-sizes` command.
+namespace wm
+
+pub fn run_balance_sizes(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
+    let _ = (w.enabled, cmd.stdin, env.window)
+    io.fail("balance-sizes: not implemented yet")
+}

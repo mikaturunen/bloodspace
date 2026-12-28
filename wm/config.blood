@@ -1,0 +1,79 @@
+/// The parsed config with its defaults. This is a shared contract: the parser fills it in.
+namespace wm
+
+/// A value that can differ per monitor. The first matching rule wins.
+@derive(Eq, Show)
+pub struct PerMonitor<T> { pub rules: Vec<(common.MonitorDescription, T)> = [], pub default: T }
+
+@derive(Eq, Show)
+pub struct Gaps {
+    pub inner_horizontal: PerMonitor<i64> = PerMonitor { default: 0 }
+    pub inner_vertical: PerMonitor<i64> = PerMonitor { default: 0 }
+    pub outer_left: PerMonitor<i64> = PerMonitor { default: 0 }
+    pub outer_bottom: PerMonitor<i64> = PerMonitor { default: 0 }
+    pub outer_top: PerMonitor<i64> = PerMonitor { default: 0 }
+    pub outer_right: PerMonitor<i64> = PerMonitor { default: 0 }
+}
+
+@derive(Eq, Show)
+pub struct HotkeyBinding {
+    pub hotkey: Hotkey
+    pub commands: Shell<common.Cmd>
+    /// `alt-h` with the physical key, which identifies the binding.
+    pub key_code_text: str
+    /// The text in the config, for events and `config --get`.
+    pub notation: str
+}
+
+@derive(Eq, Show)
+pub struct Mode { pub bindings: Vec<HotkeyBinding> = [] }
+
+/// The regexes are case-insensitive and known to compile.
+@derive(Eq, Show)
+pub struct WindowMatcher {
+    pub app_id: Option<str> = .None
+    pub app_name_regex: Option<str> = .None
+    pub window_title_regex: Option<str> = .None
+    pub workspace: Option<str> = .None
+    pub during_startup: Option<bool> = .None
+}
+
+@derive(Eq, Show)
+pub enum DetectedCondition { Command(Shell<common.Cmd>), Fields(WindowMatcher) }
+
+@derive(Eq, Show)
+pub struct WindowDetectedCallback {
+    pub condition: DetectedCondition
+    pub check_further_callbacks: bool = false
+    pub run: Shell<common.Cmd>
+}
+
+@derive(Copy, Eq, Show)
+pub enum RootOrientation { Horizontal, Vertical, Auto }
+
+pub struct Config {
+    pub version: u8 = 1
+    pub after_startup: Shell<common.Cmd> = .Empty
+    pub flatten_containers: bool = true
+    pub opposite_orientation_for_nested: bool = true
+    pub root_layout: Layout = .Tiles
+    pub root_orientation: RootOrientation = .Auto
+    pub experimental_native_tabs: bool = false
+    pub start_at_login: bool = false
+    pub auto_reload: bool = false
+    pub unhide_hidden_apps: bool = false
+    pub accordion_padding: i64 = 30
+    /// In the order of the config, without duplicates.
+    pub persistent_workspaces: Vec<str> = []
+    pub exec_on_workspace_change: Vec<str> = []
+    /// The full environment for child processes, after inheritance and overrides.
+    pub exec_env: Map<str, str> = Map.new()
+    pub focus_follows_mouse: bool = false
+    pub on_focus_changed: Shell<common.Cmd> = .Empty
+    pub on_focused_monitor_changed: Shell<common.Cmd> = .Empty
+    pub on_mode_changed: Shell<common.Cmd> = .Empty
+    pub on_window_detected: Vec<WindowDetectedCallback> = []
+    pub gaps: Gaps = Gaps {}
+    pub workspace_monitors: Map<str, Vec<common.MonitorDescription>> = Map.new()
+    pub modes: Map<str, Mode> = Map.new()
+}

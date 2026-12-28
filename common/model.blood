@@ -1,0 +1,61 @@
+/// Enums that appear in commands and in the config. `raw` is the text that users write.
+namespace common
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Left, Down, Up, Right }
+
+pub fn Direction.all() -> Vec<Direction> { [.Left, .Down, .Up, .Right] }
+pub fn Direction.raw(d: Direction) -> str {
+    match d { .Left => "left", .Down => "down", .Up => "up", .Right => "right" }
+}
+pub fn Direction.orientation(d: Direction) -> Orientation {
+    match d { .Up | .Down => .V, .Left | .Right => .H }
+}
+pub fn Direction.is_positive(d: Direction) -> bool { d is .Down | .Right }
+pub fn Direction.opposite(d: Direction) -> Direction {
+    match d { .Left => .Right, .Down => .Up, .Up => .Down, .Right => .Left }
+}
+pub fn Direction.focus_offset(d: Direction) -> i64 { if d.is_positive() { 1 } else { -1 } }
+pub fn Direction.insertion_offset(d: Direction) -> u64 { if d.is_positive() { 1 } else { 0 } }
+
+/// Finds the case whose text is `s`. The error lists the texts in order.
+pub fn parse_raw<T: std.Clone>(s: str, cases: Vec<T>, raw: T -> str) -> Result<T, str> {
+    let texts: Vec<str> = []
+    for c in cases {
+        let text = raw(c)
+        if text == s { return .Ok(c.clone()) }
+        texts.push(text)
+    }
+    .Err("Can't parse '$s'.\nPossible values: ${union_literal(texts)}")
+}
+
+/// `(left|down|up|right)`
+pub fn union_literal(texts: Vec<str>) -> str { "(${std.text.join(texts, "|")})" }
+
+/// A workspace name that passed the rules in `WorkspaceName.parse`.
+@derive(Eq, Show)
+pub struct WorkspaceName { priv text: str }
+
+pub fn WorkspaceName.raw(n: WorkspaceName) -> str { n.text.clone() }
+
+const RESERVED: [str; 21] = [
+    "focused", "non-focused", "visible", "invisible", "non-visible", "active", "non-active",
+    "inactive", "back-and-forth", "back_and_forth", "previous", "prev", "next", "monitor",
+    "workspace", "monitors", "workspaces", "all", "none", "mouse", "target",
+]
+
+pub fn WorkspaceName.parse(s: str) -> Result<WorkspaceName, str> {
+    if s == "" { return .Err("Empty workspace name is forbidden") }
+    for r in RESERVED { if s == r { return .Err("'$s' is a reserved workspace name") } }
+    if s.contains(",") { return .Err("Workspace names are not allowed to contain comma") }
+    if s.starts_with("_") {
+        return .Err("Workspace names starting with underscore are reserved for future use")
+    }
+    if s.starts_with("-") { return .Err("Workspace names starting with dash are disallowed") }
+    for c in s.chars() {
+        if std.text.is_whitespace(c) {
+            return .Err("Whitespace characters are forbidden in workspace names")
+        }
+    }
+    .Ok(WorkspaceName { text: s.clone() })
+}

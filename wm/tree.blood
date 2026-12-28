@@ -1,0 +1,271 @@
+/// The window tree. Nodes live in one arena and refer to each other by `NodeId`.
+///
+/// Monitor > Workspaces > Workspace > (Tiling, Floating, Fullscreen, HiddenApps) > Window.
+/// `Minimized` and `Popup` are global containers without a parent.
+namespace wm
+
+/// `gen` detects ids of removed nodes whose slot was used again.
+@derive(Copy, Eq, Show)
+pub struct NodeId { pub idx: u32, pub gen: u32 }
+
+@derive(Copy, Eq, Show)
+pub enum NodeKind {
+    Monitor
+    Workspaces
+    Workspace
+    Tiling
+    Window
+    Floating
+    Fullscreen
+    HiddenApps
+    Minimized
+    Popup
+}
+
+@derive(Copy, Eq, Show)
+pub enum Layout { Tiles, Accordion }
+
+/// Dead windows are closed or behind the lock screen. Invisible ones are on another macOS Space or
+/// are background tabs, and are never cleaned up.
+@derive(Copy, Eq, Show)
+pub enum WindowStatus { Dead, Invisible, Alive }
+
+/// `MustBeFlattened` has one inhabited child but can't be removed because of its other children.
+/// Commands look through it.
+@derive(Copy, Eq, Show)
+pub enum ContainerStatus { DeadOrInvisible, MustBeFlattened, Alive }
+
+@derive(Copy, Eq, Show)
+pub enum LayoutReason { Standard, Macos { prev_parent: NodeKind } }
+
+@derive(Copy, Eq, Show)
+pub struct TilingData {
+    pub orientation: common.Orientation = .H
+    pub layout: Layout = .Tiles
+    pub status: ContainerStatus = .Alive
+}
+
+@derive(Copy, Eq, Show)
+pub struct WindowData {
+    pub id: common.WindowId = common.WindowId { raw: 0 }
+    pub pid: i32 = 0
+    pub last_floating_size: Option<common.Size> = .None
+    pub fullscreen: bool = false
+    pub no_outer_gaps_in_fullscreen: bool = false
+    pub layout_reason: LayoutReason = .Standard
+    pub status: WindowStatus = .Alive
+}
+
+/// Only the data that belongs to `kind` is meaningful. The fields are flat because Blood can't
+/// change a value through a `match`.
+pub struct Node {
+    pub kind: NodeKind
+    pub parent: Option<NodeId> = .None
+    pub children: Vec<NodeId> = []
+    /// Children, most recently used first.
+    pub mru: Vec<NodeId> = []
+    pub weight: f64 = 1.0
+    /// The last layout as if inner gaps were 0.
+    pub virtual_rect: Option<common.Rect> = .None
+    /// The last layout with the real inner gaps.
+    pub physical_rect: Option<common.Rect> = .None
+    pub tiling: TilingData = TilingData {}
+    pub window: WindowData = WindowData {}
+    pub name: str = ""
+    /// Workspace: the monitor's visible area without the outer gaps. It is the weight of the root.
+    pub area: common.Size = common.Size { width: 0.0, height: 0.0 }
+}
+
+priv struct Slot { gen: u32, live: bool, node: Node }
+
+pub struct Tree { priv slots: Vec<Slot>, priv free: Vec<u32> }
+
+/// `Auto` is the average weight of the siblings.
+@derive(Copy, Eq, Show)
+pub enum Weight { Auto, Of(f64) }
+
+@derive(Copy, Eq, Show)
+pub enum Place { Last, At(u64) }
+
+/// Where a node was before it was unbound.
+@derive(Copy, Eq, Show)
+pub struct Binding { pub parent: NodeId, pub weight: f64, pub index: u64 }
+
+pub fn Tree.new() -> Tree { Tree { slots: [], free: [] } }
+
+/// Adds a node without a parent.
+pub fn Tree.add(mut t: Tree, move node: Node) -> NodeId {
+    if (try t.free.pop()).ok() is .Some(idx) {
+        let i = idx.to_u64()
+        t.slots[i].gen += 1
+        t.slots[i].live = true
+        t.slots[i].node = node
+        return NodeId { idx, gen: t.slots[i].gen }
+    }
+    let idx = t.slots.len().to_u32()
+    t.slots.push(Slot { gen: 0, live: true, node })
+    NodeId { idx, gen: 0 }
+}
+
+pub fn Tree.has(t: Tree, id: NodeId) -> bool {
+    let i = id.idx.to_u64()
+    i < t.slots.len() && t.slots[i].live && t.slots[i].gen == id.gen
+}
+
+priv fn Tree.index(t: Tree, id: NodeId) -> u64 {
+    assert t.has(id)
+    id.idx.to_u64()
+}
+
+/// Reads a node. A removed id is a bug and traps.
+pub fn Tree.at(t: Tree, id: NodeId) -> view Node { t.slots[t.index(id)].node }
+
+/// Changes a node's data. Use `bind` and `unbind` for `parent`, `children` and `mru`.
+pub fn Tree.edit(mut t: Tree, id: NodeId, change: (mut Node) -> ()) {
+    let i = t.index(id)
+    change(mut t.slots[i].node)
+}
+
+/// Unbinds `id` and frees it with everything under it.
+pub fn Tree.remove(mut t: Tree, id: NodeId) {
+    let _ = t.unbind(id)
+    t.free_all(id)
+}
+
+priv fn Tree.free_all(mut t: Tree, id: NodeId) {
+    let i = t.index(id)
+    let kids = t.slots[i].node.children.clone()
+    for k in kids { t.free_all(k) }
+    t.slots[i].live = false
+    t.slots[i].node = Node { kind: .Window }
+    t.free.push(id.idx)
+}
+
+/// Which nodes can be directly inside which.
+pub fn can_contain(parent: NodeKind, child: NodeKind) -> bool {
+    match parent {
+        .Monitor => child is .Workspaces,
+        .Workspaces => child is .Workspace,
+        .Workspace => child is .Tiling | .Floating | .Fullscreen | .HiddenApps,
+        .Tiling => child is .Tiling | .Window,
+        .Floating | .Fullscreen | .HiddenApps | .Minimized | .Popup => child is .Window,
+        .Window => false,
+    }
+}
+
+/// Moves `id` under `parent` and makes it the most recent child, all the way up. Returns where it
+/// was before. As in AeroSpace, `place` counts after `id` left its old position.
+pub fn Tree.bind(mut t: Tree, id: NodeId, parent: NodeId, weight: Weight, place: Place)
+    -> Option<Binding> {
+    let child_kind = t.at(id).kind
+    let parent_kind = t.at(parent).kind
+    assert can_contain(parent_kind, child_kind)
+    let old = t.unbind(id)
+    let value = match weight { .Of(w) => w, .Auto => t.auto_weight(parent) }
+    let c = t.index(id)
+    let p = t.index(parent)
+    t.slots[c].node.weight = value
+    t.slots[c].node.parent = .Some(parent)
+    let at = match place { .Last => t.slots[p].node.children.len(), .At(i) => i }
+    insert_id(mut t.slots[p].node.children, at, id)
+    t.mark_recent(id)
+    old
+}
+
+pub fn Tree.unbind(mut t: Tree, id: NodeId) -> Option<Binding> {
+    let c = t.index(id)
+    let parent = t.slots[c].node.parent?
+    let p = t.index(parent)
+    assert t.slots[p].node.children.contains(id)
+    let index = t.slots[p].node.children.index_of(id) ?? 0
+    let _ = t.slots[p].node.children.try_remove(index)
+    t.forget_recent(p, id)
+    t.slots[c].node.parent = .None
+    .Some(Binding { parent, weight: t.slots[c].node.weight, index })
+}
+
+priv fn Tree.auto_weight(t: Tree, parent: NodeId) -> f64 {
+    if !(t.at(parent).kind is .Tiling) { return 1.0 }
+    let inhabited = t.inhabited_children(parent)
+    let siblings = if inhabited.is_empty() { t.at(parent).children.clone() } else { inhabited }
+    if siblings.is_empty() { return 1.0 }
+    let sum = 0.0
+    for s in siblings { sum += t.at(s).weight }
+    sum / siblings.len().to_f64()
+}
+
+/// An index past the end is a bug and traps.
+priv fn insert_id(mut ids: Vec<NodeId>, at: u64, id: NodeId) {
+    try { ids.insert(at, id)? } catch { std.NotFound { .. } => { assert at <= ids.len() } }
+}
+
+priv fn Tree.forget_recent(mut t: Tree, p: u64, id: NodeId) {
+    let i = t.slots[p].node.mru.index_of(id) ?? { return }
+    let _ = t.slots[p].node.mru.try_remove(i)
+}
+
+/// Makes `id` the most recent child of its parent, and so on up to the root.
+pub fn Tree.mark_recent(mut t: Tree, id: NodeId) {
+    let node = id
+    while t.at(node).parent is .Some(parent) {
+        let p = t.index(parent)
+        t.forget_recent(p, node)
+        insert_id(mut t.slots[p].node.mru, 0, node)
+        node = parent
+    }
+}
+
+pub fn Tree.is_inhabited(t: Tree, id: NodeId) -> bool {
+    let n = t.at(id)
+    let kind = n.kind
+    assert kind is .Window | .Tiling
+    if kind is .Window { n.window.status is .Alive } else { !(n.tiling.status is .DeadOrInvisible) }
+}
+
+pub fn Tree.inhabited_children(t: Tree, id: NodeId) -> Vec<NodeId> {
+    t.at(id).children.filter { c => t.is_inhabited(c) }
+}
+
+pub fn Tree.most_recent_inhabited_child(t: Tree, id: NodeId) -> Option<NodeId> {
+    for c in t.at(id).mru { if t.is_inhabited(c) { return .Some(c) } }
+    .None
+}
+
+/// All windows under `id`, or `id` itself, in tree order.
+pub fn Tree.windows(t: Tree, id: NodeId) -> Vec<NodeId> {
+    let out: Vec<NodeId> = []
+    t.collect_windows(id, mut out)
+    out
+}
+
+priv fn Tree.collect_windows(t: Tree, id: NodeId, mut out: Vec<NodeId>) {
+    if t.at(id).kind is .Window { out.push(id) }
+    for c in t.at(id).children { t.collect_windows(c, mut out) }
+}
+
+pub fn Tree.most_recent_window(t: Tree, id: NodeId) -> Option<NodeId> {
+    if t.at(id).kind is .Window { return .Some(id) }
+    for c in t.at(id).mru { if t.most_recent_window(c) is .Some(w) { return .Some(w) } }
+    .None
+}
+
+/// The first problem found in the links between nodes, for tests and debugging.
+pub fn Tree.broken(t: Tree) -> Option<str> {
+    for i in 0..t.slots.len() {
+        if !t.slots[i].live { continue }
+        let id = NodeId { idx: i.to_u32(), gen: t.slots[i].gen }
+        let n = t.at(id)
+        if n.children.len() != n.mru.len() { return .Some("$id: children and mru differ in size") }
+        for c in n.children {
+            if !t.has(c) { return .Some("$id has a removed child $c") }
+            if t.at(c).parent != .Some(id) { return .Some("$c doesn't point back to $id") }
+            if !n.mru.contains(c) { return .Some("$c is missing in the mru of $id") }
+            if !can_contain(n.kind, t.at(c).kind) { return .Some("$id can't contain $c") }
+        }
+        if n.parent is .Some(p) {
+            if !t.has(p) { return .Some("$id has a removed parent") }
+            if !t.at(p).children.contains(id) { return .Some("$p doesn't list $id") }
+        }
+    }
+    .None
+}
