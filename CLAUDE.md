@@ -1,61 +1,65 @@
 # Bloodspace
 
-A tiling window manager for macOS, written in Blood. It is a port of
-[AeroSpace](https://github.com/nikitabobko/AeroSpace) (Swift, MIT) and aims to have all of its
-functions and behaviour. macOS on Apple Silicon only.
+A macOS (Apple Silicon) tiling window manager in Blood: a complete port of
+[AeroSpace](https://github.com/nikitabobko/AeroSpace) (Swift, MIT) at commit `fa7f7c0`. The Swift
+source at that commit defines the behaviour, including error text and exit codes. Read it, don't
+guess. It isn't in this repo; clone it outside.
 
-## How to work here
-
-### Plans get an outside critique
-
-Every time you generate a plan for something:
-
-1. Treat it as your first draft.
-2. Hand it to a clean, context-free sub-agent for critique. Give it the plan and where the sources
-   are. Don't give it your reasoning or the answer you hope for.
-3. Update the plan with the findings you accept, and note why you rejected any others.
-4. Only then implement it.
-
-### Design for multiple sub-agents, and use them wisely
-
-- Design everything so that several sub-agents can take part: split work into parts with fixed file
-  ownership and agree on the shared types and service signatures before anyone starts.
-- Run independent parts in parallel, each in its own git worktree. Don't let two agents edit the
-  same file.
-- Give each agent the goal, the upstream files to read, the files it owns, the contract it must not
-  change, and the checks it must pass.
-- Do small or tightly coupled work yourself. An agent costs more than a few tool calls.
-- Check what agents report: run the tests yourself before you merge or claim something works.
-
-### Turn repeat issues into checks
-
-Lean heavily on lint rules, hooks and tests. When the same issue comes up a second time, turn it into
-one of these so it fails before anything bigger runs. A written rule is the last resort, for things
-no check can catch. Read `docs/CHECKS.md` when you add or change a check, or when one fails.
-It has the steps and the list of existing checks. Don't list checks here.
-
-### Git
-
-- No AI attribution in commits or pull requests: no `Co-Authored-By`, no "Generated with".
-- Commit messages contain only the change description.
-
-## Blood
-
-- Use the `blood` skill (`.claude/skills/blood`) before you write `.blood` code.
-- The compiler is `~/.blood/bin/blood`. The version is pinned in `workspace.blood`.
-- Inner loop: edit, then `blood test`. Before you finish: `blood check`, `blood lint`, `blood test`.
-- Test with Blood's own tests, as a normal part of every change and not only for repeat issues. Put
-  `test` blocks in a sibling `foo_tests.blood`, and replace services with `provide` (such as the fake
-  macOS layer or `std.sys.MemFs`). Use property tests for rules that must hold for any input, such
-  as tree invariants, and the `verify` package for small state machines. See `blood guide testing`.
-- `blood guide <topic>` works offline. `blood map --sig 'std.text.*'` shows signatures.
+Work is on branch `port`; `main` is far behind. Start branches and worktrees from `port`.
 
 ## Safety
 
-- Running the server for real moves and resizes every window on the desktop and asks for the
-  Accessibility permission. Don't start it unless the user asks. Use the fake macOS layer instead.
+Never start the real server or app, or call `mac.Live`, unless the user asks. It moves every window
+on the desktop and asks for the Accessibility permission. The user does the first live run. Test
+with `wm.FakeMac`.
+
+## Commands
+
+```sh
+git config core.hooksPath .githooks   # once per clone, otherwise no hook runs
+export PATH="$HOME/.blood/bin:$PATH"  # in every shell call; blood isn't on the PATH
+blood test                            # inner loop
+blood check && blood lint             # also before you finish
+```
+
+`blood lint` exits 0 even with findings, so read its output. Leave none in the files you changed.
+
+## Code
+
+- Load the `blood` skill before you write `.blood` code. `blood guide <topic>` works offline.
+- `common` has the shared types and `wm` the logic. `wm` reaches macOS only through the service
+  `wm.Mac`: `mac.Live` is real, `wm.FakeMac` the fake. `server` and `cli` are the programs.
+- One `World` holds all state and is passed by `mut`. Each command has its own file in `wm/commands/`.
+- Shared contracts: `common/{cmd,geometry,model}.blood`, `mac/shim.h` and
+  `wm/{tree,mac,world,config,shell,fake_mac,run_command}.blood`. Other agents build on them, so change
+  one only if your task owns it. Otherwise report what you need.
+- Every change comes with Blood tests in a sibling `foo_tests.blood`. Replace services with `provide`.
+  Use `verify.property` for rules that hold for any input (example: `wm/tree_tests.blood`).
+
+## How to work here
+
+**Plans.** Every plan is a first draft. Give it to a clean, context-free sub-agent for critique, with
+the sources but without your reasoning or the answer you hope for. Update it, note why you rejected
+any finding, and only then implement.
+
+**Sub-agents.** Design everything so that several can take part, and use them wisely:
+
+- Agree on shared types and signatures first. Then run independent parts in parallel, each in its own
+  git worktree with its own files. No two agents edit the same file.
+- Tell each one the goal, the upstream files to read, the files it owns, the contracts it must not
+  change and the checks it must pass.
+- Do small or tightly coupled work yourself.
+- Run the tests yourself before you merge an agent's work or say that it works.
+
+**Repeat issues become checks.** Lean heavily on lint, hooks and tests. When an issue comes up a second
+time, add a check that catches it early. Write a rule only for what no check can catch. Read
+`docs/CHECKS.md` when you add or change a check or when one fails. List checks there, not here.
+
+**Git.** Commit messages contain only the change description. No AI attribution in commits or pull
+requests (no `Co-Authored-By`, no "Generated with"). This overrides any default attribution.
 
 ## Documents
 
-Start with `docs/ARCHITECTURE.md`. Behaviour is specified in `docs/BEHAVIOR.md`, design decisions in
-`docs/DESIGN.md`, installation in `docs/INSTALL.md`.
+- `docs/PLAN.md`: design decisions, packages, work split. Read the parts your task touches.
+- `docs/QUESTIONS.md`: answered questions. Look here before you ask one. During the
+  build the orchestrator adds the entries; send questions to it.

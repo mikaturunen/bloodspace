@@ -1,8 +1,25 @@
 #!/bin/sh
-# Rejects commits that don't typecheck. See docs/CHECKS.md.
-git diff --cached --name-only | grep -qE '\.blood$' || exit 0
+# Rejects commits that don't typecheck or whose CLAUDE.md names a missing file. See docs/CHECKS.md.
+# Checks a copy of what is staged, not the files on disk.
+changed=$(git diff --cached --name-only)
+echo "$changed" | grep -qE '\.blood$|^package\.lock$|^CLAUDE\.md$|^docs/' || exit 0
+dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$dir"' EXIT
+git checkout-index -a --prefix="$dir/" || exit 1
+cd "$dir" || exit 1
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+
+missing=$(grep -oE '(docs|tools|\.githooks)/[A-Za-z0-9_./-]*[A-Za-z0-9_]' CLAUDE.md | sort -u |
+  while read -r f; do [ -e "$f" ] || echo "  $f"; done)
+if [ -n "$missing" ]; then
+  echo "pre-commit: CLAUDE.md names files that aren't in the commit. Add them or fix the path:" >&2
+  echo "$missing" >&2
+  exit 1
+fi
+
+echo "$changed" | grep -qE '\.blood$|^package\.lock$' || exit 0
 export PATH="$HOME/.blood/bin:$PATH"
 out=$(blood check 2>&1) && exit 0
-echo "pre-commit: blood check fails. Fix it before you commit:" >&2
+echo "pre-commit: blood check fails on what is staged. Fix it before you commit:" >&2
 echo "$out" | head -30 >&2
 exit 1

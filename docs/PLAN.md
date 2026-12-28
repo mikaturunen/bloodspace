@@ -1,7 +1,8 @@
 # Implementation plan
 
-Status: **draft 2**. A context-free reviewer critiqued draft 1; all 15 findings were accepted (see
-"Critique log"), and a prototype settled the trap-recovery question (design item 8).
+Status: **in progress**. A context-free reviewer critiqued draft 1, all 15 findings were accepted (see
+"Critique log"), and a prototype settled the trap-recovery question (design item 8). Phase 0 is done
+and phase 1 is running. `git log` shows what is merged.
 
 ## Goal
 
@@ -78,7 +79,7 @@ deliberate difference.
     to a socket.
 12. **Child processes** start detached with a custom environment and are reaped, so no zombies remain.
 13. **Decisions in Blood, mechanics in the shim.** Window heuristics run on an `AxSnapshot` with nested
-    button attributes and the app's focused window, tested against the 132 upstream `axDumps`. These
+    button attributes and the app's focused window, tested against the 139 upstream `axDumps`. These
     are JSON5, which `std.json` rejects, so they need a small reader or a conversion step.
 
 ## Naming
@@ -88,6 +89,20 @@ Binary `bloodspace`, app `Bloodspace.app`, bundle id `bloodspace`, socket
 `$XDG_CONFIG_HOME/bloodspace/bloodspace.toml`, then the two AeroSpace paths so existing users keep
 their config. Child processes get `BLOODSPACE_*` variables and the `AEROSPACE_*` names as aliases.
 
+## Porting rules
+
+- Keep upstream's order of effects, edge cases, error text and exit codes. A difference needs a reason
+  and a row in `docs/CONFORMANCE.md`.
+- In text for users and in help, `AeroSpace` and `aerospace` become `Bloodspace` and `bloodspace`.
+  Config keys and values from AeroSpace keep working. Where a key contains the old name, such as
+  `if.during-aerospace-startup`, the new spelling works too.
+- Name functions after upstream, in snake_case, so both sources can be read side by side.
+- Upstream's async code becomes run-to-completion code. A cancellable read is `Mac.read` with
+  `.Cancellable`, which gives `.None` when it was cancelled.
+- Port upstream tests under recognisable names, and add our own.
+- Code copied or closely ported from any project other than AeroSpace is reported to the orchestrator,
+  because its notice has to be handled in `LICENSE`.
+
 ## Work split
 
 | Phase | Work | Runs in parallel |
@@ -96,15 +111,19 @@ their config. Child processes get `BLOODSPACE_*` variables and the `AEROSPACE_*`
 | 1a | `common`: argument parsers, help text, protocol | yes |
 | 1b | `wm` shell, config parser, key maps | yes |
 | 1c | `wm` tree, monitors (`rearrangeMonitors`), focus, layout, frozen and persisted world | yes |
-| 1d | `mac` AX shim, live layer, window heuristics | yes |
+| 1d | `mac` AX shim and live layer | yes |
 | 1e | `mac` native UI (see the checklist) | yes |
+| 1f | `wm` window type heuristics, tested against the upstream dumps | yes |
 | 2 | `wm` sessions: refresh, normalisation, closed-windows cache, window detection, focus callbacks | no, needs 1b and 1c |
 | 3a | tree-changing commands | yes |
 | 3b | query commands, format, JSON output, remaining commands | yes |
 | 3c | `server`, `server_fake` and `cli` | yes |
 | 3d | app bundle, install script, shell completion, user docs | yes |
-| 4 | integration, independent conformance review against the Swift source, fixes | mixed |
-| 5 | user documentation (below), written once the app is built | yes |
+| 4a | integration: merge, full checks, end-to-end test (orchestrator) | no |
+| 4b | independent conformance review against the Swift source, writes `docs/CONFORMANCE.md` | no |
+| 4c | fixes for every `open` row in it | yes |
+| 5a | user documents (below), written once the app is built | yes |
+| 5b | developer documents and `README.md` (below) | yes, with 5a |
 
 ### User documentation
 
@@ -119,6 +138,16 @@ Written after the build works, so every command, path and default is checked aga
 
 The install and removal steps are tested by running them: after removal, a check looks for leftovers.
 Tests compare the documented commands and config keys with the ones the parsers accept.
+
+### Developer documentation
+
+| Document | Contents | Owner |
+|---|---|---|
+| `docs/CONFORMANCE.md` | One row per upstream file and behaviour: our file, and `same`, `deliberate difference` with the reason, or `open` | 4b reviewer; 4c updates the rows it fixes |
+| `docs/ARCHITECTURE.md` | Where to start: packages, threads, how an event becomes a window move | 5b |
+| `docs/DESIGN.md` | Design decisions and their reasons, taken from this plan | 5b |
+| `docs/BEHAVIOR.md` | Observable behaviour and every deliberate difference from AeroSpace | 5b, from `docs/CONFORMANCE.md` |
+| `README.md` | What Bloodspace is, its status, AeroSpace and the MIT license, links to the documents | 5b |
 
 ### Checklist of features that are easy to miss
 
