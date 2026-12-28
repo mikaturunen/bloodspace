@@ -70,3 +70,33 @@ Format:
 - Answer: Nothing. `run_shell` resets the closed-windows cache for the commands that need it and refreshes the model after every single command. Tests of a command go through `run_shell`, as upstream's do.
 - Based on: `Shell.swift`, `refresh.swift`, `shouldResetClosedWindowsCache` of every command
 - Changed: `wm/refresh_model.blood`, `wm/shell_run.blood`
+
+## Q10: How does the layout survive a crash, if the core can't run after a trap?
+- Asked by: 1e, 2026-12-28
+- Answer: After each session the core gives the host a snapshot marked as a crash (`World.keep_world_for_crash`). The host writes it only after a trap, once the windows are back on screen. The next start then asks whether to restore it, as AeroSpace does.
+- Based on: `dieT` in `commonUtil.swift`, `beforeTermination` in `appBundleUtil.swift`
+- Changed: `write_file_on_crash` in `wm/mac.blood`, `mac/shim_ui_app.m`, `app/main.m`
+
+## Q11: Who writes the callbacks such as `on-window-detected`?
+- Asked by: 3b, 2026-12-28
+- Answer: 3b, in `wm/callbacks.blood`, because `run-callback` and `debug-windows` need them. Phase 2 decides when they run.
+- Based on: `docs/PLAN.md`; phase 2 had not started them
+- Changed: nothing
+
+## Q12: Should the error about implicit stdin still name AeroSpace?
+- Asked by: 3c, 2026-12-28
+- Answer: Yes. It describes a change in AeroSpace v0.20.0, and Bloodspace has no such version.
+- Based on: `Sources/Cli/_main.swift`
+- Changed: nothing
+
+## Q13: What happens to a queued key press when the mode changes?
+- Asked by: 2 and 1d, 2026-12-28
+- Answer: It runs the new mode's binding of the same key, and is dropped if there is none. So a quickly typed `alt-r`, `h` works. The orchestrator first said to drop all of them; that was wrong.
+- Based on: `HotkeyBinding.swift`, which looks up the binding when the handler runs
+- Changed: the comment of `set_hotkeys` in `wm/mac.blood`
+
+## Q14: How does read-only mode avoid changing windows?
+- Asked by: 2, 2026-12-28
+- Answer: The layer `wm.ReadOnlyMac` drops the calls that upstream guards. The server wraps its macOS layer in it.
+- Based on: the `isReadOnly` checks upstream
+- Changed: nothing yet

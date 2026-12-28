@@ -1,0 +1,100 @@
+/// Bloodspace's own menu, windows and alerts, and what the app needs at startup. The Objective-C
+/// side is in `shim_ui*.m`.
+namespace mac
+
+pub shareable extern service UiShim {
+    fn set_tray(json: [u8]) = "bs_ui_set_tray"
+    fn show_message(title: [u8], body: [u8], has_warnings: bool) = "bs_ui_show_message"
+    fn show_secure_input(on: bool) = "bs_ui_show_secure_input"
+    fn show_volume(level: f64, muted: bool) = "bs_ui_show_volume"
+    fn set_start_at_login(on: bool) = "bs_ui_set_start_at_login"
+    fn open_in_editor(path: [u8]) = "bs_ui_open_in_editor"
+    fn ask_to_restore() -> bool = "bs_ui_ask_to_restore"
+    fn write_file_on_crash(path: [u8], text: [u8]) = "bs_app_write_file_on_crash"
+    fn args(mut out: [u8]) -> u64 = "bs_app_args"
+    fn wait_for_accessibility() -> bool = "bs_app_wait_for_accessibility"
+    fn is_running(bundle_id: [u8]) -> bool = "bs_app_is_running"
+}
+
+/// Callable from any task. Everything but `ask_to_restore` returns at once.
+pub shareable service Ui {
+    fn set_tray(tray: wm.Tray)
+    /// Shows a window with `title` above `body`. An empty body closes it.
+    fn show_message(title: str, body: str, has_warnings: bool)
+    /// See `wm.Mac.write_file_on_crash`.
+    fn write_file_on_crash(path: str, text: str)
+    fn show_secure_input(on: bool)
+    /// `level` is between 0 and 1.
+    fn show_volume(level: f64, muted: bool)
+    fn set_start_at_login(on: bool)
+    fn open_in_editor(path: str)
+    /// Waits for the answer. False if the app is asked to quit meanwhile.
+    fn ask_to_restore() -> bool
+}
+
+/// What the server needs from its host before it manages windows.
+pub shareable service App {
+    /// The program first, then its arguments.
+    fn args() -> Vec<str>
+    /// Shows the menu bar item, then waits until the user grants the permission. False if the app is
+    /// asked to quit meanwhile. Don't call it before the arguments are checked.
+    fn wait_for_accessibility() -> bool
+    /// Whether another process with this bundle id runs.
+    fn is_running(bundle_id: str) -> bool
+}
+
+pub layer Ui.Live: Ui needs { UiShim } {
+    fn set_tray(tray: wm.Tray) { UiShim.set_tray(tray_json(tray)) }
+    fn show_message(title: str, body: str, has_warnings: bool) {
+        UiShim.show_message(title, body, has_warnings)
+    }
+    fn write_file_on_crash(path: str, text: str) { UiShim.write_file_on_crash(path, text) }
+    fn show_secure_input(on: bool) { UiShim.show_secure_input(on) }
+    fn show_volume(level: f64, muted: bool) { UiShim.show_volume(level, muted) }
+    fn set_start_at_login(on: bool) { UiShim.set_start_at_login(on) }
+    fn open_in_editor(path: str) { UiShim.open_in_editor(path) }
+    fn ask_to_restore() -> bool { UiShim.ask_to_restore() }
+}
+
+pub layer App.Live: App needs { UiShim } {
+    fn args() -> Vec<str> {
+        let buf: Vec<u8> = []
+        buf = Vec.filled<u8>(UiShim.args(mut buf), 0)
+        let _ = UiShim.args(mut buf)
+        split_args(buf.view_of())
+    }
+    fn wait_for_accessibility() -> bool { UiShim.wait_for_accessibility() }
+    fn is_running(bundle_id: str) -> bool { UiShim.is_running(bundle_id) }
+}
+
+/// Every argument ends with a NUL. One that isn't UTF-8 becomes empty.
+pub fn split_args(bytes: [u8]) -> Vec<str> {
+    let args: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            args.push(std.text.from_utf8_slice(bytes[start..i]) ?? "")
+            start = i + 1
+        }
+    }
+    args
+}
+
+/// The keys are the property names in `shim_ui.h`.
+pub fn tray_json(t: wm.Tray) -> str {
+    let items = std.text.join([item_json(x) for x in t.items], ",")
+    let workspaces = std.text.join([workspace_json(x) for x in t.workspaces], ",")
+    let text = std.json.encode(t.text)
+    "{\"text\":$text,\"items\":[$items],\"enabled\":${t.enabled},\"workspaces\":[$workspaces],\"config_has_warnings\":${t.config_has_warnings}}"
+}
+
+priv fn item_json(x: wm.TrayItem) -> str {
+    let is_mode = x.kind == .Mode
+    "{\"is_mode\":$is_mode,\"name\":${std.json.encode(x.name)},\"active\":${x.active},\"has_fullscreen_windows\":${x.has_fullscreen_windows}}"
+}
+
+priv fn workspace_json(x: wm.TrayWorkspace) -> str {
+    let names = "\"name\":${std.json.encode(x.name)},\"suffix\":${std.json.encode(x.suffix)}"
+    let shown = "\"focused\":${x.focused},\"visible\":${x.visible}"
+    "{$names,$shown,\"effectively_empty\":${x.effectively_empty},\"has_fullscreen_windows\":${x.has_fullscreen_windows}}"
+}

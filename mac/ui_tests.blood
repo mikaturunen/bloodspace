@@ -1,0 +1,58 @@
+namespace mac
+
+fn sample_workspace(name: str, suffix: str) -> wm.TrayWorkspace {
+    wm.TrayWorkspace {
+        name: name.clone(), suffix: suffix.clone(), focused: false, visible: false, effectively_empty: false
+        has_fullscreen_windows: false
+    }
+}
+
+fn sample_item(kind: wm.TrayItemKind, name: str) -> wm.TrayItem {
+    wm.TrayItem { kind, name: name.clone(), active: true, has_fullscreen_windows: false }
+}
+
+fn sample_tray() -> wm.Tray {
+    wm.Tray {
+        text: "(R) *1 │ [web]"
+        items: [
+            sample_item(.Mode, "R")
+            sample_item(.Workspace, "1")
+            wm.TrayItem { active: false, has_fullscreen_windows: true, ..sample_item(.Workspace, "web") }
+        ]
+        workspaces: [
+            wm.TrayWorkspace { focused: true, visible: true, ..sample_workspace("1", " - Safari, \"Quoted\\App\"") }
+            wm.TrayWorkspace { visible: true, has_fullscreen_windows: true, ..sample_workspace("web", " - Firefox") }
+            sample_workspace("3", " - Mail")
+            wm.TrayWorkspace { effectively_empty: true, ..sample_workspace("4", "") }
+        ]
+        config_has_warnings: true
+    }
+}
+
+// mac/test_ui reads the same file, so both sides of the shim agree on the format.
+test "tray json matches what the Objective-C tests read" {
+    provide { std.sys.Host } {
+        assert tray_json(sample_tray()) == std.sys.Fs.read_text("mac/test_ui/tray.json")?.trim()
+    }
+}
+
+test "tray json is valid for any text" {
+    for text in ["", "\"", "\\", "a\nb\tc", "\u{1}\u{0}", "😀 é │"] {
+        let json = tray_json(wm.Tray { text: text.clone(), workspaces: [sample_workspace(text, text)] })
+        let cursor = std.json.Cursor.new(json)
+        assert cursor.field("text")?.as_str()? == text
+        assert cursor.field("workspaces")?.index(0)?.field("suffix")?.as_str()? == text
+        assert cursor.field("items")?.raw()?.len() == 2
+    }
+}
+
+test "arguments are split at the NUL after each" {
+    assert split_args("app\0--config-path\0a b\0") == ["app", "--config-path", "a b"]
+    assert split_args("app\0\0") == ["app", ""]
+    assert split_args("") == Vec.new<str>()
+}
+
+test "an argument that is not UTF-8 becomes empty and keeps its place" {
+    let bytes: Vec<u8> = ['a', 0, 0xff, 0, 'b', 0]
+    assert split_args(bytes) == ["a", "", "b"]
+}

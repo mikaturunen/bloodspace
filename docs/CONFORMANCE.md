@@ -23,3 +23,16 @@ differences found while building.
 | `AppBundle/tree/WorkspacesContainerEx.swift` | The replacement workspace is assigned to another monitor | `wm/monitors.blood` | deliberate difference: we take the next valid one; upstream crashes |
 | `AppBundle/model/MonitorInfo.swift` | macOS reports no screens, or two at one corner | `wm/monitors.blood` | deliberate difference: we keep the last screens and ignore the duplicate; upstream crashes on the duplicate |
 | `AppBundle/tree/persisted/persistedWorld.swift` | File of the saved layout | `wm/persisted.blood` | deliberate difference: our own path, window ids have an extra `windowId`, and whole numbers are written as `1.0` |
+| `AppBundle/ui/MenuBar.swift` | The sponsor item in the menu | `mac/shim_ui.m` | deliberate difference: left out; it asks for money for another project |
+| `AppBundle/ui/MenuBar.swift` | An open menu follows changes | `mac/shim_ui.m` | deliberate difference: it shows them when opened again |
+| `AppBundle/ui/MenuBarLabel.swift` | Names without a system symbol, such as `+5` | `mac/shim_ui_label.m` | deliberate difference: drawn as a box with text |
+| `AppBundle/ui/MenuBarLabel.swift` | Colour of the label | `mac/shim_ui_label.m` | deliberate difference: macOS colours it to fit the menu bar, except when it has an emoji |
+| `AppBundle/ui/MessageView.swift` | Text of the message window can be edited | `mac/shim_ui_windows.m` | deliberate difference: read-only |
+| `AppBundle/util/appBundleUtil.swift` | Quitting waits for the windows without a limit | `app/main.m` | deliberate difference: after 10 seconds the host puts the windows back and quits |
+| `AppBundle/util/appBundleUtil.swift` | Saves the layout while crashing | `app/main.m` | deliberate difference: saves the one from after the last session, because the core can't run after a trap |
+| `AppBundle/config/startAtLogin.swift` | Removes the LaunchAgent of old versions | `mac/shim_ui_app.m` | deliberate difference: Bloodspace never had one |
+| `Common/util/commonUtil.swift` | Crash report has a stack trace and asks to report to AeroSpace | `app/main.m` | deliberate difference: neither; Blood gives no stack trace, and it isn't AeroSpace's bug |
+| `Cli/_main.swift` | Path of the socket | `common/protocol.blood` | deliberate difference: `BLOODSPACE_SOCKET` overrides it, for tests; the user name comes from `$USER` or `$LOGNAME` |
+| `Cli/_main.swift` | `AEROSPACE_WINDOW_ID` and `AEROSPACE_WORKSPACE` | `common/protocol.blood` | deliberate difference: the `BLOODSPACE_` names win |
+| `Cli/_main.swift` | Output that can't be written | `cli/client.blood` | deliberate difference: an error on stderr; upstream says nothing. `subscribe` also ends if SIGPIPE is ignored |
+| `AppBundle/command/impl/ExecAndForgetCommand.swift` | `/bin/bash` can't be started | `wm/mac.blood` | deliberate difference: exit code 0 instead of 2 |

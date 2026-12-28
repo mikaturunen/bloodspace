@@ -127,3 +127,14 @@ test "the file is used once and only if it fits" {
         assert load_changed(r#""isDie":false"#, r#""isDie":true"#)
     }
 }
+
+test "after a crash the last kept world is the one to restore" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.keep_world_for_crash("me")
+        assert wm.Mac.read_file(wm.persisted_world_path("me")) is .Missing
+        assert wm.FakeCtl.crash_file() is .Some((path, text)) && wm.Mac.write_file(path, text)
+        wm.FakeCtl.set_ask_to_restore(true)
+        assert wm.load_persisted_world("me") is .Some(world) && world.is_die
+    }
+}
