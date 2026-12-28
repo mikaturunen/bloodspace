@@ -1,0 +1,39 @@
+namespace wm
+
+// The expected texts come from Swift's `JSONEncoder`.
+
+test "json: empty containers" {
+    assert Json.Array([]).pretty() == "[\n\n]"
+    assert Json.Dict([]).pretty() == "{\n\n}"
+    assert Json.Dict([json_field("a", .Dict([]))]).pretty() == "{\n  \"a\" : {\n\n  }\n}"
+}
+
+test "json: nested containers" {
+    let j = Json.Dict([json_field("b", .Array([.Int(1), .Int(-2)])), json_field("a", .Bool(true))])
+    assert j.pretty() == "{\n  \"a\" : true,\n  \"b\" : [\n    1,\n    -2\n  ]\n}"
+    assert Json.Null.pretty() == "null"
+}
+
+test "json: keys are sorted by their bytes" {
+    let keys: Vec<str> = ["é", "alt-shift-a", "b9", "alt-a", "b10", "ab", "aB", "a-b", "_", "B", "z"]
+    let j = Json.Dict([json_field(k, .Null) for k in keys])
+    let printed: Vec<str> = []
+    for line in j.pretty().split("\n") { if line.contains("\"") { printed.push(line.split("\"")[1].clone()) } }
+    assert std.text.join(printed, " ") == "B _ a-b aB ab alt-a alt-shift-a b10 b9 z é"
+}
+
+test "json: escapes" {
+    let text = "\u{0}\u{1}\u{8}\t\n\u{b}\u{c}\r\u{1b}\u{1f}\"\\/\u{7f}é😀"
+    let want = r#""\u0000\u0001\b\t\n\u000b\f\r\u001b\u001f\"\\/"#
+    assert Json.Str(text).pretty() == "$want\u{7f}é😀\""
+}
+
+test "json: reads what the macOS layer wrote" {
+    let j = Json.parse("{\"b\": [1, null, false], \"a\": \"x\", \"c\": 1.5}") ?? .Null
+    assert j == .Dict([
+        json_field("b", .Array([.Int(1), .Null, .Bool(false)])),
+        json_field("a", .Str("x")),
+        json_field("c", .Str("1.5")),
+    ])
+    assert Json.parse("{") is .None
+}

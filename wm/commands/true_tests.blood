@@ -1,0 +1,18 @@
+namespace wm.tests
+
+test "TrueCommandTest and FalseCommandTest: exit code" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "true") == CmdResult { code: 0 }
+        assert run_line(mut w, "false") == CmdResult { code: 1 }
+    }
+}
+
+test "quit-server only asks the event loop to quit" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert !w.quit_requested
+        assert run_line(mut w, "quit-server") == printed([])
+        assert w.quit_requested
+    }
+}

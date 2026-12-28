@@ -1,0 +1,139 @@
+/// Tests of `debug-windows` and of the hook that records windows.
+namespace wm
+
+/// Windows 1 to `count` on workspace `a`. Window 1 has the focus.
+priv fn world_to_debug(count: u64) -> World needs { Mac, FakeCtl } {
+    let w = test_world()
+    let root = w.test_root("a")
+    for id in 1..=count {
+        let rect = common.Rect { x: 0.0, y: 0.0, width: 9.0, height: 9.0 }
+        let _ = w.test_add_window(root, TestWindow { id, rect: .Some(rect) })
+    }
+    assert w.focus_window(w.test_window(1))
+    w
+}
+
+/// The dump without the prefix of each line.
+priv fn undecorated(text: str) -> str {
+    let lines: Vec<str> = []
+    for line in text.split("\n") {
+        let at = line.find(" ||| ") ?? { continue }
+        lines.push(line[at + 5..line.len()].clone())
+    }
+    std.text.join(lines, "\n")
+}
+
+/// `null` if the dump doesn't have the field.
+priv fn field_of(dump: str, key: str) -> Json {
+    if Json.parse(undecorated(dump)) is .Some(.Dict(fields)) {
+        for f in fields { if f.key == key { return f.value.clone() } }
+    }
+    .Null
+}
+
+test "debug-windows records windows between two calls" {
+    provide { FakeMac } {
+        let w = world_to_debug(2)
+        w.debug_window_seen(w.test_window(2))
+        assert w.debug_windows.log.is_empty()
+        let start = callback_line(mut w, "debug-windows")
+        assert start.code == 0 && start.out == [DEBUG_STARTED]
+        w.debug_window_seen(w.test_window(2))
+        // Seen again, so nothing new.
+        w.debug_window_seen(w.test_window(1))
+        assert w.debug_windows.log.len() == 2
+        let end = callback_line(mut w, "debug-windows")
+        assert end.code == 0 && end.out.len() == 3
+        assert end.out[0].starts_with("bobko.AeroSpace.test-app.1 ||| {\n")
+        assert end.out[0].contains("\n\nbobko.AeroSpace.test-app.2 ||| {\n")
+        assert end.out[1] == "\n$DEBUG_DISCLAIMER\n" && end.out[2] == "Debug session finished\n"
+        assert w.debug_windows == DebugWindows {}
+    }
+}
+
+test "debug-windows stops recording after too many windows" {
+    provide { FakeMac } {
+        let w = world_to_debug(13)
+        assert callback_line(mut w, "debug-windows").code == 0
+        for id in 2..=11 { w.debug_window_seen(w.test_window(id)) }
+        assert w.debug_windows.log.len() == 11 && w.debug_windows.state == .Recording
+        w.debug_window_seen(w.test_window(12))
+        assert w.debug_windows.log.len() == 1 && w.debug_windows.state == .Aborted
+        w.debug_window_seen(w.test_window(13))
+        assert w.debug_windows.log.len() == 1
+        let r = callback_line(mut w, "debug-windows")
+        assert r.code == 2 && r.err.is_empty() && r.out.len() == 1
+        assert r.out[0].starts_with("Recording of the previous session was aborted after 10 windows")
+        assert w.debug_windows == DebugWindows {}
+    }
+}
+
+test "an interrupted read records nothing, so the window can be recorded later" {
+    provide { FakeMac } {
+        let w = world_to_debug(2)
+        assert callback_line(mut w, "debug-windows").code == 0
+        FakeCtl.set_interrupt(true)
+        w.debug_window_seen(w.test_window(2))
+        assert w.debug_windows.log.len() == 1
+        FakeCtl.set_interrupt(false)
+        w.debug_window_seen(w.test_window(2))
+        assert w.debug_windows.log.len() == 2
+    }
+}
+
+test "debug-windows on an empty workspace" {
+    provide { FakeMac } {
+        let w = test_world()
+        assert callback_line(mut w, "debug-windows").code == 0
+        let end = callback_line(mut w, "debug-windows")
+        assert end.code == 0 && end.out[0] == ""
+    }
+}
+
+test "debug-windows --window-id" {
+    provide { FakeMac } {
+        let w = world_to_debug(2)
+        w.config.on_window_detected = [
+            when("false", "true", false), when("test %{window-id} = 2", "layout floating", false),
+            when_fields(WindowMatcher { workspace: .Some("a"), during_startup: .Some(false) }),
+        ]
+        let missing = callback_line(mut w, "debug-windows --window-id 9")
+        assert missing.code == 2
+        assert missing.err == ["Can't find window with the specified window-id: 9"]
+        let r = callback_line(mut w, "debug-windows --window-id 2")
+        assert r.code == 0 && r.out.len() == 2 && r.out[1] == DEBUG_DISCLAIMER
+        assert w.debug_windows.state == .NotRecording
+        let dump = r.out[0].clone()
+        assert field_of(dump, "Aero.windowId_opaque") == .Str("2")
+        assert field_of(dump, "Aero.windowId_native") == .Int(2)
+        assert field_of(dump, "Aero.workspace") == .Str("a")
+        assert field_of(dump, "Aero.windowLevel") == .Str("normalWindow")
+        assert field_of(dump, "Aero.macOS.version") == .Str("Version 26.0 (Build 1)")
+        assert field_of(dump, "Aero.App.versionShort") == .Str("1.0")
+        assert field_of(dump, "Aero.App.nsApp.activationPolicy") == .Str("regular")
+        assert field_of(dump, "Aero.App.nsApp.execPath") == .Null
+        assert field_of(dump, "Aero.AXApp") == .Dict([])
+        assert field_of(dump, "Aero.AxUiElementWindowType") == .Str("popup")
+        assert field_of(dump, "Aero.on-window-detected") == .Array([
+            .Dict([
+                json_field("commands", .Str("layout floating")),
+                json_field("matcher", .Str("test %{window-id} = 2")),
+            ]),
+            .Dict([
+                json_field("commands", .Str("")),
+                json_field("matcher", .Str("workspace=\"a\", duringBloodspaceStartup=false")),
+            ]),
+        ])
+    }
+}
+
+test "the dump of a window whose app doesn't answer" {
+    provide { FakeMac } {
+        let w = world_to_debug(1)
+        FakeCtl.set_hung(TEST_PID, true)
+        let dump = w.dump_window(w.test_window(1), .Uninterrupted) ?? ""
+        assert field_of(dump, "Aero.AxUiElementWindowType") == .Str("timeout")
+        assert field_of(dump, "Aero.AxUiElementWindowType_isDialogHeuristic") == .Str("timeout")
+        assert field_of(dump, "Aero.windowId_native") == .Int(1)
+    }
+}

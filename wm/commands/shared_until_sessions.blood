@@ -1,8 +1,6 @@
-/// Also declared by the sessions branch, in format.blood and layout_reason.blood. Delete this file
-/// when the two are merged.
+/// Also declared by the sessions branch, in layout_reason.blood. Delete this file when the two are
+/// merged.
 namespace wm
-
-const NO_WINDOW_IS_FOCUSED: str = "No window is focused"
 
 /// Puts a window back into the layout after it left fullscreen, was unminimised or its app was
 /// unhidden. If the app doesn't answer in time, the window stays for the next try.

@@ -1,7 +1,147 @@
-/// The `config` command.
+/// The `config` command. It shows only `mode.*`, as a tree of dictionaries and texts.
 namespace wm
 
-pub fn run_config(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("config: not implemented yet")
+pub fn run_config(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let _ = env.window
+    let .Config(query) = cmd.args else { return io.fail("config: wrong arguments") }
+    let answer: Result<str, str> = match query {
+        .Get { key, json, keys } => get_config_key(config_as_json(w.config), key, json, keys),
+        .MajorKeys => .Ok(major_config_keys(w.config)),
+        .AllKeys => .Ok(std.text.join(json_key_paths(config_as_json(w.config)), "\n")),
+        .ConfigPath => match w.config_path {
+            .Some(path) => .Ok(path.clone()),
+            // AeroSpace has a file for it in its app bundle.
+            .None => .Err("There is no config file. Bloodspace uses its built-in default config"),
+        },
+    }
+    match answer {
+        .Ok(text) => {
+            io.out.push(text.clone())
+            common.EXIT_OK
+        },
+        .Err(message) => io.fail(message),
+    }
 }
+
+priv fn config_as_json(c: Config) -> Json {
+    let modes: Vec<JsonField> = []
+    for name in c.modes.keys() {
+        let bindings: Vec<JsonField> = []
+        if c.modes.get_view(name) is .Some(mode) {
+            for b in mode.bindings {
+                bindings.push(json_field(b.notation, .Str(b.commands.describe({ x => x.text() }))))
+            }
+        }
+        modes.push(json_field(name, .Dict([json_field("binding", .Dict(bindings))])))
+    }
+    .Dict([json_field("mode", .Dict(modes))])
+}
+
+priv fn major_config_keys(c: Config) -> str {
+    let modes = std.text.join(["mode.$m.binding" for m in c.modes.keys()], "\n")
+    ".\nmode\n$modes"
+}
+
+priv fn get_config_key(root: Json, key: str, json: bool, keys: bool) -> Result<str, str> {
+    let found = find_json(root, split_config_key(key)?)?
+    if keys { found = keys_of_json(found)? }
+    if json { return .Ok(found.pretty()) }
+    match found {
+        .Dict(_) => .Err("Complicated objects can be printed only with --json flag. Alternatively, you can try to inspect keys of the object with --keys flag"),
+        .Array(items) => plain_array(items),
+        _ => .Ok(scalar_text(found)),
+    }
+}
+
+/// One sorted line for each item.
+priv fn plain_array(items: Vec<Json>) -> Result<str, str> {
+    let lines: Vec<str> = []
+    for i in items {
+        if i is .Dict(_) | .Array(_) {
+            return .Err("Printing array of non-string objects is supported only with --json flag.Alternatively, you can try to inspect keys of the object with --keys flag")
+        }
+        lines.push(scalar_text(i))
+    }
+    lines.sort()
+    .Ok(std.text.join(lines, "\n"))
+}
+
+/// `.` is the whole config.
+priv fn split_config_key(key: str) -> Result<Vec<str>, str> {
+    if key == "." { return .Ok([]) }
+    if key == "" { return .Err("Invalid empty key") }
+    if key.contains("..") || key.ends_with(".") { return .Err("Invalid key '$key'") }
+    .Ok(key.split("."))
+}
+
+priv fn scalar_text(j: Json) -> str {
+    match j { .Str(s) => s.clone(), _ => j.pretty() }
+}
+
+priv fn keys_of_json(j: Json) -> Result<Json, str> {
+    let keys: Vec<Json> = []
+    match j {
+        .Dict(fields) => for f in fields { keys.push(.Str(f.key.clone())) },
+        .Array(items) => for i in 0..items.len() { keys.push(.Int(i.to_i64())) },
+        .Str(s) => return .Err(no_keys("string(${swift_quoted(s)})")),
+        _ => return .Err(no_keys("int(${j.pretty()})")),
+    }
+    .Ok(.Array(keys))
+}
+
+priv fn no_keys(scalar: str) -> str { "--keys flag cannot be applied to scalar object '$scalar'" }
+
+/// How Swift prints a text inside another value.
+priv fn swift_quoted(s: str) -> str {
+    let out = s.clone()
+    for pair in [("\\", "\\\\"), ("\"", "\\\""), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")] {
+        out = out.replace(pair.0, pair.1)
+    }
+    "\"$out\""
+}
+
+/// Follows `path` through dictionaries and arrays.
+priv fn find_json(root: Json, path: Vec<str>) -> Result<Json, str> {
+    let here = root.clone()
+    for key in path { here = json_child(here, key)? }
+    .Ok(here)
+}
+
+priv fn json_child(parent: Json, key: str) -> Result<Json, str> {
+    match parent {
+        .Dict(fields) => match fields.find_index({ f => f.key == key }) {
+            .Some(i) => .Ok(fields[i].value.clone()),
+            .None => .Err("No value at key token '$key'"),
+        },
+        .Array(items) => {
+            let index = common.parse_int(key) ?? {
+                return .Err("Can't convert key token '$key' to Int")
+            }
+            if index < 0 || index >= items.len().to_i64() {
+                return .Err("Index out of bounds. Index: $index, Size: ${items.len()}")
+            }
+            .Ok(items[index.to_u64()].clone())
+        },
+        _ => .Err("Can't dereference scalar value '${scalar_text(parent)}'"),
+    }
+}
+
+/// The path of everything in `root`, starting with `.` for itself.
+priv fn json_key_paths(root: Json) -> Vec<str> {
+    let out: Vec<str> = []
+    collect_key_paths(root, ".", mut out)
+    out
+}
+
+priv fn collect_key_paths(j: Json, path: str, mut out: Vec<str>) {
+    out.push(path.clone())
+    match j {
+        .Dict(fields) => for f in fields { collect_key_paths(f.value, sub_path(path, f.key), mut out) },
+        .Array(items) => for i in 0..items.len() {
+            collect_key_paths(items[i], sub_path(path, "$i"), mut out)
+        },
+        _ => {},
+    }
+}
+
+priv fn sub_path(path: str, key: str) -> str { if path == "." { key.clone() } else { "$path.$key" } }

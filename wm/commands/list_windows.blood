@@ -1,7 +1,75 @@
 /// The `list-windows` command.
 namespace wm
 
-pub fn run_list_windows(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("list-windows: not implemented yet")
+const WINDOWS_FORMAT: str = "%{window-id}%{right-padding} | %{app-name}%{right-padding} | %{window-title}"
+
+pub fn run_list_windows(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo)
+    -> i32 needs { Mac } {
+    let _ = env.window
+    let .ListWindows { filter, output } = cmd.args else {
+        return io.fail("list-windows: wrong arguments")
+    }
+    let found = w.windows_to_list(filter, mut io) ?? { return common.EXIT_FAIL }
+    if output.count {
+        io.out.push("${found.len()}")
+        return common.EXIT_OK
+    }
+    let format = format_or_default(output, WINDOWS_FORMAT)
+    let objects = w.with_titles(found, format)
+    objects.sort_by { a, b => compare_app_and_title(w.app_name_and_title(a), w.app_name_and_title(b)) }
+    w.print_objects(objects, output, format, mut io)
+}
+
+/// `.None` after an error message.
+priv fn World.windows_to_list(mut w: World, filter: common.WindowFilter, mut io: CmdIo)
+    -> Option<Vec<NodeId>> needs { Mac } {
+    if filter.focused {
+        if w.global_focus().window is .Some(window) { return .Some([window]) }
+        io.err.push(NO_WINDOW_IS_FOCUSED.clone())
+        return .None
+    }
+    let workspaces = w.workspaces_to_list(filter.workspaces)
+    if !filter.monitors.is_empty() {
+        let corners = w.resolve_monitor_ids(filter.monitors, mut io)?
+        workspaces.retain { ws => corners.contains(w.monitor_of_workspace(ws).origin()) }
+    }
+    let out: Vec<NodeId> = []
+    for ws in workspaces {
+        for x in w.tree.windows(ws) { if w.tree.is_inhabited(x) && w.passes(x, filter) { out.push(x) } }
+    }
+    .Some(out)
+}
+
+priv fn World.passes(w: World, window: NodeId, filter: common.WindowFilter) -> bool {
+    let app = w.app_or_unknown(window)
+    if filter.pid is .Some(pid) && app.pid != pid { return false }
+    if filter.app_bundle_id is .Some(id) && app.bundle_id != .Some(id.clone()) { return false }
+    true
+}
+
+/// Without duplicates. No filter means all workspaces.
+priv fn World.workspaces_to_list(mut w: World, filters: Vec<common.WorkspaceFilter>) -> Vec<NodeId> {
+    if filters.is_empty() { return w.all_workspaces() }
+    let out: Vec<NodeId> = []
+    for f in filters {
+        let found: Vec<NodeId> = match f {
+            .Focused => [w.global_focus().workspace],
+            .Visible => w.all_workspaces().filter({ ws => w.is_visible(ws) }),
+            .Name(name) => [w.workspace_or_create(name.raw())],
+        }
+        for ws in found { if !out.contains(ws) { out.push(ws) } }
+    }
+    out
+}
+
+priv fn World.app_name_and_title(w: World, o: FormatObject) -> (str, str) {
+    match o {
+        .Window { node, title } => (w.app_or_unknown(node).name.unwrap_or(""), title.clone()),
+        _ => ("", ""),
+    }
+}
+
+priv fn compare_app_and_title(a: (str, str), b: (str, str)) -> Ordering {
+    let by_app = a.0.cmp(b.0)
+    if by_app is .Equal { a.1.cmp(b.1) } else { by_app }
 }
