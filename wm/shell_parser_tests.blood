@@ -1,0 +1,186 @@
+/// Ported from ShellParserTest.swift.
+namespace wm.tests
+
+priv fn parse(text: str) -> Result<wm.Shell<Vec<str>>, str> {
+    match try wm.parse_shell_words(text) { .Ok(s) => .Ok(s.clone()), .Err(e) => .Err(e.message.clone()) }
+}
+
+priv fn cmd(words: Vec<str>) -> wm.Shell<Vec<str>> { .Cmd(words.clone()) }
+
+priv fn render(sh: wm.Shell<Vec<str>>) -> str { sh.describe({ words => std.text.join(words, " ") }) }
+
+test "shell parser" {
+    assert parse("echo foo && bar") == .Ok(.And([cmd(["echo", "foo"]), cmd(["bar"])]))
+    assert parse("foo && bar || baz") == .Ok(.Or([.And([cmd(["foo"]), cmd(["bar"])]), cmd(["baz"])]))
+    assert parse("foo || bar && baz") == .Ok(.Or([cmd(["foo"]), .And([cmd(["bar"]), cmd(["baz"])])]))
+    assert parse("echo '' \"\"") == .Ok(cmd(["echo", "", ""]))
+    assert parse("foo ||\n    bar")
+        == .Err("Line 1 Column 7: Expected at least one word. Got: \n")
+    assert parse("foo\n    || bar")
+        == .Err("Line 1 Column 4: Please escape newline with backslash character.")
+    assert parse("foo || \\\n    bar || \\ # comment\n    baz \\\n    || duh \\ # comment\n    || qux") == .Ok(.Or([cmd(["foo"]), cmd(["bar"]), cmd(["baz"]), cmd(["duh"]), cmd(["qux"])]))
+}
+
+test "shell parser: empty" {
+    assert parse("") == .Ok(.Empty)
+    assert parse("   ") == .Ok(.Empty)
+    assert parse("\t") == .Ok(.Empty)
+    assert parse("# only a comment") == .Ok(.Empty)
+}
+
+test "shell parser: single command" {
+    assert parse("foo") == .Ok(cmd(["foo"]))
+    assert parse("foo bar") == .Ok(cmd(["foo", "bar"]))
+    assert parse("foo bar baz") == .Ok(cmd(["foo", "bar", "baz"]))
+}
+
+test "shell parser: pipe" {
+    assert parse("foo | bar") == .Ok(.Pipe([cmd(["foo"]), cmd(["bar"])]))
+    assert parse("a | b | c") == .Ok(.Pipe([cmd(["a"]), cmd(["b"]), cmd(["c"])]))
+    assert parse("a b | c d") == .Ok(.Pipe([cmd(["a", "b"]), cmd(["c", "d"])]))
+}
+
+test "shell parser: and chain" {
+    assert parse("a && b && c") == .Ok(.And([cmd(["a"]), cmd(["b"]), cmd(["c"])]))
+}
+
+test "shell parser: or chain" {
+    assert parse("a || b || c") == .Ok(.Or([cmd(["a"]), cmd(["b"]), cmd(["c"])]))
+}
+
+test "shell parser: precedence" {
+    assert parse("a | b && c") == .Ok(.And([.Pipe([cmd(["a"]), cmd(["b"])]), cmd(["c"])]))
+    assert parse("a && b | c") == .Ok(.And([cmd(["a"]), .Pipe([cmd(["b"]), cmd(["c"])])]))
+    assert parse("a | b || c") == .Ok(.Or([.Pipe([cmd(["a"]), cmd(["b"])]), cmd(["c"])]))
+    assert parse("a || b | c") == .Ok(.Or([cmd(["a"]), .Pipe([cmd(["b"]), cmd(["c"])])]))
+    assert parse("a | b && c || d") == .Ok(.Or([.And([.Pipe([cmd(["a"]), cmd(["b"])]), cmd(["c"])]), cmd(["d"])]))
+}
+
+test "shell parser: semicolon" {
+    assert parse("foo; bar") == .Ok(.Seq([cmd(["foo"]), cmd(["bar"])]))
+    assert parse("a;b") == .Ok(.Seq([cmd(["a"]), cmd(["b"])]))
+    assert parse("a;;b") == .Ok(.Seq([cmd(["a"]), cmd(["b"])]))
+    assert parse("a; b; c") == .Ok(.Seq([cmd(["a"]), cmd(["b"]), cmd(["c"])]))
+    assert parse("a && b; c || d") == .Ok(.Seq([.And([cmd(["a"]), cmd(["b"])]), .Or([cmd(["c"]), cmd(["d"])])]))
+    assert parse("a | b; c | d") == .Ok(.Seq([.Pipe([cmd(["a"]), cmd(["b"])]), .Pipe([cmd(["c"]), cmd(["d"])])]))
+}
+
+test "shell parser: parens" {
+    assert parse("(foo)") == .Ok(cmd(["foo"]))
+    assert parse("(foo bar)") == .Ok(cmd(["foo", "bar"]))
+    assert parse("((foo))") == .Ok(cmd(["foo"]))
+    assert parse("(a; b)") == .Ok(.Seq([cmd(["a"]), cmd(["b"])]))
+    assert parse("(a && b) || c") == .Ok(.Or([.And([cmd(["a"]), cmd(["b"])]), cmd(["c"])]))
+    assert parse("a && (b || c)") == .Ok(.And([cmd(["a"]), .Or([cmd(["b"]), cmd(["c"])])]))
+    assert parse("(a || b) && (c || d)") == .Ok(.And([.Or([cmd(["a"]), cmd(["b"])]), .Or([cmd(["c"]), cmd(["d"])])]))
+}
+
+test "shell parser: fail newline without semicolon" {
+    assert parse("foo\nbar")
+        == .Err("Line 2 Column 1: Please use explicit semicolon in place of a newline")
+    assert parse("foo bar;\nbaz") == .Ok(.Seq([cmd(["foo", "bar"]), cmd(["baz"])]))
+}
+
+test "shell parser: trailing operator" {
+    assert parse("foo;") == .Ok(cmd(["foo"]))
+    assert parse("foo\n\n") == .Ok(cmd(["foo"]))
+    assert parse("foo\n\n;\n") == .Ok(cmd(["foo"]))
+    assert parse("foo &&")
+        == .Err("Line 1 Column 7: Expected at least one word. Got: End of input")
+    assert parse("foo ||")
+        == .Err("Line 1 Column 7: Expected at least one word. Got: End of input")
+    assert parse("foo |")
+        == .Err("Line 1 Column 6: Expected at least one word. Got: End of input")
+}
+
+test "shell parser: fail leading operator" {
+    assert parse("&& foo")
+        == .Err("Line 1 Column 1: Expected at least one word. Got: &&")
+    assert parse("|| foo")
+        == .Err("Line 1 Column 1: Expected at least one word. Got: ||")
+    assert parse("| foo")
+        == .Err("Line 1 Column 1: Expected at least one word. Got: |")
+    assert parse(";")
+        == .Err("Line 1 Column 1: Expected at least one word. Got: ;")
+}
+
+test "shell parser: fail parens" {
+    assert parse("()")
+        == .Err("Line 1 Column 2: Expected at least one word. Got: )")
+    assert parse("(foo")
+        == .Err("Line 1 Column 5: Expected ')'. Got: 'End of input'")
+    assert parse("foo)")
+        == .Err("Line 1 Column 4: Unexpected token ')'")
+    // Per the grammar, a parenthesized group is a Pipe-level atom and cannot itself be piped.
+    assert parse("(foo) | bar")
+        == .Err("Line 1 Column 7: Unexpected token '|'")
+}
+
+test "shell parser: build description" {
+    assert render(.Or([.And([cmd(["a"]), cmd(["b"])]), cmd(["c"])])) == "a && b || c"
+    assert render(.Seq([.Or([cmd(["a"]), cmd(["b"])]), .And([cmd(["c"]), cmd(["d"])])])) == "a || b; c && d"
+    assert render(.And([.Pipe([cmd(["a"]), cmd(["b"])]), cmd(["c"])])) == "a | b && c"
+    assert render(.And([.Or([cmd(["a"]), cmd(["b"])]), cmd(["c"])])) == "(a || b) && c"
+    assert render(.And([cmd(["a"]), .Or([cmd(["b"]), cmd(["c"])])])) == "a && (b || c)"
+    assert render(.Pipe([.Seq([cmd(["a"]), cmd(["b"])]), cmd(["c"])])) == "(a; b) | c"
+    assert render(.Or([.Seq([cmd(["a"]), cmd(["b"])]), cmd(["c"])])) == "(a; b) || c"
+    assert render(.And([.Or([cmd(["a"]), cmd(["b"])]), .Or([cmd(["c"]), cmd(["d"])])])) == "(a || b) && (c || d)"
+    assert render(cmd(["foo"])) == "foo"
+    assert render(.And([cmd(["a"]), cmd(["b"]), cmd(["c"])])) == "a && b && c"
+    assert render(.Empty) == ""
+}
+
+test "shell parser: deep nesting is refused instead of using up the stack" {
+    let deep = "${std.text.repeat("(", 100)}a${std.text.repeat(")", 100)}"
+    assert parse(deep) == .Ok(cmd(["a"]))
+    assert parse("($deep)") == .Err("Line 1 Column 101: Too many nested parentheses")
+    assert parse(std.text.repeat("(", 100000)) is .Err
+}
+
+priv const PIECES: [str; 20] = [
+    "a", "bc", " ", " ", "  ", "|", "||", "&", "&&", ";", "\n", "\r\n", "(", ")", "'", "\"", "\\", "#",
+    "é", "$$",
+]
+
+priv fn draw_shell_text(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(24) { out.push(PIECES[t.pick(PIECES.len())]) }
+    out
+}
+
+test "the shell lexer and parser accept or refuse any text without a trap" {
+    verify.property(seed: 11, trials: 3000) { mut t =>
+        let text = draw_shell_text(mut t)
+        let tokens = lex(text)
+        let shell = parse(text)
+        let ends = if tokens is .Ok(ts) { ts[ts.len() - 1].lexeme is .End } else { true }
+        ends && (tokens is .Ok || shell is .Err)
+    }
+}
+
+test "the shell lexer and parser accept or refuse any bytes without a trap" {
+    verify.property(seed: 12, trials: 2000) { mut t =>
+        let bytes: Vec<u8> = []
+        for _ in 0..t.pick(40) { bytes.push(t.pick(256).to_u8()) }
+        let text = std.text.from_utf8_lossy(bytes)
+        parse(text) is .Ok || lex(text) is .Ok || lex(text) is .Err
+    }
+}
+
+test "a described expression parses back to the same commands" {
+    verify.property(seed: 13, trials: 2000) { mut t =>
+        let text = draw_shell_text(mut t)
+        match parse(text) {
+            .Err(_) => true,
+            .Ok(sh) => {
+                let quoted = sh.describe({ words => std.text.join([quote(w) for w in words], " ") })
+                match parse(quoted) {
+                    .Ok(again) => again.flatten() == sh.flatten(),
+                    .Err(_) => false,
+                }
+            },
+        }
+    }
+}
+
+priv fn quote(word: str) -> str { if word.contains("'") { "\"$word\"" } else { "'$word'" } }

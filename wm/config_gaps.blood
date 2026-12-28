@@ -1,0 +1,150 @@
+/// The `gaps` table and values that differ per monitor.
+namespace wm
+
+priv fn read_gaps(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Gaps {
+    let gaps = Gaps {}
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "inner" => read_inner_gaps(mut r, mut gaps, e.value, here),
+            "outer" => read_outer_gaps(mut r, mut gaps, e.value, here),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+    gaps
+}
+
+priv fn read_inner_gaps(mut r: ConfigReader, mut gaps: Gaps, v: toml.Value, at: ConfigPath) {
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "horizontal" => gaps.inner_horizontal = read_per_monitor(mut r, e.value, here),
+            "vertical" => gaps.inner_vertical = read_per_monitor(mut r, e.value, here),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+}
+
+priv fn read_outer_gaps(mut r: ConfigReader, mut gaps: Gaps, v: toml.Value, at: ConfigPath) {
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "left" => gaps.outer_left = read_per_monitor(mut r, e.value, here),
+            "bottom" => gaps.outer_bottom = read_per_monitor(mut r, e.value, here),
+            "top" => gaps.outer_top = read_per_monitor(mut r, e.value, here),
+            "right" => gaps.outer_right = read_per_monitor(mut r, e.value, here),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+}
+
+/// Reads `8` or `[{ monitor.main = 16 }, 24]`. The result is 0 if it is neither.
+priv fn read_per_monitor(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> PerMonitor<i64> {
+    let none: PerMonitor<i64> = PerMonitor { default: 0 }
+    if v is .Int(n) { return PerMonitor { default: n } }
+    let .Array(items) = v else {
+        report(mut r, at, "Unsupported type: ${lower_type_name(v)}, expected: Int or array")
+        return none
+    }
+    if items.is_empty() {
+        report(mut r, at, "The array must not be empty")
+        return none
+    }
+    let last = items.len() - 1
+    let .Int(default) = items[last] else {
+        report(mut r, at, "The last item in the array must be of type Int")
+        return none
+    }
+    if last == 0 {
+        report(mut r, at, "The array must contain at least one monitor pattern")
+        return none
+    }
+    let rules: Vec<(common.MonitorDescription, i64)> = []
+    for i in 0..last {
+        if read_monitor_rule(mut r, items[i], index_path(at, i)) is .Some(rule) {
+            rules.push(rule.clone())
+        }
+    }
+    PerMonitor { rules, default }
+}
+
+/// Reads `{ monitor.main = 16 }`.
+priv fn read_monitor_rule(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Option<(common.MonitorDescription, i64)> {
+    let outer = read_single_key(mut r, v, .Some("monitor"), at)?
+    let monitor_at = key_path(at, outer.key)
+    let inner = read_single_key(mut r, outer.value, .None, monitor_at)?
+    let here = key_path(monitor_at, inner.key)
+    let monitor = accept(mut r, common.parse_monitor_description(inner.key), here)?
+    let .Int(n) = inner.value else {
+        let actual = lower_type_name(inner.value)
+        report(mut r, here, "Expected type is 'Int'. But actual type is '$actual'")
+        return .None
+    }
+    .Some((monitor, n))
+}
+
+priv fn read_single_key(
+    mut r: ConfigReader,
+    v: toml.Value,
+    expected: Option<str>,
+    at: ConfigPath,
+) -> Option<toml.Entry> {
+    let entries = read_table(mut r, v, at)?
+    if entries.len() == 1 && (expected is .None || expected == .Some(entries[0].key.clone())) {
+        return .Some(entries[0].clone())
+    }
+    report(mut r, at, match expected {
+        .Some(key) => "The table is expected to have a single key '$key'",
+        .None => "The table is expected to have a single key",
+    })
+    .None
+}
+
+priv fn read_workspace_monitors(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Map<str, Vec<common.MonitorDescription>> {
+    let out: Map<str, Vec<common.MonitorDescription>> = Map.new()
+    for e in read_table(mut r, v, at) ?? [] {
+        out.insert(e.key.clone(), read_monitors(mut r, e.value, key_path(at, e.key)))
+    }
+    out
+}
+
+/// Reads one monitor or an array of them, without those that have errors.
+priv fn read_monitors(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Vec<common.MonitorDescription> {
+    let out: Vec<common.MonitorDescription> = []
+    if v is .Array(items) {
+        for i in 0..items.len() {
+            if read_monitor(mut r, items[i], index_path(at, i)) is .Some(m) { out.push(m.clone()) }
+        }
+    } else if read_monitor(mut r, v, at) is .Some(m) {
+        out.push(m.clone())
+    }
+    out
+}
+
+priv fn read_monitor(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Option<common.MonitorDescription> {
+    match v {
+        .Str(s) => accept(mut r, common.parse_monitor_description(s), at),
+        .Int(n) => accept(mut r, common.parse_monitor_description("$n"), at),
+        _ => {
+            let actual = lower_type_name(v)
+            report(mut r, at, "Expected types are 'string' or 'int'. But actual type is '$actual'")
+            .None
+        },
+    }
+}

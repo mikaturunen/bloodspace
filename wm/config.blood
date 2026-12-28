@@ -21,7 +21,7 @@ pub struct HotkeyBinding {
     pub commands: Shell<common.Cmd>
     /// `alt-h` with the physical key, which identifies the binding.
     pub key_code_text: str
-    /// The text in the config, for events and `config --get`.
+    /// The name in the config, for events and `config --get`.
     pub notation: str
 }
 
@@ -76,4 +76,50 @@ pub struct Config {
     pub gaps: Gaps = Gaps {}
     pub workspace_monitors: Map<str, Vec<common.MonitorDescription>> = Map.new()
     pub modes: Map<str, Mode> = Map.new()
+}
+
+/// One problem in a config.
+@derive(Eq, Show)
+pub struct Diagnostic {
+    /// Such as `gaps.outer.top[0]`. Empty for the whole config.
+    pub path: str = ""
+    pub message: str
+    /// The config is unusable, so the old one has to stay.
+    pub prevents_reload: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Warning, Error }
+
+/// `[ERROR] gaps.inner: Unknown key`
+pub fn Diagnostic.text(d: Diagnostic, severity: Severity) -> str {
+    let label = match severity { .Warning => "WARNING", .Error => "ERROR" }
+    if d.path == "" { "[$label] ${d.message}" } else { "[$label] ${d.path}: ${d.message}" }
+}
+
+/// The config is usable even if there are errors, unless one of them prevents the reload.
+pub struct ParsedConfig {
+    pub config: Config
+    pub errors: Vec<Diagnostic> = []
+    pub warnings: Vec<Diagnostic> = []
+}
+
+pub fn ParsedConfig.allows_reload(p: ParsedConfig) -> bool {
+    for e in p.errors { if e.prevents_reload { return false } }
+    true
+}
+
+pub fn ParsedConfig.error_texts(p: ParsedConfig) -> Vec<str> { [e.text(.Error) for e in p.errors] }
+pub fn ParsedConfig.warning_texts(p: ParsedConfig) -> Vec<str> {
+    [w.text(.Warning) for w in p.warnings]
+}
+
+/// Native tabs can't change while the server runs. `running` is the value it started with.
+pub fn ParsedConfig.warn_about_native_tabs(mut p: ParsedConfig, running: bool) {
+    let wanted = p.config.experimental_native_tabs
+    if wanted == running { return }
+    p.warnings.push(Diagnostic {
+        path: "experimental-native-tabs"
+        message: "Restart Bloodspace to change it from $running to $wanted"
+    })
 }

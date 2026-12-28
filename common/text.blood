@@ -1,0 +1,168 @@
+/// Text helpers for messages, tables and sorting.
+namespace common
+
+pub fn has_whitespace(s: str) -> bool {
+    for c in s.chars() { if std.text.is_whitespace(c) { return true } }
+    false
+}
+
+/// Joins arguments into one line and quotes those that need it.
+pub fn join_args(args: Vec<str>) -> str { std.text.join([quote_arg(a) for a in args], " ") }
+
+priv fn quote_arg(arg: str) -> str {
+    let single = arg.contains("'")
+    let double = arg.contains("\"")
+    if single && double {
+        // The shell parser can't produce such an argument.
+        let escaped = arg.replace("'", "\\'").replace("\"", "\\\"")
+        return "\"$escaped\""
+    }
+    if single { return "\"$arg\"" }
+    if double || has_whitespace(arg) { return "'$arg'" }
+    arg.clone()
+}
+
+/// Formats parser errors for the terminal. The lines after the first are indented.
+pub fn join_errors(errors: Vec<str>) -> str {
+    let blocks: Vec<str> = []
+    for e in errors {
+        let lines = [l.clone() for l in e.split("\n") if l != ""]
+        blocks.push("ERROR: ${std.text.join(lines, "\n       ")}")
+    }
+    std.text.join(blocks, "\n")
+}
+
+/// Puts `prefix` before each line and drops the empty lines.
+pub fn prepend_lines(s: str, prefix: str) -> str {
+    std.text.join(["$prefix$l" for l in s.split("\n") if l != ""], "\n")
+}
+
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// The text followed by spaces until it is `width` characters long.
+pub fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n = char_count(s)
+    while n < width {
+        out.push(" ")
+        n += 1
+    }
+    out
+}
+
+/// One line per row, with aligned columns. All rows have the same length.
+pub fn padding_table(rows: Vec<Vec<str>>, separator: str) -> Vec<str> {
+    let widths: Vec<u64> = []
+    for row in rows {
+        for i in 0..row.len() {
+            let width = char_count(row[i])
+            if i == widths.len() { widths.push(width) }
+            if width > widths[i] { widths[i] = width }
+        }
+    }
+    let lines: Vec<str> = []
+    for row in rows {
+        let cells: Vec<str> = []
+        for i in 0..row.len() {
+            let last = i + 1 == row.len()
+            cells.push(if last { row[i].clone() } else { pad_right(row[i], widths[i]) })
+        }
+        lines.push(std.text.join(cells, separator))
+    }
+    lines
+}
+
+/// Joins the parts and cuts the result after about `max` characters. The first part stays whole.
+pub fn join_truncating(parts: Vec<str>, separator: str, max: u64) -> str {
+    if parts.is_empty() { return "" }
+    let left = max
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let part = "$separator${parts[i]}"
+        let n = char_count(part)
+        if left < n / 2 { return "$out$separator…" }
+        if n >= left { return "$out${first_chars(part, left)}…" }
+        out.push(part)
+        left -= n
+    }
+    out
+}
+
+priv fn first_chars(s: str, count: u64) -> str {
+    let end: u64 = 0
+    let n: u64 = 0
+    while n < count && end < s.len() {
+        end += 1
+        while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+        n += 1
+    }
+    s[0..end].clone()
+}
+
+/// An optional sign and decimal digits.
+pub fn parse_int(s: str) -> Option<i64> {
+    if s.starts_with("-") {
+        let magnitude = digits(s[1..])?
+        if magnitude > MIN_MAGNITUDE { return .None }
+        if magnitude == MIN_MAGNITUDE { return .Some(std.i64.MIN) }
+        return .Some(-magnitude.to_i64())
+    }
+    let value = parse_uint(s)?
+    if value > std.i64.MAX.to_u64() { .None } else { .Some(value.to_i64()) }
+}
+
+const MIN_MAGNITUDE: u64 = 9_223_372_036_854_775_808
+
+/// Decimal digits with an optional `+`. `-0` is also 0.
+pub fn parse_uint(s: str) -> Option<u64> {
+    if s.starts_with("-") { return if digits(s[1..])? == 0 { .Some(0) } else { .None } }
+    digits(if s.starts_with("+") { s[1..].clone() } else { s.clone() })
+}
+
+priv fn digits(s: str) -> Option<u64> {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return .None } }
+    (try std.num.parse_u64(s)).ok()
+}
+
+priv enum Segment { Number(i64), Text(str) }
+
+/// Compares names so that `w2` comes before `w10`.
+pub fn compare_logically(a: str, b: str) -> Ordering {
+    let xs = segments(a)
+    let ys = segments(b)
+    for i in 0..std.num.min(xs.len(), ys.len()) {
+        let order = compare_segments(xs[i], ys[i])
+        if order != .Equal { return order }
+    }
+    xs.len().cmp(ys.len())
+}
+
+priv fn compare_segments(a: Segment, b: Segment) -> Ordering {
+    match (a, b) {
+        (.Number(x), .Number(y)) => x.cmp(y)
+        (.Text(x), .Text(y)) => x.cmp(y)
+        (.Number(_), .Text(_)) => .Less
+        (.Text(_), .Number(_)) => .Greater
+    }
+}
+
+priv fn segments(s: str) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let last = i + 1 == s.len()
+        let split = !last
+            && std.text.is_ascii_digit(s.byte(i)) != std.text.is_ascii_digit(s.byte(i + 1))
+        if last || split {
+            let text = s[start..i + 1].clone()
+            // A number that doesn't fit is compared as text.
+            out.push(match parse_int(text) { .Some(n) => .Number(n), .None => .Text(text.clone()) })
+            start = i + 1
+        }
+    }
+    out
+}

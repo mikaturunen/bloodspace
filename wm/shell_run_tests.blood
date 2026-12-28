@@ -1,0 +1,141 @@
+/// Ported from ShellRunTest.swift with a stand-in for the commands: `run_with` gives each word list
+/// to `fake`, and `Fake` records what a real `workspace` command would focus.
+namespace wm
+
+priv struct Fake { focused: str = "a", read: Vec<str> = [] }
+
+priv fn fake(mut f: Fake, words: Vec<str>, mut io: CmdIo) -> i32 {
+    match words[0] {
+        "true" => 0,
+        "false" => 1,
+        "fail" => io.fail("failed"),
+        "echo" => {
+            io.out.push(std.text.join(words.slice(1, words.len()), " "))
+            0
+        },
+        "warn" => {
+            io.err.push(words[1].clone())
+            0
+        },
+        "read" => {
+            f.read.push(std.mem.take(mut io.stdin))
+            0
+        },
+        "workspace" => {
+            f.focused = words[1].clone()
+            0
+        },
+        _ => 99,
+    }
+}
+
+priv struct Ran { code: i32, focused: str, read: Vec<str>, io: CmdIo }
+
+priv fn run_text(text: str, stdin: str) -> Ran {
+    let f = Fake {}
+    let io = CmdIo { stdin: stdin.clone() }
+    let sh = parse_shell_words(text) ?? .Cmd(["syntax error"])
+    let code = run_with(sh, mut io, { words, mut io => fake(mut f, words, mut io) })
+    Ran { code, focused: f.focused.clone(), read: f.read.clone(), io: move io }
+}
+
+test "or: first succeeds, short circuits" {
+    let r = run_text("true || workspace b", "")
+    assert r.code == 0 && r.focused == "a"
+}
+
+test "or: first fails, runs next" {
+    let r = run_text("false || workspace b", "")
+    assert r.code == 0 && r.focused == "b"
+}
+
+test "or: all fail, returns last exit code" {
+    assert run_text("false || false || false", "").code == 1
+    assert run_text("false || fail", "").code == 2
+}
+
+test "or: chain stops on first success" {
+    let r = run_text("false || workspace b || workspace c", "")
+    assert r.code == 0 && r.focused == "b"
+}
+
+test "and: first fails, short circuits" {
+    let r = run_text("false && workspace b", "")
+    assert r.code == 1 && r.focused == "a"
+}
+
+test "and: all succeed, returns zero" {
+    let r = run_text("true && workspace b", "")
+    assert r.code == 0 && r.focused == "b"
+}
+
+test "and: chain stops on first failure" {
+    let r = run_text("workspace b && false && workspace c", "")
+    assert r.code == 1 && r.focused == "b"
+}
+
+test "and: returns last success exit code" {
+    assert run_text("true && true && true", "").code == 0
+}
+
+test "seq: runs all regardless of exit code" {
+    let r = run_text("false; workspace b", "")
+    assert r.code == 0 && r.focused == "b"
+}
+
+test "seq: returns last command exit code" {
+    assert run_text("true; false", "").code == 1
+    assert run_text("false; true", "").code == 0
+}
+
+test "seq: concatenates stdout" {
+    let r = run_text("echo foo; echo bar; echo baz", "")
+    assert r.code == 0 && r.io.out == ["foo", "bar", "baz"]
+}
+
+test "pipe: forwards stdout as stdin" {
+    assert run_text("echo a b c | read", "").read == ["a b c"]
+    assert run_text("true | read", "lost").read == [""]
+}
+
+test "pipe: returns only last stdout" {
+    let r = run_text("echo foo | echo bar", "")
+    assert r.code == 0 && r.io.out == ["bar"]
+}
+
+test "pipe: forwards intermediate stderr" {
+    let r = run_text("warn err1 | echo out2", "")
+    assert r.code == 0 && r.io.out == ["out2"] && r.io.err == ["err1"]
+}
+
+test "pipe: pipefail returns rightmost non zero" {
+    assert run_text("false | true", "").code == 1
+    assert run_text("true | false", "").code == 1
+    assert run_text("fail | false | true", "").code == 1
+    assert run_text("true | true", "").code == 0
+}
+
+test "pipe: forwards original stdin" {
+    let r = run_text("read | echo done", "a\nb\nc\n")
+    assert r.io.out == ["done"] && r.read == ["a\nb\nc\n"]
+}
+
+test "stdin is read once and what a pipe leaves is there for the next command" {
+    assert run_text("read; read", "x").read == ["x", ""]
+    assert run_text("true | true; read", "x").read == ["x"]
+}
+
+test "an empty expression succeeds and prints nothing" {
+    let r = run_text("", "")
+    assert r.code == 0 && r.io.out.is_empty() && r.io.err.is_empty()
+}
+
+test "run_shell gives each command to the dispatcher" {
+    provide { FakeMac } {
+        let w = World.new()
+        let io = CmdIo {}
+        let quit: Shell<common.Cmd> = .Cmd(common.Cmd { args: .QuitServer })
+        let code = run_shell(mut w, .Seq([quit.clone(), quit.clone()]), CmdEnv {}, mut io)
+        assert code == common.EXIT_FAIL || w.quit_requested
+    }
+}

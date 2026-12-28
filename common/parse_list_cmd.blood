@@ -1,0 +1,119 @@
+/// Commands that print lists.
+namespace common
+
+priv fn output_flags(read_format: fn(mut Raw, Vec<str>, u64) -> Step) -> Vec<Flag> {
+    [Flag { name: "--format", read: read_format }, switch("--count"), switch("--json")]
+}
+
+priv fn output_conflicts() -> Vec<Vec<str>> { [["--count", "--format"], ["--count", "--json"]] }
+
+/// Upstream checks this after all other rules.
+priv fn output(raw: Raw) -> Output fails { Stop } {
+    let json = has(raw, "--json")
+    if json && json_format_problem(raw.format) is .Some(problem) { fail Stop.Failure(problem.clone()) }
+    Output { format: raw.format.clone(), count: has(raw, "--count"), json }
+}
+
+priv fn build_list_apps(args: Vec<str>) -> Cmd fails { Stop } {
+    let flags = output_flags(read_app_format)
+    flags.push(Flag { name: "--macos-native-hidden", read: read_yes_no })
+    let raw = scan(args, Spec { flags, conflicts: output_conflicts() })?
+    let macos_hidden = raw.yes_no.lookup("--macos-native-hidden")
+    command(raw, .ListApps { macos_hidden, output: output(raw)? })
+}
+
+priv fn build_list_modes(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--count"), switch("--current"), switch("--json")]
+        conflicts: [["--count", "--current"], ["--count", "--json"]]
+    })?
+    command(raw, .ListModes {
+        current: has(raw, "--current")
+        count: has(raw, "--count")
+        json: has(raw, "--json")
+    })
+}
+
+priv fn build_list_monitors(args: Vec<str>) -> Cmd fails { Stop } {
+    let flags = output_flags(read_monitor_format)
+    flags.push(Flag { name: "--focused", read: read_yes_no })
+    flags.push(Flag { name: "--mouse", read: read_yes_no })
+    let raw = scan(args, Spec { flags, conflicts: output_conflicts() })?
+    let focused = raw.yes_no.lookup("--focused")
+    let mouse = raw.yes_no.lookup("--mouse")
+    command(raw, .ListMonitors { focused, mouse, output: output(raw)? })
+}
+
+priv fn build_list_windows(args: Vec<str>) -> Cmd fails { Stop } {
+    let flags = output_flags(read_window_format)
+    flags.push(switch("--all"))
+    flags.push(switch("--focused"))
+    flags.push(Flag { name: "--monitor", read: read_monitor_ids })
+    flags.push(Flag { name: "--workspace", read: read_workspace_filters })
+    flags.push(Flag { name: "--pid", read: read_pid })
+    flags.push(Flag { name: "--app-bundle-id", read: read_app_bundle_id })
+    let raw = scan(args, Spec {
+        flags
+        conflicts: [
+            ["--all", "--focused", "--workspace"],
+            ["--all", "--focused", "--monitor"],
+            ["--count", "--format"],
+            ["--count", "--json"],
+        ]
+    })?
+    let all = has(raw, "--all")
+    let focused = has(raw, "--focused")
+    let by_place = has(raw, "--monitor") || has(raw, "--workspace")
+    let filtered = by_place || has(raw, "--pid") || has(raw, "--app-bundle-id")
+    rule(
+        focused || all || by_place,
+        "Mandatory option is not specified (--focused|--all|--monitor|--workspace)",
+    )?
+    rule(
+        !(all && (filtered || focused)),
+        "--all conflicts with \"filtering\" flags. Please use '--monitor all' instead of '--all' alias",
+    )?
+    rule(!(focused && filtered), "--focused conflicts with other \"filtering\" flags")?
+    let filter = WindowFilter {
+        monitors: if all { [.All] } else { raw.monitors.clone() }
+        focused
+        workspaces: raw.workspaces.clone()
+        pid: raw.pid
+        app_bundle_id: raw.text.lookup("--app-bundle-id")
+    }
+    command(raw, .ListWindows { filter, output: output(raw)? })
+}
+
+priv fn build_list_workspaces(args: Vec<str>) -> Cmd fails { Stop } {
+    let flags = output_flags(read_workspace_format)
+    flags.push(switch("--focused"))
+    flags.push(switch("--all"))
+    flags.push(Flag { name: "--visible", read: read_yes_no })
+    flags.push(Flag { name: "--empty", read: read_yes_no })
+    flags.push(Flag { name: "--monitor", read: read_monitor_ids })
+    let raw = scan(args, Spec {
+        flags
+        conflicts: [
+            ["--all", "--focused", "--monitor"],
+            ["--count", "--format"],
+            ["--count", "--json"],
+        ]
+    })?
+    let all = has(raw, "--all")
+    let focused = has(raw, "--focused")
+    let by_monitor = has(raw, "--monitor")
+    let filtered = by_monitor || has(raw, "--visible") || has(raw, "--empty")
+    rule(all || focused || by_monitor, "Mandatory option is not specified (--all|--focused|--monitor)")?
+    rule(!(all && filtered), "--all conflicts with any other \"filtering\" options")?
+    rule(!(focused && filtered), "--focused conflicts with all other \"filtering\" options")?
+    let filter: WorkspaceListFilter = if all { WorkspaceListFilter { monitors: [.All] } } else {
+        if focused { WorkspaceListFilter { monitors: [.Focused], visible: .Some(true) } } else {
+            WorkspaceListFilter {
+                monitors: raw.monitors.clone()
+                visible: raw.yes_no.lookup("--visible")
+                empty: raw.yes_no.lookup("--empty")
+            }
+        }
+    }
+    command(raw, .ListWorkspaces { filter, output: output(raw)? })
+}

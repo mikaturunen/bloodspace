@@ -34,3 +34,27 @@ Format:
 - Answer: Keep `Absent` separate from `Present(false)` for `is_focused` and `is_main`; a missing value counts against a popup. `is_focused_window_of_app` is `Timeout` if the app's focused window or the window's own id times out, and `Present(false)` if the app has no focused window. An unknown window level is `Absent`, which rules treat as "not normal".
 - Based on: `AxUiElementWindowType.swift`, all 139 upstream dumps
 - Changed: nothing
+
+## Q4: Should a composed accent in a regex match a decomposed one in a title or app name?
+- Asked by: 1a, 2026-12-28
+- Answer: Yes, because Swift's regexes do. `common` has no Unicode normalisation, so the macOS layer gets an operation that composes text, and the matchers use it on the text and the pattern. To do after 1d is merged; until then it is an `open` row in `docs/CONFORMANCE.md`.
+- Based on: `CaseInsensitiveRegex.swift`, 1a's comparison with `swift`
+- Changed: nothing yet
+
+## Q5: Who parses `exec-and-forget`?
+- Asked by: 1a, 2026-12-28
+- Answer: The string parser in `wm`, before the shell lexer, and only where the config allows it. `common.parse_cmd` rejects it, so the CLI can't run it.
+- Based on: `parseCommand.swift`
+- Changed: nothing
+
+## Q6: May `server_fake` allow FFI, so that tests in `mac` can use the shim?
+- Asked by: 1d, 2026-12-28
+- Answer: No. Only the new package `app` depends on `mac`. The fake server must not be able to reach the real macOS layer.
+- Based on: the safety rule in `CLAUDE.md`
+- Changed: package `app` added, `server` no longer depends on `mac`, `tools/done.sh` checks it
+
+## Q7: How often may a command read its stdin?
+- Asked by: 1b, 2026-12-28
+- Answer: Once. Use `std.mem.take(mut io.stdin)`, so that a second read gives nothing.
+- Based on: `CmdIo.swift`, `CmdStdin.readAll`
+- Changed: nothing

@@ -1,0 +1,221 @@
+/// `--format` strings and `$` interpolation.
+namespace common
+
+/// The kinds of things that list commands print.
+@derive(Copy, Eq, Show)
+pub enum ObjectKind { Window, Workspace, App, Monitor }
+
+@derive(Eq)
+priv enum Piece { Literal(str), Var(str) }
+
+priv fn own_vars(kind: ObjectKind) -> Vec<FormatVar> {
+    match kind {
+        .Window => [
+            .WindowId,
+            .WindowIdNative,
+            .WindowIsFullscreen,
+            .WindowTitle,
+            .WindowLayout,
+            .WindowParentContainerLayout,
+        ]
+        .Workspace => [
+            .WorkspaceName,
+            .WorkspaceIsFocused,
+            .WorkspaceIsVisible,
+            .WorkspaceRootContainerLayout,
+        ]
+        .App => [.AppBundleId, .AppName, .AppPid, .AppExecPath, .AppBundlePath]
+        .Monitor => [.MonitorId, .MonitorAppkitNsscreenScreensId, .MonitorName, .MonitorIsMain]
+    }
+}
+
+priv fn vars_of(kinds: Vec<ObjectKind>) -> Vec<FormatVar> {
+    let vars: Vec<FormatVar> = []
+    for k in kinds { for v in own_vars(k) { vars.push(v) } }
+    vars
+}
+
+pub fn FormatVar.all() -> Vec<FormatVar> {
+    let kinds: Vec<ObjectKind> = [.Window, .Workspace, .App, .Monitor]
+    vars_of(kinds)
+}
+
+/// The kind of object that `v` describes.
+pub fn FormatVar.object(v: FormatVar) -> ObjectKind {
+    match v {
+        .WindowId
+        | .WindowIdNative
+        | .WindowIsFullscreen
+        | .WindowTitle
+        | .WindowLayout
+        | .WindowParentContainerLayout => .Window
+        .WorkspaceName
+        | .WorkspaceIsFocused
+        | .WorkspaceIsVisible
+        | .WorkspaceRootContainerLayout => .Workspace
+        .AppBundleId | .AppName | .AppPid | .AppExecPath | .AppBundlePath => .App
+        .MonitorId | .MonitorAppkitNsscreenScreensId | .MonitorName | .MonitorIsMain => .Monitor
+    }
+}
+
+pub fn format_var_name(v: FormatVar) -> str {
+    match v {
+        .WindowId => "window-id"
+        .WindowIdNative => "window-id-native"
+        .WindowIsFullscreen => "window-is-fullscreen"
+        .WindowTitle => "window-title"
+        .WindowLayout => "window-layout"
+        .WindowParentContainerLayout => "window-parent-container-layout"
+        .WorkspaceName => "workspace"
+        .WorkspaceIsFocused => "workspace-is-focused"
+        .WorkspaceIsVisible => "workspace-is-visible"
+        .WorkspaceRootContainerLayout => "workspace-root-container-layout"
+        .AppBundleId => "app-bundle-id"
+        .AppName => "app-name"
+        .AppPid => "app-pid"
+        .AppExecPath => "app-exec-path"
+        .AppBundlePath => "app-bundle-path"
+        .MonitorId => "monitor-id"
+        .MonitorAppkitNsscreenScreensId => "monitor-appkit-nsscreen-screens-id"
+        .MonitorName => "monitor-name"
+        .MonitorIsMain => "monitor-is-main"
+    }
+}
+
+pub fn format_var_from_name(s: str) -> Option<FormatVar> { parse_format_var(s).ok() }
+
+priv fn parse_format_var(s: str) -> Result<FormatVar, str> {
+    parse_raw(s, FormatVar.all(), { v => format_var_name(v) })
+}
+
+priv const PLAIN_VARS: [str; 3] = ["right-padding", "newline", "tab"]
+
+/// The names that can stand in `%{..}` when printing an object of this kind.
+pub fn available_vars(kind: ObjectKind) -> Vec<str> {
+    let kinds: Vec<ObjectKind> = match kind {
+        .Window => [.Window, .Workspace, .Monitor, .App]
+        .Workspace => [.Workspace, .Monitor]
+        .App => [.App]
+        .Monitor => [.Monitor]
+    }
+    let names = [format_var_name(v) for v in vars_of(kinds)]
+    for p in PLAIN_VARS { names.push(p.clone()) }
+    names
+}
+
+/// Accepts every variable. Whether the object has it turns out when it is printed, as upstream.
+pub fn parse_format(s: str) -> Result<Vec<FormatToken>, str> {
+    let tokens: Vec<FormatToken> = []
+    for piece in split_vars(s, '%')? {
+        tokens.push(match piece { .Literal(text) => .Literal(text.clone()), .Var(v) => parse_var(v)? })
+    }
+    .Ok(tokens)
+}
+
+priv fn parse_var(name: str) -> Result<FormatToken, str> {
+    if format_var_from_name(name) is .Some(v) { return .Ok(.Var(v)) }
+    match name {
+        "right-padding" => .Ok(.RightPadding)
+        "newline" => .Ok(.Newline)
+        "tab" => .Ok(.Tab)
+        _ => {
+            let names = [format_var_name(v) for v in FormatVar.all()]
+            for p in PLAIN_VARS { names.push(p.clone()) }
+            .Err("Can't parse '$name'.\nPossible values: ${union_literal(names)}")
+        }
+    }
+}
+
+/// The left side of `test`.
+priv fn parse_test_lhs(s: str) -> Result<FormatVar, str> {
+    let pieces = split_vars(s, '%')?
+    let vars: Vec<FormatVar> = []
+    for piece in pieces { if piece is .Var(name) { vars.push(parse_format_var(name)?) } }
+    if pieces.len() == 1 && vars.len() == 1 { return .Ok(vars[0]) }
+    .Err("Left hand side must be a single interpolation variable")
+}
+
+/// The right side of `test`. An empty text is an error too, as upstream.
+priv fn parse_test_rhs(s: str) -> Result<str, str> {
+    let pieces = split_vars(s, '%')?
+    if pieces.len() == 1 && pieces[0] is .Literal(text) { return .Ok(text.clone()) }
+    .Err("Right hand side doesn't allow interpolation variables")
+}
+
+/// Why `--json` can't print this format, if so.
+priv fn json_format_problem(format: Vec<FormatToken>) -> Option<str> {
+    for token in format {
+        if token is .RightPadding {
+            return .Some(
+                "%{right-padding} interpolation variable is not allowed when --json is used",
+            )
+        }
+        if token is .Literal(text) && text.replace(" ", "") != "" {
+            return .Some(
+                "Only interpolation variables and spaces are allowed in '--format' when '--json' is used",
+            )
+        }
+    }
+    .None
+}
+
+/// Replaces `${name}` with values from `vars`, or lists every problem.
+pub fn interpolate(s: str, vars: Map<str, str>) -> Result<str, Vec<str>> {
+    let pieces = match split_vars(s, '$') { .Ok(p) => p.clone(), .Err(e) => { return .Err([e.clone()]) } }
+    let out: str = ""
+    let errors: Vec<str> = []
+    for piece in pieces {
+        match piece {
+            .Literal(text) => { out.push(text) }
+            .Var(name) => {
+                if vars.get_view(name) is .Some(value) { out.push(value) } else {
+                    errors.push(
+                        "Env variable '$name' isn't presented in Bloodspace.app env vars, or not available for interpolation (because it's mutated)",
+                    )
+                }
+            }
+        }
+    }
+    if errors.is_empty() { .Ok(out) } else { .Err(errors) }
+}
+
+/// Splits `text %{name}` where `marker` is the character before the brace. A marker elsewhere is
+/// plain text. There are no empty literals in the result.
+priv fn split_vars(s: str, marker: u8) -> Result<Vec<Piece>, str> {
+    let out: Vec<Piece> = []
+    let literal_start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        if s.byte(at) != marker || at + 1 == s.len() || s.byte(at + 1) != '{' {
+            at += 1
+            continue
+        }
+        if at > literal_start { out.push(.Literal(s[literal_start..at].clone())) }
+        let end = var_end(s, at + 2, marker)?
+        out.push(.Var(s[at + 2..end].clone()))
+        at = end + 1
+        literal_start = at
+    }
+    if s.len() > literal_start { out.push(.Literal(s[literal_start..].clone())) }
+    .Ok(out)
+}
+
+/// The position of the `}` that ends the name at `start`.
+priv fn var_end(s: str, start: u64, marker: u8) -> Result<u64, str> {
+    for i in start..s.len() {
+        let c = s.byte(i)
+        if c == '}' { return .Ok(i) }
+        if c == '{' {
+            return .Err(
+                "Can't parse '${s[start..i + 1]}' inside interpolation (Open curly brace is invalid character)",
+            )
+        }
+        if c == marker {
+            let text = s[i..i + 1].clone()
+            return .Err(
+                "Can't parse '${s[start..i + 1]}' inside interpolation ('$text' is disallowed character)",
+            )
+        }
+    }
+    .Err("Unbalanced curly braces")
+}

@@ -33,7 +33,9 @@ deliberate difference.
 | `common` | geometry, enums, string helpers, command-line argument model and parsers, help text, client/server protocol | none |
 | `wm` | tree, layout, focus, monitors, normalisation, sessions, commands, shell, config, format, window heuristics; the `wm.Mac` service interface | only through services |
 | `mac` | `mac.Live`, the layer implementing `wm.Mac`, plus the Objective-C shim | FFI |
-| `server` | app entry point, event loop, Unix socket server, subscriptions, tray menu content | Unix sockets, files, processes |
+| `server` | event loop, Unix socket server, subscriptions, tray menu content, startup and shutdown. It doesn't depend on `mac` | Unix sockets, files |
+| `app` | the Objective-C host `main.m` and the exported core function that runs `server` on `mac.Live`. The only package that can reach the real macOS layer | FFI |
+| `server_fake` | `server` on `wm.FakeMac`, for end-to-end tests, never bundled | Unix sockets, files |
 | `cli` | the `bloodspace` client | Unix sockets, stdio |
 
 ## Core design

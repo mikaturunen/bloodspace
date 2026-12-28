@@ -1,0 +1,119 @@
+namespace common.tests
+
+test "arguments are joined and quoted" {
+    assert common.join_args([]) == ""
+    assert common.join_args(["a", "b c", "it's", "say \"hi\"", "'\""])
+        == "a 'b c' \"it's\" 'say \"hi\"' \"\\'\\\"\""
+}
+
+test "commands print as text" {
+    let parsed = common.parse_cmd(["move-through", "--window-id", "1", "left"])
+    assert parsed is .Cmd(_)
+    if parsed is .Cmd(cmd) { assert cmd.text() == "move --window-id 1 left" }
+    assert common.Cmd { args: .ExecAndForget(" echo 'foo'") }.text() == "exec-and-forget  echo 'foo'"
+}
+
+test "every parsed command has a listed name" {
+    let parsed: u64 = 0
+    for name in common.cmd_names() {
+        if common.parse_cmd([name.clone()]) is .Cmd(cmd) {
+            assert cmd.args.name() == name
+            parsed += 1
+        }
+    }
+    assert parsed > 10
+    assert common.CmdArgs.MacosNativeMinimize.name() == "macos-native-minimize"
+    assert common.cmd_names().contains(common.CmdArgs.QuitServer.name())
+}
+
+test "errors are indented and lose empty lines" {
+    assert common.join_errors(["a\n\nb", "c"]) == "ERROR: a\n       b\nERROR: c"
+}
+
+test "tables are aligned" {
+    assert common.padding_table([["é", "b", "c"], ["aaa", "b", "cc"]], " | ")
+        == ["é   | b | c", "aaa | b | cc"]
+    assert common.padding_table([], " | ").is_empty()
+}
+
+test "long lists are cut" {
+    assert common.join_truncating([], ", ", 5) == ""
+    assert common.join_truncating(["abcdefgh"], ", ", 5) == "abcdefgh"
+    assert common.join_truncating(["a", "b", "c"], ", ", 25) == "a, b, c"
+    assert common.join_truncating(["a", "bcdefgh"], ", ", 5) == "a, bcd…"
+    assert common.join_truncating(["a", "bcdefghijklm"], ", ", 5) == "a, …"
+}
+
+test "numbers parse as in Swift" {
+    assert common.parse_int("-9223372036854775808") == .Some(std.i64.MIN)
+    assert common.parse_int("-9223372036854775809") == .None
+    assert common.parse_int("9223372036854775808") == .None
+    assert common.parse_int("+007") == .Some(7)
+    for bad in ["", "+", "-", "--1", "+-1", "1_0", " 1", "٣"] {
+        assert common.parse_int(bad) == .None
+        assert common.parse_uint(bad) == .None
+    }
+    assert common.parse_uint("-0") == .Some(0)
+    assert common.parse_uint("-1") == .None
+    assert common.parse_uint("18446744073709551615") == .Some(std.u64.MAX)
+}
+
+test "names sort by their numbers" {
+    let names: Vec<str> = ["w10", "b", "w2", "10", "w2a", "2", ""]
+    names.sort_by { a, b => common.compare_logically(a, b) }
+    assert names == ["", "2", "10", "b", "w2", "w2a", "w10"]
+}
+
+test "logical order is antisymmetric" {
+    verify.property(seed: 5, trials: 500) { mut t =>
+        let a = t.draw<str>()
+        let b = t.draw<str>()
+        let forward = common.compare_logically(a, b)
+        let back = common.compare_logically(b, a)
+        (forward == .Less) == (back == .Greater) && (forward == .Equal) == (back == .Equal)
+    }
+}
+
+test "interpolation" {
+    let vars: Map<str, str> = Map.new()
+    vars.insert("A", "1")
+    assert common.interpolate("x$${A}y$$z$", vars) == .Ok("x1y$$z$")
+    assert common.interpolate("$${B}$${A}$${C}", vars) is .Err(_)
+    if common.interpolate("$${B}$${C}", vars) is .Err(errors) { assert errors.len() == 2 }
+    assert common.interpolate("$${a$$}", vars)
+        == .Err(["Can't parse 'a$$' inside interpolation ('$$' is disallowed character)"])
+}
+
+test "format strings" {
+    assert common.parse_format("") == .Ok([])
+    assert common.parse_format("100%%{app-name}%") == .Ok([.Literal("100%"), .Var(.AppName), .Literal("%")])
+    assert common.parse_format("%{tab}%{newline}%{right-padding}") == .Ok([.Tab, .Newline, .RightPadding])
+    assert common.parse_format("%{a{b}")
+        == .Err("Can't parse 'a{' inside interpolation (Open curly brace is invalid character)")
+    for v in common.FormatVar.all() {
+        assert common.format_var_from_name(common.format_var_name(v)) == .Some(v)
+        assert common.available_vars(v.object()).contains(common.format_var_name(v))
+    }
+}
+
+test "monitor descriptions" {
+    assert common.parse_monitor_description("2") == .Ok(.SequenceNumber(2))
+    for n in ["0", "-1"] {
+        assert common.parse_monitor_description(n)
+            == .Err("Monitor sequence numbers uses 1-based indexing. Values less than 1 are illegal")
+    }
+    assert common.parse_monitor_description("secondary") == .Ok(.Secondary)
+    assert common.parse_monitor_description("")
+        == .Err("Empty string is an illegal monitor description")
+    assert common.parse_monitor_description("[") is .Err(_)
+}
+
+test "the CLI lists all commands but exec-and-forget" {
+    assert common.cmd_names().len() == 46
+    assert common.cmd_summaries().len() == 45
+    let usage = common.cli_usage("bloodspace")
+    assert usage.starts_with("USAGE: bloodspace [-h|--help] [-v|--version] <subcommand> [<args>...]\n\nSUBCOMMANDS:\n  balance-sizes")
+    assert usage.contains("\n  close                           Close the focused window\n")
+    assert !usage.contains("exec-and-forget ")
+    for n in common.cmd_names() { assert !(common.help_text(n) ?? "aerospace").contains("aerospace") }
+}
