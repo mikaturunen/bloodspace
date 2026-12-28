@@ -1,0 +1,16 @@
+namespace common
+
+pub fn parse_monitor_description(s: str) -> Result<MonitorDescription, str> {
+    if parse_int(s) is .Some(n) {
+        if n < 1 {
+            return .Err(
+                "Monitor sequence numbers uses 1-based indexing. Values less than 1 are illegal",
+            )
+        }
+        return .Ok(.SequenceNumber(n.to_u64()))
+    }
+    if s == "main" { return .Ok(.Main) }
+    if s == "secondary" { return .Ok(.Secondary) }
+    if s == "" { return .Err("Empty string is an illegal monitor description") }
+    match regex_is_valid(s) { .Ok(_) => .Ok(.Pattern(s.clone())), .Err(e) => .Err(e.clone()) }
+}

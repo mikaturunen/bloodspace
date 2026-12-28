@@ -1,0 +1,368 @@
+/// What each command accepts, and the rules between its arguments.
+namespace common
+
+/// `args[0]` is the command's name. `exec-and-forget` is unknown here, because only the config
+/// accepts it and takes the rest of the line as it is.
+pub fn parse_cmd(args: Vec<str>) -> Parsed {
+    let name: str = if args.is_empty() { "" } else { args[0].clone() }
+    if name == "" { return failure("Can't parse empty string command") }
+    let rest = args.slice(1, args.len())
+    if name == "list-windows" {
+        // The old name of the flag.
+        rest = [if a == "--app-id" { "--app-bundle-id" } else { a.clone() } for a in rest]
+    }
+    match try build(name, rest) {
+        .Ok(cmd) => .Cmd(Cmd { raw: rest, ..cmd.clone() })
+        .Err(.Help) => .Help(help_text(canonical_name(name)) ?? "")
+        .Err(.Failure(message)) => failure(message)
+    }
+}
+
+/// Every command fails with the same code.
+priv fn failure(message: str) -> Parsed {
+    .Failure { message: message.clone(), exit_code: EXIT_FAIL }
+}
+
+/// Resolves the deprecated names.
+priv fn canonical_name(name: str) -> str {
+    match name {
+        "move-through" => "move"
+        "move-workspace-to-display" => "move-workspace-to-monitor"
+        _ => name.clone()
+    }
+}
+
+priv fn build(name: str, args: Vec<str>) -> Cmd fails { Stop } {
+    match name {
+        "balance-sizes" => build_plain(args, .BalanceSizes, [workspace_flag()])?
+        "close" => build_close(args)?
+        "close-all-windows-but-current" => build_close_all(args)?
+        "config" => build_config(args)?
+        "debug-windows" => build_plain(args, .DebugWindows, [window_flag()])?
+        "echo" => build_echo(args)?
+        "enable" => build_enable(args)?
+        "eval" => build_eval(args)?
+        "false" => build_plain(args, .False, [])?
+        "flatten-workspace-tree" => build_plain(args, .FlattenWorkspaceTree, [workspace_flag()])?
+        "focus" => build_focus(args)?
+        "focus-back-and-forth" => build_plain(args, .FocusBackAndForth, [])?
+        "focus-monitor" => build_focus_monitor(args)?
+        "fullscreen" => build_fullscreen(args)?
+        "join-with" => build_join_with(args)?
+        "layout" => build_layout(args)?
+        "list-apps" => build_list_apps(args)?
+        "list-exec-env-vars" => build_plain(args, .ListExecEnvVars, [])?
+        "list-modes" => build_list_modes(args)?
+        "list-monitors" => build_list_monitors(args)?
+        "list-windows" => build_list_windows(args)?
+        "list-workspaces" => build_list_workspaces(args)?
+        "macos-native-fullscreen" => build_native_fullscreen(args)?
+        "macos-native-minimize" => build_plain(args, .MacosNativeMinimize, [window_flag()])?
+        "mode" => build_mode(args)?
+        "move" | "move-through" => build_move(args)?
+        "move-mouse" => build_move_mouse(args)?
+        "move-node-to-monitor" => build_node_to_monitor(args)?
+        "move-node-to-workspace" => build_node_to_workspace(args)?
+        "move-workspace-to-monitor" => build_workspace_to_monitor(args, true)?
+        // The deprecated name never checked `--wrap-around`.
+        "move-workspace-to-display" => build_workspace_to_monitor(args, false)?
+        "quit-server" => build_plain(args, .QuitServer, [])?
+        "reload-config" => build_reload_config(args)?
+        "resize" => build_resize(args)?
+        "run-callback" => build_run_callback(args)?
+        "split" => build_split(args)?
+        "subscribe" => build_subscribe(args)?
+        "summon-workspace" => build_summon_workspace(args)?
+        "swap" => build_swap(args)?
+        "test" => Cmd { args: .Test(build_test(args)?) }
+        "test-not" => Cmd { args: .TestNot(build_test(args)?) }
+        "trigger-binding" => build_trigger_binding(args)?
+        "true" => build_plain(args, .True, [])?
+        "volume" => build_volume(args)?
+        "workspace" => build_workspace(args)?
+        "workspace-back-and-forth" => build_plain(args, .WorkspaceBackAndForth, [])?
+        _ => fail Stop.Failure("Unrecognized subcommand '$name'")
+    }
+}
+
+priv fn window_flag() -> Flag { Flag { name: "--window-id", read: read_window_id } }
+priv fn workspace_flag() -> Flag { Flag { name: "--workspace", read: read_workspace } }
+priv fn switch(name: str) -> Flag { Flag { name: name.clone(), read: read_switch } }
+priv fn optional_dashes() -> Positional { Positional { placeholder: .None, read: read_optional_dashes } }
+priv fn mandatory(placeholder: str, read: fn(mut Raw, Vec<str>, u64) -> Step) -> Positional {
+    Positional { placeholder: .Some(placeholder.clone()), read }
+}
+priv fn directions() -> str { union_literal([d.raw() for d in Direction.all()]) }
+
+priv const MONITOR_TARGETS: str = "(left|down|up|right|next|prev|<monitor-pattern>)"
+priv const WORKSPACE_TARGETS: str = "(<workspace-name>|next|prev)"
+
+/// A command with the options that all commands share.
+priv fn command(raw: Raw, args: CmdArgs) -> Cmd {
+    let stdin: Option<bool> = if has(raw, "--stdin") { .Some(true) } else {
+        if has(raw, "--no-stdin") { .Some(false) } else { .None }
+    }
+    Cmd { args: args.clone(), window_id: raw.window, workspace: raw.workspace.clone(), stdin }
+}
+
+/// Fails with `message` unless `ok`.
+priv fn rule(ok: bool, message: str) fails { Stop } {
+    if !ok { fail Stop.Failure(message.clone()) }
+}
+
+/// The value of a mandatory argument. `scan` already failed if it is missing.
+priv fn need<T: std.Clone>(value: Option<T>) -> T fails { Stop } {
+    match value { .Some(v) => v.clone(), .None => fail Stop.Failure("Argument is mandatory") }
+}
+
+priv fn build_plain(args: Vec<str>, cmd: CmdArgs, move flags: Vec<Flag>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec { flags })?
+    command(raw, cmd)
+}
+
+priv fn build_close(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec { flags: [switch("--quit-if-last-window"), window_flag()] })?
+    command(raw, .Close { quit_if_last_window: has(raw, "--quit-if-last-window") })
+}
+
+priv fn build_close_all(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec { flags: [switch("--quit-if-last-window")] })?
+    command(raw, .CloseAllWindowsButCurrent { quit_if_last_window: has(raw, "--quit-if-last-window") })
+}
+
+priv fn build_config(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [
+            Flag { name: "--get", read: read_config_key },
+            switch("--major-keys"),
+            switch("--all-keys"),
+            switch("--config-path"),
+            switch("--json"),
+            switch("--keys"),
+        ]
+    })?
+    let modes: Vec<str> = ["--get", "--major-keys", "--all-keys", "--config-path"]
+    let used = [m.clone() for m in modes if has(raw, m)]
+    rule(!used.is_empty(), "Mandatory flag is not specified (--get|--major-keys|--all-keys|--config-path)")?
+    rule(used.len() == 1, "Conflicting flags are specified: ${std.text.join(used, ", ")}")?
+    let key = raw.text.lookup("--get")
+    let json = has(raw, "--json")
+    let keys = has(raw, "--keys")
+    rule(!keys || key is .Some(_), "--keys flag requires --get flag")?
+    rule(!json || key is .Some(_), "--json flag requires --get flag")?
+    let query: ConfigQuery = if key is .Some(k) { .Get { key: k.clone(), json, keys } } else {
+        match used[0] { "--major-keys" => .MajorKeys, "--all-keys" => .AllKeys, _ => .ConfigPath }
+    }
+    command(raw, .Config(query))
+}
+
+priv fn build_echo(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--stderr"), window_flag()]
+        positional: [mandatory("--", read_mandatory_dashes), mandatory("<string>", read_strings)]
+    })?
+    command(raw, .Echo { args: raw.strings.clone(), to_stderr: has(raw, "--stderr") })
+}
+
+priv fn build_enable(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--fail-if-noop")]
+        positional: [mandatory(union_literal([t.raw() for t in Toggle.all()]), read_toggle)]
+    })?
+    let target = need(raw.toggle)?
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    rule(!(target == .Toggle && fail_if_noop), "--fail-if-noop is incompatible with 'toggle' argument")?
+    command(raw, .Enable { target, fail_if_noop })
+}
+
+priv fn build_eval(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--stdin")]
+        positional: [optional_dashes(), mandatory("<bloodspace-shell-expr>", read_argument)]
+    })?
+    command(raw, .Eval { expr: need(raw.argument)? })
+}
+
+priv fn build_join_with(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [window_flag()]
+        positional: [mandatory(directions(), read_direction)]
+    })?
+    command(raw, .JoinWith { direction: plain_direction(raw)? })
+}
+
+priv fn plain_direction(raw: Raw) -> Direction fails { Stop } {
+    let found: Option<Direction> = if raw.direction is .Some(.Direction(d)) { .Some(d) } else { .None }
+    need(found)?
+}
+
+priv fn build_fullscreen(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--no-outer-gaps"), switch("--fail-if-noop"), window_flag()]
+        positional: [Positional { placeholder: .None, read: read_on_off }]
+    })?
+    let toggle = raw.toggle ?? .Toggle
+    let no_outer_gaps = has(raw, "--no-outer-gaps")
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    rule(!(toggle == .Off && no_outer_gaps), "--no-outer-gaps is incompatible with 'off' argument")?
+    rule(!fail_if_noop || toggle != .Toggle, "--fail-if-noop requires 'on' or 'off' argument")?
+    command(raw, .Fullscreen { toggle, no_outer_gaps, fail_if_noop })
+}
+
+priv fn build_native_fullscreen(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--fail-if-noop"), window_flag()]
+        positional: [Positional { placeholder: .None, read: read_on_off }]
+    })?
+    let toggle = raw.toggle ?? .Toggle
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    rule(!fail_if_noop || toggle != .Toggle, "--fail-if-noop requires 'on' or 'off' argument")?
+    command(raw, .MacosNativeFullscreen { toggle, fail_if_noop })
+}
+
+priv const ROOT_WITH_TILING: str = "layout command: --root and tiling|floating are incompatible"
+priv const NEXT_WINDOW_LAYOUTS: str = "layout command: --for-next-detected-window allows only one tiling|floating <target-layout> argument"
+
+priv fn build_layout(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [
+            window_flag(),
+            workspace_flag(),
+            switch("--root"),
+            switch("--fail-if-noop"),
+            switch("--for-next-detected-window"),
+        ]
+        positional: [
+            mandatory(union_literal([l.raw() for l in LayoutDescription.all()]), read_layouts),
+        ]
+        conflicts: [["--window-id", "--workspace"]]
+        exclusive: .Some("--for-next-detected-window")
+    })?
+    let root = has(raw, "--root")
+    let fail_if_noop = has(raw, "--fail-if-noop")
+    let for_next_detected_window = has(raw, "--for-next-detected-window")
+    let single = raw.layouts.len() == 1
+    let window_modes = [l for l in raw.layouts if l is .Tiling | .Floating]
+    rule(!root || window_modes.is_empty(), ROOT_WITH_TILING)?
+    rule(!for_next_detected_window || single && window_modes.len() == 1, NEXT_WINDOW_LAYOUTS)?
+    rule(raw.workspace is .None || root, "--workspace flag requires using an explicit --root flag")?
+    rule(!fail_if_noop || single, "--fail-if-noop allows only one <target-layout> argument")?
+    command(raw, .Layout(LayoutArgs {
+        toggle_between: raw.layouts.clone()
+        root
+        fail_if_noop
+        for_next_detected_window
+    }))
+}
+
+priv fn build_mode(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        positional: [optional_dashes(), mandatory("<binding-mode>", read_argument)]
+    })?
+    command(raw, .Mode { target: need(raw.argument)? })
+}
+
+priv fn build_reload_config(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--no-gui"), switch("--dry-run"), switch("--warnings-as-errors")]
+    })?
+    command(raw, .ReloadConfig {
+        no_gui: has(raw, "--no-gui")
+        dry_run: has(raw, "--dry-run")
+        warnings_as_errors: has(raw, "--warnings-as-errors")
+    })
+}
+
+priv fn build_resize(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [window_flag()]
+        positional: [
+            mandatory("(smart|smart-opposite|width|height)", read_dimension),
+            mandatory("[+|-]<number>", read_units),
+        ]
+        negative_numbers: true
+    })?
+    command(raw, .Resize { dimension: need(raw.dimension)?, units: need(raw.units)? })
+}
+
+priv fn build_run_callback(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--for-every-window"), window_flag()]
+        positional: [mandatory("<callback>", read_callback)]
+        conflicts: [["--for-every-window", "--window-id"]]
+    })?
+    let callback = need(raw.callback)?
+    let for_every_window = has(raw, "--for-every-window")
+    let per_window = callback == .OnWindowDetected
+    rule(!for_every_window || per_window, "--for-every-window is only allowed with 'on-window-detected'")?
+    rule(raw.window is .None || per_window, "--window-id is only allowed with 'on-window-detected'")?
+    command(raw, .RunCallback { callback, for_every_window })
+}
+
+priv fn build_split(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [window_flag()]
+        positional: [mandatory(union_literal([s.raw() for s in SplitArg.all()]), read_split)]
+    })?
+    command(raw, .Split { arg: need(raw.split)? })
+}
+
+priv fn build_subscribe(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--all"), switch("--no-send-initial")]
+        positional: [Positional { placeholder: .None, read: read_events }]
+    })?
+    let all = has(raw, "--all")
+    rule(all || !raw.events.is_empty(), "Either --all or at least one <event> must be specified")?
+    rule(!all || raw.events.is_empty(), "--all conflicts with specifying individual events")?
+    command(raw, .Subscribe {
+        events: if all { EventType.all() } else { raw.events.clone() }
+        send_initial: !has(raw, "--no-send-initial")
+    })
+}
+
+priv fn build_swap(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--swap-focus"), switch("--wrap-around"), window_flag()]
+        positional: [
+            mandatory(union_literal([d.raw() for d in DirectionOrDfs.all()]), read_direction_or_dfs),
+        ]
+    })?
+    command(raw, .Swap {
+        target: need(raw.direction)?
+        swap_focus: has(raw, "--swap-focus")
+        wrap_around: has(raw, "--wrap-around")
+    })
+}
+
+priv fn build_test(args: Vec<str>) -> TestArgs fails { Stop } {
+    let raw = scan(args, Spec {
+        positional: [
+            mandatory("<lhs>", read_test_lhs),
+            mandatory("<operator>", read_test_operator),
+            mandatory("<rhs>", read_test_rhs),
+        ]
+    })?
+    TestArgs {
+        lhs: need(raw.test_lhs)?
+        operator: need(raw.test_operator)?
+        rhs: need(raw.argument)?
+    }
+}
+
+priv fn build_trigger_binding(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [Flag { name: "--mode", read: read_mode_flag }]
+        positional: [optional_dashes(), mandatory("<binding>", read_argument)]
+    })?
+    let .Some(mode) = raw.text.lookup("--mode") else { fail Stop.Failure("--mode flag is mandatory") }
+    command(raw, .TriggerBinding { mode, binding: need(raw.argument)? })
+}
+
+priv fn build_volume(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--no-gui")]
+        positional: [mandatory(VOLUME_ACTIONS, read_volume)]
+    })?
+    command(raw, .Volume { action: need(raw.volume)?, gui: !has(raw, "--no-gui") })
+}

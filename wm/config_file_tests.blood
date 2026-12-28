@@ -1,0 +1,29 @@
+namespace wm.tests
+
+priv fn find(existing: Vec<str>) -> wm.ConfigFile {
+    wm.find_config("/u", .None, { p => existing.contains(p) })
+}
+
+test "config paths in order" {
+    assert wm.config_paths("/u", .None) == [
+        "/u/.bloodspace.toml",
+        "/u/.config/bloodspace/bloodspace.toml",
+        "/u/.aerospace.toml",
+        "/u/.config/aerospace/aerospace.toml",
+    ]
+    assert wm.config_paths("/u", .Some("/x"))[1] == "/x/bloodspace/bloodspace.toml"
+}
+
+test "our own config wins over the one of AeroSpace" {
+    assert find([]) == .Missing
+    assert find(["/u/.aerospace.toml"]) == .Found("/u/.aerospace.toml")
+    assert find(["/u/.aerospace.toml", "/u/.config/bloodspace/bloodspace.toml"])
+        == .Found("/u/.config/bloodspace/bloodspace.toml")
+}
+
+test "two configs of one app are ambiguous" {
+    let ours: Vec<str> = ["/u/.bloodspace.toml", "/u/.config/bloodspace/bloodspace.toml"]
+    assert find(ours) == .Ambiguous(ours.clone())
+    let theirs: Vec<str> = ["/u/.aerospace.toml", "/u/.config/aerospace/aerospace.toml"]
+    assert find(theirs) == .Ambiguous(theirs.clone())
+}

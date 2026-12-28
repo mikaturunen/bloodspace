@@ -1,0 +1,141 @@
+/// Typed access to TOML values that collects errors, so that one mistake doesn't hide the next.
+namespace wm
+
+/// Where a value is, such as `gaps.outer.top[0]`.
+priv struct ConfigPath { text: str = "", depth: u64 = 0 }
+
+priv fn key_path(p: ConfigPath, key: str) -> ConfigPath {
+    let text = if p.depth == 0 { key.clone() } else { "${p.text}.$key" }
+    ConfigPath { text, depth: p.depth + 1 }
+}
+
+priv fn index_path(p: ConfigPath, i: u64) -> ConfigPath {
+    ConfigPath { text: "${p.text}[$i]", depth: p.depth + 1 }
+}
+
+priv struct ConfigReader { errors: Vec<Diagnostic> = [], env: Map<str, str> }
+
+priv fn report(mut r: ConfigReader, at: ConfigPath, message: str) {
+    r.errors.push(Diagnostic { path: at.text.clone(), message: message.clone() })
+}
+
+priv fn report_unknown_key(mut r: ConfigReader, at: ConfigPath) {
+    report(mut r, at, if at.depth == 1 { "Unknown top-level key" } else { "Unknown key" })
+}
+
+/// Drops what the config never uses, such as floats and dates, with an error for each. Sorts the
+/// keys, which makes the order of errors predictable.
+priv fn clean_value(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<toml.Value> {
+    match v {
+        .Str(_) | .Int(_) | .Bool(_) => .Some(v.clone()),
+        .Float(_) | .DateTime { .. } => {
+            report(mut r, at, "Unsupported TOML type: ${type_name(v)}")
+            .None
+        },
+        .Array(items) => {
+            let out: Vec<toml.Value> = []
+            for i in 0..items.len() {
+                if clean_value(mut r, items[i], index_path(at, i)) is .Some(item) {
+                    out.push(item.clone())
+                }
+            }
+            .Some(.Array(out))
+        },
+        .Table(entries) => {
+            let sorted = entries.clone()
+            sorted.sort_by { a, b => a.key.cmp(b.key) }
+            let out: Vec<toml.Entry> = []
+            for e in sorted {
+                if clean_value(mut r, e.value, key_path(at, e.key)) is .Some(value) {
+                    out.push(toml.Entry { key: e.key.clone(), value: value.clone() })
+                }
+            }
+            .Some(.Table(out))
+        },
+    }
+}
+
+/// Upstream's names, which are those of Swift for the types that the config doesn't use.
+priv fn type_name(v: toml.Value) -> str {
+    match v {
+        .Table(_) => "Table",
+        .Array(_) => "Array",
+        .Str(_) => "String",
+        .Int(_) => "Int",
+        .Bool(_) => "Bool",
+        .Float(_) => "Double",
+        .DateTime { kind, .. } => match kind {
+            .OffsetDateTime => "OffsetDateTime",
+            .LocalDateTime => "LocalDateTime",
+            .LocalDate => "LocalDate",
+            .LocalTime => "LocalTime",
+        },
+    }
+}
+
+priv fn wrong_type(expected: str, v: toml.Value) -> str {
+    "Expected type is '$expected'. But actual type is '${type_name(v)}'"
+}
+
+/// Upstream prints the types in lower case in some messages.
+priv fn lower_type_name(v: toml.Value) -> str { std.text.lower(type_name(v)) }
+
+priv fn read_table(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<Vec<toml.Entry>> {
+    if v is .Table(entries) { return .Some(entries.clone()) }
+    report(mut r, at, wrong_type("Table", v))
+    .None
+}
+
+/// An empty table is an error too, but is still returned.
+priv fn read_nonempty_table(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Vec<toml.Entry> {
+    let .Some(entries) = read_table(mut r, v, at) else { return [] }
+    if entries.is_empty() { report(mut r, at, "empty table is not allowed here") }
+    entries
+}
+
+priv fn read_array(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<Vec<toml.Value>> {
+    if v is .Array(items) { return .Some(items.clone()) }
+    report(mut r, at, wrong_type("Array", v))
+    .None
+}
+
+priv fn read_str(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<str> {
+    if v is .Str(s) { return .Some(s.clone()) }
+    report(mut r, at, wrong_type("String", v))
+    .None
+}
+
+priv fn read_int(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<i64> {
+    if v is .Int(n) { return .Some(n) }
+    report(mut r, at, wrong_type("Int", v))
+    .None
+}
+
+priv fn read_bool(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<bool> {
+    if v is .Bool(b) { return .Some(b) }
+    report(mut r, at, wrong_type("Bool", v))
+    .None
+}
+
+/// Stops at the first item that isn't a string.
+priv fn read_strings(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<Vec<str>> {
+    let items = read_array(mut r, v, at)?
+    let out: Vec<str> = []
+    for i in 0..items.len() { out.push(read_str(mut r, items[i], index_path(at, i))?) }
+    .Some(out)
+}
+
+/// Unwraps a parsed value or reports why there is none.
+priv fn accept<T: std.Clone + std.Storable>(
+    mut r: ConfigReader,
+    result: Result<T, str>,
+    at: ConfigPath,
+) -> Option<T> {
+    match result {
+        .Ok(v) => .Some(v.clone()),
+        .Err(message) => {
+            report(mut r, at, message)
+            .None
+        },
+    }
+}

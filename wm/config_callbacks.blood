@@ -1,0 +1,87 @@
+/// The `on-window-detected` callbacks.
+namespace wm
+
+const MISSING_CONDITION: str = "Omitting 'if' is error prone. You can use `if = 'true'` to preserve the previous behavior.\nBut heads up! You may have missed 'check-further-callbacks = true'"
+
+/// Leaves out the callbacks that have errors.
+priv fn read_window_callbacks(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Vec<WindowDetectedCallback> {
+    let out: Vec<WindowDetectedCallback> = []
+    let items = read_array(mut r, v, at) ?? []
+    for i in 0..items.len() {
+        if read_window_callback(mut r, items[i], index_path(at, i)) is .Some(c) { out.push(c.clone()) }
+    }
+    out
+}
+
+priv fn read_window_callback(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Option<WindowDetectedCallback> {
+    let errors_before = r.errors.len()
+    let condition: DetectedCondition = .Command(.Empty)
+    let check_further_callbacks = false
+    let run: Option<Shell<common.Cmd>> = .None
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "if" => condition = read_condition(mut r, e.value, here),
+            "check-further-callbacks" => {
+                check_further_callbacks = read_bool(mut r, e.value, here) ?? false
+            },
+            "run" => run = .Some(read_commands(mut r, e.value, here)),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+    if condition is .Command(.Empty) && !check_further_callbacks {
+        report(mut r, at, MISSING_CONDITION)
+    }
+    let .Some(commands) = run else {
+        report(mut r, at, "'run' is mandatory key")
+        return .None
+    }
+    if r.errors.len() > errors_before { return .None }
+    .Some(WindowDetectedCallback { condition, check_further_callbacks, run: commands })
+}
+
+priv fn read_condition(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> DetectedCondition {
+    match v {
+        .Table(_) => .Fields(read_window_matcher(mut r, v, at)),
+        .Str(text) => .Command(read_command_line(mut r, text, ShellRules {}, at)),
+        _ => {
+            // The table is an old form, so the message doesn't offer it.
+            report(mut r, at, wrong_type("String", v))
+            .Command(.Empty)
+        },
+    }
+}
+
+priv fn read_window_matcher(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> WindowMatcher {
+    let out = WindowMatcher {}
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "app-id" => out.app_id = read_str(mut r, e.value, here),
+            "workspace" => out.workspace = read_str(mut r, e.value, here),
+            "app-name-regex-substring" => out.app_name_regex = read_regex(mut r, e.value, here),
+            "window-title-regex-substring" => {
+                out.window_title_regex = read_regex(mut r, e.value, here)
+            },
+            "during-aerospace-startup" | "during-bloodspace-startup" => {
+                out.during_startup = read_bool(mut r, e.value, here)
+            },
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+    out
+}
+
+priv fn read_regex(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<str> {
+    let pattern = read_str(mut r, v, at)?
+    let _ = accept(mut r, common.regex_is_valid(pattern), at)?
+    .Some(pattern)
+}

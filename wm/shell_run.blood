@@ -1,0 +1,61 @@
+/// Runs a parsed command line.
+namespace wm
+
+pub fn run_shell(
+    mut w: World,
+    sh: Shell<common.Cmd>,
+    env: CmdEnv,
+    mut io: CmdIo,
+) -> i32 needs { Mac } {
+    run_with(sh, mut io, { cmd, mut io => run_command(mut w, cmd, env, mut io) })
+}
+
+/// Runs `sh` with `run` for the single commands.
+priv fn run_with<T>(sh: Shell<T>, mut io: CmdIo, run: (T, mut CmdIo) -> i32) -> i32 {
+    match sh {
+        .Empty => common.EXIT_OK,
+        .Cmd(cmd) => run(cmd, mut io),
+        .Pipe(parts) => run_pipe(parts, mut io, run),
+        .And(parts) => {
+            let code = common.EXIT_OK
+            for p in parts {
+                code = run_with(p, mut io, run)
+                if code != common.EXIT_OK { break }
+            }
+            code
+        },
+        .Or(parts) => {
+            let code = common.EXIT_FAIL
+            for p in parts {
+                code = run_with(p, mut io, run)
+                if code == common.EXIT_OK { break }
+            }
+            code
+        },
+        .Seq(parts) => {
+            let code = common.EXIT_OK
+            for p in parts { code = run_with(p, mut io, run) }
+            code
+        },
+    }
+}
+
+/// Each command reads what the one before it printed. The exit code is the last one that isn't 0,
+/// like `set -o pipefail` in bash.
+priv fn run_pipe<T>(parts: Vec<Shell<T>>, mut io: CmdIo, run: (T, mut CmdIo) -> i32) -> i32 {
+    let code = common.EXIT_OK
+    let stdin = std.mem.take(mut io.stdin)
+    let last: Vec<str> = []
+    for i in 0..parts.len() {
+        let step = CmdIo { stdin: move stdin }
+        let step_code = run_with(parts[i], mut step, run)
+        if step_code != common.EXIT_OK { code = step_code }
+        // What the first command didn't read is still there for a command after the pipe.
+        if i == 0 { io.stdin = std.mem.take(mut step.stdin) }
+        io.err.append_move(std.mem.take(mut step.err))
+        last = std.mem.take(mut step.out)
+        stdin = std.text.join(last, "\n")
+    }
+    io.out.append_move(move last)
+    code
+}

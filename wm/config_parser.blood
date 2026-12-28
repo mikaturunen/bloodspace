@@ -1,0 +1,255 @@
+/// Reads the whole config.
+namespace wm
+
+const LATEST_VERSION: u8 = 2
+
+const SPLIT_WITH_FLATTEN: str = """
+    The config contains:
+    1. usage of 'split' command
+    2. enable-normalization-flatten-containers = true
+    These two settings don't play nicely together. 'split' command has no effect when enable-normalization-flatten-containers is disabled.
+
+    My recommendation: keep the normalizations enabled, and prefer 'join-with' over 'split'.
+    """
+
+/// `env` is the environment of the server.
+pub fn parse_config(text: str, env: Map<str, str>) -> ParsedConfig {
+    let r = ConfigReader { env: env.clone() }
+    let root = read_root(mut r, text)
+    let config = Config { exec_env: default_exec_env(env) }
+    if find_entry(root, "config-version") is .Some(v) {
+        config.version = read_version(mut r, v, root_path("config-version")) ?? 1
+    }
+    for e in root { read_root_key(mut r, mut config, e, root_path(e.key)) }
+
+    let keys = match find_entry(root, "key-mapping") {
+        .Some(v) => read_key_mapping(mut r, v, root_path("key-mapping")),
+        .None => KeyPreset.Qwerty.keys(),
+    }
+    if find_entry(root, "mode") is .Some(v) {
+        config.modes = read_modes(mut r, v, root_path("mode"), keys)
+    }
+    if config.version == 1 {
+        if find_entry(root, "persistent-workspaces") is .Some(_) {
+            report(mut r, root_path("persistent-workspaces"), "This config option is only available since 'config-version = 2'")
+        }
+        config.persistent_workspaces = mentioned_workspaces(config)
+    }
+    if config.flatten_containers && uses_split(config) {
+        report(mut r, ConfigPath {}, SPLIT_WITH_FLATTEN)
+    }
+    let warnings: Vec<Diagnostic> = []
+    if config.version < LATEST_VERSION { warnings.push(outdated(config.version)) }
+    ParsedConfig { config, errors: r.errors.clone(), warnings }
+}
+
+/// The result when there is no text to parse. The message says why.
+pub fn ParsedConfig.fatal(message: str, env: Map<str, str>) -> ParsedConfig {
+    ParsedConfig {
+        config: default_config(env)
+        errors: [Diagnostic { message: message.clone(), prevents_reload: true }]
+    }
+}
+
+pub fn default_config(env: Map<str, str>) -> Config {
+    let parsed = parse_config(default_config_text(), env)
+    parsed.config
+}
+
+priv fn root_path(key: str) -> ConfigPath { key_path(ConfigPath {}, key) }
+
+priv fn read_root(mut r: ConfigReader, text: str) -> Vec<toml.Entry> {
+    match try toml.parse(text) {
+        .Ok(doc) => {
+            let cleaned = clean_value(mut r, doc, ConfigPath {})
+            if cleaned is .Some(.Table(entries)) { entries.clone() } else { [] }
+        },
+        .Err(e) => {
+            let message = "(Line ${e.line}) Syntax error: ${syntax_message(e.msg)}."
+            r.errors.push(Diagnostic { message, prevents_reload: true })
+            []
+        },
+    }
+}
+
+/// Upstream's words for the most common mistakes. The other messages are those of the TOML package.
+priv fn syntax_message(msg: str) -> str {
+    match msg {
+        "expected '=' after a key" => "missing =",
+        "expected a key" | "invalid character at the start of a key" => "invalid or missing key",
+        _ => msg.clone(),
+    }
+}
+
+priv fn find_entry(entries: Vec<toml.Entry>, key: str) -> Option<view toml.Value> {
+    for i in 0..entries.len() { if entries[i].key == key { return .Some(entries[i].value) } }
+    .None
+}
+
+priv fn read_version(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<u8> {
+    let n = read_int(mut r, v, at)?
+    if n >= 1 && n <= LATEST_VERSION.to_i64() { return .Some(n.to_u8()) }
+    report(mut r, at, "config-version must be in [1, $LATEST_VERSION] range")
+    .None
+}
+
+/// Reads one top-level key. A value with an error keeps the default.
+priv fn read_root_key(mut r: ConfigReader, mut c: Config, e: toml.Entry, at: ConfigPath) {
+    let v = e.value.clone()
+    match e.key {
+        // These depend on each other, so `parse_config` reads them.
+        "config-version" | "key-mapping" | "mode" => {},
+        "after-startup-command" => c.after_startup = read_commands(mut r, v, at),
+        "on-focus-changed" => c.on_focus_changed = read_commands(mut r, v, at),
+        "on-mode-changed" => c.on_mode_changed = read_commands(mut r, v, at),
+        "on-focused-monitor-changed" => c.on_focused_monitor_changed = read_commands(mut r, v, at),
+        "enable-normalization-flatten-containers" => set_bool(mut r, mut c.flatten_containers, v, at),
+        "enable-normalization-opposite-orientation-for-nested-containers" => {
+            set_bool(mut r, mut c.opposite_orientation_for_nested, v, at)
+        },
+        "default-root-container-layout" => {
+            c.root_layout = read_root_layout(mut r, v, at) ?? .Tiles
+        },
+        "default-root-container-orientation" => {
+            c.root_orientation = read_root_orientation(mut r, v, at) ?? .Auto
+        },
+        "experimental-native-tabs" => set_bool(mut r, mut c.experimental_native_tabs, v, at),
+        "start-at-login" => set_bool(mut r, mut c.start_at_login, v, at),
+        "auto-reload-config" => set_bool(mut r, mut c.auto_reload, v, at),
+        "automatically-unhide-macos-hidden-apps" => set_bool(mut r, mut c.unhide_hidden_apps, v, at),
+        "accordion-padding" => {
+            if read_int(mut r, v, at) is .Some(n) { c.accordion_padding = n }
+        },
+        "persistent-workspaces" => {
+            c.persistent_workspaces = read_persistent_workspaces(mut r, v, at) ?? []
+        },
+        "exec-on-workspace-change" => {
+            c.exec_on_workspace_change = read_strings(mut r, v, at) ?? []
+        },
+        "exec" => c.exec_env = read_exec(mut r, v, at),
+        "gaps" => c.gaps = read_gaps(mut r, v, at),
+        "focus-follows-mouse" => read_focus_follows_mouse(mut r, mut c, v, at),
+        "workspace-to-monitor-force-assignment" => {
+            c.workspace_monitors = read_workspace_monitors(mut r, v, at)
+        },
+        "on-window-detected" => c.on_window_detected = read_window_callbacks(mut r, v, at),
+        _ => read_deprecated_key(mut r, e.key, v, at),
+    }
+}
+
+/// Keys that older versions of AeroSpace had. Some values are harmless and still accepted.
+priv fn read_deprecated_key(mut r: ConfigReader, key: str, v: toml.Value, at: ConfigPath) {
+    match key {
+        "after-login-command" => {
+            let empty = if v is .Array(items) { items.is_empty() } else { false }
+            if !empty {
+                report(mut r, at, "after-login-command is deprecated since AeroSpace 0.19.0. https://github.com/nikitabobko/AeroSpace/issues/1482")
+            }
+        },
+        "non-empty-workspaces-root-containers-layout-on-startup" => {
+            if read_str(mut r, v, at) is .Some(value) && value != "smart" {
+                report(mut r, at, "'$key' is deprecated. Please drop it from your config")
+            }
+        },
+        "indent-for-nested-containers-with-the-same-orientation" => {
+            report(mut r, at, "Deprecated. Please drop it from the config. See https://github.com/nikitabobko/AeroSpace/issues/96")
+        },
+        _ => report_unknown_key(mut r, at),
+    }
+}
+
+priv fn set_bool(mut r: ConfigReader, mut place: bool, v: toml.Value, at: ConfigPath) {
+    if read_bool(mut r, v, at) is .Some(b) { place = b }
+}
+
+priv fn read_root_layout(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<Layout> {
+    let text = read_str(mut r, v, at)?
+    match text {
+        // `list` is the old name.
+        "tiles" | "list" => .Some(.Tiles),
+        "accordion" => .Some(.Accordion),
+        _ => {
+            report(mut r, at, "Can't parse layout '$text'")
+            .None
+        },
+    }
+}
+
+priv fn read_root_orientation(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Option<RootOrientation> {
+    let text = read_str(mut r, v, at)?
+    match text {
+        "horizontal" => .Some(.Horizontal),
+        "vertical" => .Some(.Vertical),
+        "auto" => .Some(.Auto),
+        _ => {
+            report(mut r, at, "Can't parse default container orientation '$text'")
+            .None
+        },
+    }
+}
+
+priv fn read_persistent_workspaces(
+    mut r: ConfigReader,
+    v: toml.Value,
+    at: ConfigPath,
+) -> Option<Vec<str>> {
+    let names = read_strings(mut r, v, at)?
+    if without_duplicates(names).len() == names.len() { return .Some(names) }
+    report(mut r, at, "Contains duplicated workspace names")
+    .None
+}
+
+priv fn read_focus_follows_mouse(mut r: ConfigReader, mut c: Config, v: toml.Value, at: ConfigPath) {
+    for e in read_nonempty_table(mut r, v, at) {
+        let here = key_path(at, e.key)
+        match e.key {
+            "enabled" => set_bool(mut r, mut c.focus_follows_mouse, e.value, here),
+            _ => report_unknown_key(mut r, here),
+        }
+    }
+}
+
+priv fn without_duplicates(names: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for n in names { if seen.insert(n.clone()) { out.push(n.clone()) } }
+    out
+}
+
+/// All commands behind keys.
+priv fn bound_commands(c: Config) -> Vec<common.Cmd> {
+    let out: Vec<common.Cmd> = []
+    for mode in c.modes.values_view() {
+        for b in mode.bindings { out.append_move(b.commands.flatten()) }
+    }
+    out
+}
+
+/// Before version 2, the workspaces that the config mentions were the persistent ones.
+priv fn mentioned_workspaces(c: Config) -> Vec<str> {
+    let names: Vec<str> = []
+    for cmd in bound_commands(c) {
+        match cmd.args {
+            .Workspace { target: .Direct(name), .. } => names.push(name.raw()),
+            .MoveNodeToWorkspace { target: .Direct(name), .. } => names.push(name.raw()),
+            _ => {},
+        }
+    }
+    names.append_move(c.workspace_monitors.keys())
+    without_duplicates(names)
+}
+
+priv fn uses_split(c: Config) -> bool {
+    for cmd in bound_commands(c) { if cmd.args is .Split(_) { return true } }
+    false
+}
+
+priv fn outdated(version: u8) -> Diagnostic {
+    Diagnostic {
+        message: "The current 'config-version = $version' is outdated. Please consider migrating to 'config-version = $LATEST_VERSION'. See https://nikitabobko.github.io/AeroSpace/guide#config-version for the migration guide."
+    }
+}

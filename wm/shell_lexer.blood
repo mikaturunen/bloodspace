@@ -1,0 +1,210 @@
+/// Splits a command line into words and operators.
+namespace wm
+
+/// Counted from 1. A column is one character as the user sees it.
+@derive(Copy, Eq, Show)
+pub struct Location { pub line: u64, pub column: u64 }
+
+pub fn Location.text(l: Location) -> str { "Line ${l.line} Column ${l.column}" }
+
+@derive(Eq, Show)
+pub enum Lexeme { End, Word(str), Op(ShellOp), LeftParen, RightParen, Newline }
+
+pub fn Lexeme.text(l: Lexeme) -> str {
+    match l {
+        .End => "End of input",
+        .Word(w) => w.clone(),
+        .Op(op) => op.text(),
+        .LeftParen => "(",
+        .RightParen => ")",
+        .Newline => "\n",
+    }
+}
+
+@derive(Eq, Show)
+pub struct LexerToken { pub at: Location, pub lexeme: Lexeme }
+
+/// A message for the user that starts with the location.
+@derive(Eq, Show)
+pub struct ShellError { pub message: str }
+
+pub fn ShellError.at(l: Location, message: str) -> ShellError {
+    ShellError { message: "${l.text()}: $message" }
+}
+
+priv struct Char { text: str, at: Location }
+
+@derive(Copy, Eq)
+priv enum LexerState { Comment, Quoted, Backslash, Bare, Whitespace, AfterQuoted }
+
+priv struct Lexer {
+    state: LexerState = .Whitespace
+    quote: str = ""
+    word: str = ""
+    word_at: Location = Location { line: 1, column: 1 }
+    tokens: Vec<LexerToken> = []
+}
+
+const RESERVED_CHARS: [str; 17] = [
+    "(", ")", "$", "~", "&", "?", "*", "!", "\\", "|", "<", ">", "`", "'", "\"", "#", "\n",
+]
+
+pub fn shell_tokens(text: str) -> Vec<LexerToken> fails { ShellError } {
+    // The extra space ends the last word.
+    let chars = locate_chars("$text ")
+    let lx = Lexer {}
+    let i: u64 = 0
+    while i < chars.len() {
+        let next = if i + 1 < chars.len() { chars[i + 1].text.clone() } else { "" }
+        i += 1
+        if lx.state is .Backslash && chars[i - 1].text == "#" {
+            while i < chars.len() && chars[i].text != "\n" { i += 1 }
+        } else if step(mut lx, chars[i - 1], next)? {
+            i += 1
+        }
+    }
+    let end = if chars.get_view(chars.len() - 1) is .Some(c) { c.at } else { lx.word_at }
+    if lx.state is .Quoted { fail ShellError.at(end, "Last quote ${lx.quote} isn't closed.") }
+    lx.tokens.push(LexerToken { at: end, lexeme: .End })
+    check_newlines(lx.tokens)?
+    lx.tokens
+}
+
+/// Handles one character. Returns true if it also used up `next`.
+priv fn step(mut lx: Lexer, c: Char, next: str) -> bool fails { ShellError } {
+    match lx.state {
+        .Comment => {
+            if c.text == "\n" { push_token(mut lx, c.at, .Newline) }
+            false
+        },
+        .Quoted => {
+            if c.text == lx.quote {
+                push_word(mut lx)
+                lx.state = .AfterQuoted
+            } else {
+                lx.word.push(c.text)
+            }
+            false
+        },
+        .Backslash => {
+            if c.text == "\n" {
+                lx.state = .Whitespace
+            } else if !is_space(c.text) {
+                fail ShellError.at(c.at, "backslash can be followed only by whitespaces, newlines and comments, but it is followed by '${c.text}'.")
+            }
+            false
+        },
+        .Bare | .Whitespace | .AfterQuoted => step_outside(mut lx, c, next)?,
+    }
+}
+
+/// Handles a character that isn't in a comment or quotes and doesn't follow a backslash.
+priv fn step_outside(mut lx: Lexer, c: Char, next: str) -> bool fails { ShellError } {
+    if c.text == "\\" {
+        if next == "#" {
+            fail ShellError.at(c.at, "Please put a space between backslash and a comment start")
+        }
+        end_bare_word(mut lx)?
+        lx.state = .Backslash
+        return false
+    }
+    if c.text == "#" {
+        end_bare_word(mut lx)?
+        lx.state = .Comment
+        return false
+    }
+    if operator_at(c.text, next) is .Some(lexeme) {
+        let double = lexeme is .Op(.And | .Or)
+        end_bare_word(mut lx)?
+        push_token(mut lx, c.at, lexeme)
+        return double
+    }
+    if c.text == "'" || c.text == "\"" {
+        if !(lx.state is .Whitespace) {
+            fail ShellError.at(c.at, "Please put a space in front of the quote character.")
+        }
+        lx.state = .Quoted
+        lx.quote = c.text.clone()
+        lx.word_at = c.at
+    } else if is_space(c.text) {
+        end_bare_word(mut lx)?
+    } else if lx.state is .AfterQuoted {
+        fail ShellError.at(c.at, "Please put a space after closing quote.")
+    } else {
+        if lx.state is .Whitespace { lx.word_at = c.at }
+        lx.state = .Bare
+        lx.word.push(c.text)
+    }
+    false
+}
+
+priv fn operator_at(c: str, next: str) -> Option<Lexeme> {
+    if c == "\n" { return .Some(.Newline) }
+    if c == "&" && next == "&" { return .Some(.Op(.And)) }
+    if c == "|" { return .Some(.Op(if next == "|" { .Or } else { .Pipe })) }
+    if c == ";" { return .Some(.Op(.Seq)) }
+    if c == "(" { return .Some(.LeftParen) }
+    if c == ")" { return .Some(.RightParen) }
+    .None
+}
+
+priv fn end_bare_word(mut lx: Lexer) fails { ShellError } {
+    if lx.word != "" {
+        if lx.word != "~=" && reserved_char(lx.word) is .Some(c) {
+            fail ShellError.at(lx.word_at, "Bare word '${lx.word}' contains reserved character: $c. Please quote the bare word if you want to use the character.")
+        }
+        push_word(mut lx)
+    }
+    lx.state = .Whitespace
+}
+
+priv fn reserved_char(word: str) -> Option<str> {
+    for c in locate_chars(word) {
+        for r in RESERVED_CHARS { if c.text == r { return .Some(r.clone()) } }
+    }
+    .None
+}
+
+priv fn push_word(mut lx: Lexer) {
+    let word = std.mem.take(mut lx.word)
+    lx.tokens.push(LexerToken { at: lx.word_at, lexeme: .Word(word) })
+}
+
+priv fn push_token(mut lx: Lexer, at: Location, lexeme: Lexeme) {
+    lx.tokens.push(LexerToken { at, lexeme: lexeme.clone() })
+    lx.state = .Whitespace
+}
+
+priv fn check_newlines(tokens: Vec<LexerToken>) fails { ShellError } {
+    for i in 1..tokens.len() {
+        if tokens[i - 1].lexeme is .Newline && tokens[i].lexeme is .Op(.And | .Or | .Pipe) {
+            fail ShellError.at(tokens[i - 1].at, "Please escape newline with backslash character.")
+        }
+    }
+}
+
+/// `\r\n` is one character, as in Swift, and doesn't count as a newline.
+priv fn locate_chars(text: str) -> Vec<Char> {
+    let out: Vec<Char> = []
+    let at = Location { line: 1, column: 1 }
+    let from: u64 = 0
+    while from < text.len() {
+        let to = std.text.next_grapheme(text, from)
+        let c: str = text[from..to].clone()
+        let newline = c == "\n"
+        out.push(Char { text: move c, at })
+        at = if newline {
+            Location { line: at.line + 1, column: 1 }
+        } else {
+            Location { line: at.line, column: at.column + 1 }
+        }
+        from = to
+    }
+    out
+}
+
+/// Whether the character starts with a white space, which is Swift's rule.
+priv fn is_space(c: str) -> bool {
+    for scalar in c.chars() { return std.text.is_whitespace(scalar) }
+    false
+}
