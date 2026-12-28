@@ -115,7 +115,7 @@ Format:
 
 ## Q17: May the macOS layer stay in Objective-C?
 - Asked by: the user, 2026-12-28
-- Answer: No. The user's words: "if we have what it needs, part of the first version is to rip out all the objective-c and replace it all with blood." If a part can't be done in Blood, its Objective-C stays, and the user decides with the exact error at hand.
+- Answer: No. The user's words: "if we have what it needs, part of the first version is to rip out all the objective-c and replace it all with blood." See Q20 for parts that are hard.
 - Based on: the user's words; spikes by the main session
 - Changed: phase 6 in `docs/PLAN.md`
 
@@ -130,3 +130,9 @@ Format:
 - Answer: It is compared with the empty text, so `.*` matches.
 - Based on: `MacWindow.swift` (`getTitle ... ?? ""`)
 - Changed: `wm/callbacks.blood`
+
+## Q20: Are Blood's gaps and its age a reason to keep Objective-C or to use another language?
+- Asked by: the main session, 2026-12-28 (**User**, answered)
+- Answer: No. The user's words: "I don't care about the inherent risk with blood, that's the whole point of this excersise". Where there is a choice, take Blood, and work around compiler gaps in Blood. Only something that is truly impossible, shown by a compiler message or a failing test after trying the workarounds, goes back to the user. Tests, crash recovery and the limits on touching the desktop stay as they are.
+- Based on: the user's words
+- Changed: nothing; `docs/BLOOD_REVIEW.md` still records the costs
