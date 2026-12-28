@@ -1,0 +1,185 @@
+/// The text of each enum case in commands, in the order that error messages list them.
+namespace common
+
+pub fn NextPrev.all() -> Vec<NextPrev> { [.Next, .Prev] }
+pub fn NextPrev.raw(v: NextPrev) -> str {
+    match v {
+        .Next => "next"
+        .Prev => "prev"
+    }
+}
+
+pub fn DfsNextPrev.all() -> Vec<DfsNextPrev> { [.DfsNext, .DfsPrev] }
+pub fn DfsNextPrev.raw(v: DfsNextPrev) -> str {
+    match v {
+        .DfsNext => "dfs-next"
+        .DfsPrev => "dfs-prev"
+    }
+}
+
+pub fn Toggle.all() -> Vec<Toggle> { [.On, .Off, .Toggle] }
+pub fn Toggle.raw(v: Toggle) -> str {
+    match v {
+        .On => "on"
+        .Off => "off"
+        .Toggle => "toggle"
+    }
+}
+
+pub fn Boundaries.all() -> Vec<Boundaries> { [.Workspace, .AllMonitorsOuterFrame] }
+pub fn Boundaries.raw(v: Boundaries) -> str {
+    match v {
+        .Workspace => "workspace"
+        .AllMonitorsOuterFrame => "all-monitors-outer-frame"
+    }
+}
+
+pub fn FocusBoundariesAction.all() -> Vec<FocusBoundariesAction> {
+    [
+        .Stop,
+        .Fail,
+        .WrapAroundTheWorkspace,
+        .WrapAroundAllMonitors,
+    ]
+}
+pub fn FocusBoundariesAction.raw(v: FocusBoundariesAction) -> str {
+    match v {
+        .Stop => "stop"
+        .Fail => "fail"
+        .WrapAroundTheWorkspace => "wrap-around-the-workspace"
+        .WrapAroundAllMonitors => "wrap-around-all-monitors"
+    }
+}
+
+pub fn MoveBoundariesAction.all() -> Vec<MoveBoundariesAction> {
+    [
+        .Stop,
+        .Fail,
+        .CreateImplicitContainer,
+    ]
+}
+pub fn MoveBoundariesAction.raw(v: MoveBoundariesAction) -> str {
+    match v {
+        .Stop => "stop"
+        .Fail => "fail"
+        .CreateImplicitContainer => "create-implicit-container"
+    }
+}
+
+pub fn LayoutDescription.all() -> Vec<LayoutDescription> {
+    [
+        .Accordion,
+        .Tiles,
+        .Horizontal,
+        .Vertical,
+        .HAccordion,
+        .VAccordion,
+        .HTiles,
+        .VTiles,
+        .Tiling,
+        .Floating,
+    ]
+}
+pub fn LayoutDescription.raw(v: LayoutDescription) -> str {
+    match v {
+        .Accordion => "accordion"
+        .Tiles => "tiles"
+        .Horizontal => "horizontal"
+        .Vertical => "vertical"
+        .HAccordion => "h_accordion"
+        .VAccordion => "v_accordion"
+        .HTiles => "h_tiles"
+        .VTiles => "v_tiles"
+        .Tiling => "tiling"
+        .Floating => "floating"
+    }
+}
+
+pub fn MouseTarget.all() -> Vec<MouseTarget> {
+    [
+        .MonitorLazyCenter,
+        .MonitorForceCenter,
+        .WindowLazyCenter,
+        .WindowForceCenter,
+    ]
+}
+pub fn MouseTarget.raw(v: MouseTarget) -> str {
+    match v {
+        .MonitorLazyCenter => "monitor-lazy-center"
+        .MonitorForceCenter => "monitor-force-center"
+        .WindowLazyCenter => "window-lazy-center"
+        .WindowForceCenter => "window-force-center"
+    }
+}
+
+pub fn ResizeDimension.all() -> Vec<ResizeDimension> { [.Width, .Height, .Smart, .SmartOpposite] }
+pub fn ResizeDimension.raw(v: ResizeDimension) -> str {
+    match v {
+        .Width => "width"
+        .Height => "height"
+        .Smart => "smart"
+        .SmartOpposite => "smart-opposite"
+    }
+}
+
+pub fn CallbackKind.all() -> Vec<CallbackKind> {
+    [
+        .OnWindowDetected,
+        .OnFocusChanged,
+        .OnFocusedMonitorChanged,
+    ]
+}
+pub fn CallbackKind.raw(v: CallbackKind) -> str {
+    match v {
+        .OnWindowDetected => "on-window-detected"
+        .OnFocusChanged => "on-focus-changed"
+        .OnFocusedMonitorChanged => "on-focused-monitor-changed"
+    }
+}
+
+pub fn SplitArg.all() -> Vec<SplitArg> { [.Horizontal, .Vertical, .Opposite] }
+pub fn SplitArg.raw(v: SplitArg) -> str {
+    match v {
+        .Horizontal => "horizontal"
+        .Vertical => "vertical"
+        .Opposite => "opposite"
+    }
+}
+
+pub fn EventType.all() -> Vec<EventType> {
+    [
+        .FocusChanged,
+        .FocusedMonitorChanged,
+        .FocusedWorkspaceChanged,
+        .ModeChanged,
+        .WindowDetected,
+        .BindingTriggered,
+    ]
+}
+pub fn EventType.raw(v: EventType) -> str {
+    match v {
+        .FocusChanged => "focus-changed"
+        .FocusedMonitorChanged => "focused-monitor-changed"
+        .FocusedWorkspaceChanged => "focused-workspace-changed"
+        .ModeChanged => "mode-changed"
+        .WindowDetected => "window-detected"
+        .BindingTriggered => "binding-triggered"
+    }
+}
+
+pub fn TestOperator.all() -> Vec<TestOperator> { [.Equals, .MatchesRegex] }
+pub fn TestOperator.raw(v: TestOperator) -> str {
+    match v {
+        .Equals => "="
+        .MatchesRegex => "~="
+    }
+}
+
+pub fn DirectionOrDfs.all() -> Vec<DirectionOrDfs> {
+    let cases: Vec<DirectionOrDfs> = [.Direction(d) for d in Direction.all()]
+    for d in DfsNextPrev.all() { cases.push(.Dfs(d)) }
+    cases
+}
+pub fn DirectionOrDfs.raw(v: DirectionOrDfs) -> str {
+    match v { .Direction(d) => d.raw(), .Dfs(d) => d.raw() }
+}

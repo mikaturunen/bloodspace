@@ -1,0 +1,722 @@
+/// The argument parsing tests of AeroSpace's `AppBundleTests/command`, one test per upstream test.
+namespace common.tests
+
+/// Splits at spaces. Single quotes keep spaces, as in the shell.
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = line.split("'")
+    for i in 0..parts.len() {
+        if i % 2 == 1 { out.push(parts[i].clone()) } else {
+            for w in parts[i].split(" ") { if w != "" { out.push(w.clone()) } }
+        }
+    }
+    out
+}
+
+priv fn parse(line: str) -> common.Parsed { common.parse_cmd(words(line)) }
+
+priv fn error_of(line: str) -> str {
+    match parse(line) {
+        .Failure { message, exit_code } => {
+            assert exit_code == 2
+            message.clone()
+        }
+        .Cmd(_) => "parsed"
+        .Help(_) => "help"
+    }
+}
+
+priv fn cmd_of(line: str) -> common.Cmd {
+    match parse(line) {
+        .Cmd(cmd) => cmd.clone()
+        _ => {
+            assert error_of(line) == "parsed"
+            common.Cmd { args: .False }
+        }
+    }
+}
+
+priv fn args_of(line: str) -> common.CmdArgs { cmd_of(line).args.clone() }
+
+priv fn ok(line: str) -> bool { parse(line) is .Cmd(_) }
+
+priv fn name(s: str) -> common.WorkspaceName {
+    match common.WorkspaceName.parse(s) {
+        .Ok(n) => n.clone()
+        .Err(_) => name("invalid")
+    }
+}
+
+test "every command prints its help" {
+    for n in common.cmd_names() {
+        if n == "exec-and-forget" { continue }
+        let help = common.help_text(n) ?? "none"
+        assert help.starts_with("USAGE: $n ")
+        assert common.parse_cmd([n.clone(), "-h"]) == .Help(help.clone())
+        assert common.parse_cmd([n.clone(), "--help"]) == .Help(help)
+    }
+}
+
+test "unknown and empty commands" {
+    assert error_of("") == "Can't parse empty string command"
+    assert common.parse_cmd([""]) == parse("")
+    assert error_of("foo bar") == "Unrecognized subcommand 'foo'"
+    assert error_of("exec-and-forget foo") == "Unrecognized subcommand 'exec-and-forget'"
+}
+
+test "deprecated names" {
+    assert args_of("move-through left") == args_of("move left")
+    assert parse("move-through -h") == parse("move -h")
+    assert args_of("move-workspace-to-display next") == args_of("move-workspace-to-monitor next")
+    assert ok("move-workspace-to-display --wrap-around main")
+    assert args_of("list-windows --all") == args_of("list-windows --monitor all")
+    let by_id = "list-windows --monitor all --app-id foo"
+    assert cmd_of(by_id) == cmd_of("list-windows --monitor all --app-bundle-id foo")
+}
+
+test "ConfigCommandTest: parse" {
+    assert args_of("config --major-keys") == .Config(.MajorKeys)
+    assert args_of("config --all-keys") == .Config(.AllKeys)
+    assert args_of("config --config-path") == .Config(.ConfigPath)
+    assert args_of("config --get foo") == .Config(.Get { key: "foo", json: false, keys: false })
+    assert args_of("config --get foo --keys") == .Config(.Get { key: "foo", json: false, keys: true })
+    assert args_of("config --get foo --json") == .Config(.Get { key: "foo", json: true, keys: false })
+    assert ok("config --get foo --keys --json")
+    let mandatory = "Mandatory flag is not specified (--get|--major-keys|--all-keys|--config-path)"
+    assert error_of("config") == mandatory
+    assert error_of("config --keys") == mandatory
+    assert error_of("config --json") == mandatory
+    assert error_of("config --major-keys --keys") == "--keys flag requires --get flag"
+    assert error_of("config --major-keys --json") == "--json flag requires --get flag"
+    assert error_of("config --major-keys --all-keys")
+        == "Conflicting flags are specified: --major-keys, --all-keys"
+    assert error_of("config --get") == "ERROR: '--get' must be followed by '<name>'"
+}
+
+priv const FORMAT_VARS: str = "window-id|window-id-native|window-is-fullscreen|window-title|window-layout|window-parent-container-layout|workspace|workspace-is-focused|workspace-is-visible|workspace-root-container-layout|app-bundle-id|app-name|app-pid|app-exec-path|app-bundle-path|monitor-id|monitor-appkit-nsscreen-screens-id|monitor-name|monitor-is-main"
+
+priv fn echo(args: Vec<Vec<common.FormatToken>>) -> common.CmdArgs {
+    .Echo { args: args.clone(), to_stderr: false }
+}
+
+test "EchoCommandTest: parse" {
+    assert args_of("echo -- foo") == echo([[.Literal("foo")]])
+    assert args_of("echo -- foo bar") == echo([[.Literal("foo")], [.Literal("bar")]])
+    assert args_of("echo --stderr -- foo") == .Echo { args: [[.Literal("foo")]], to_stderr: true }
+    assert args_of("echo -- '%{window-id}'") == echo([[.Var(.WindowId)]])
+    assert args_of("echo -- 'id: %{window-id}'") == echo([[.Literal("id: "), .Var(.WindowId)]])
+    assert args_of("echo -- --stderr") == echo([[.Literal("--stderr")]])
+    assert args_of("echo -- -h") == echo([[.Literal("-h")]])
+    assert error_of("echo")
+        == "ERROR: Argument '--' is mandatory\nERROR: Argument '<string>' is mandatory"
+    assert error_of("echo --") == "ERROR: Argument '<string>' is mandatory"
+    assert error_of("echo foo") == "ERROR: Expected: --. Got: 'foo'"
+    assert error_of("echo --stderr foo") == "ERROR: Expected: --. Got: 'foo'"
+    assert error_of("echo -- %{foo}")
+        == "ERROR: Can't parse 'foo'.\n       Possible values: ($FORMAT_VARS|right-padding|newline|tab)"
+    assert parse("echo -h") is .Help(_)
+    assert parse("echo --help") is .Help(_)
+}
+
+test "EnableCommand: parse" {
+    assert args_of("enable toggle") == .Enable { target: .Toggle, fail_if_noop: false }
+    assert args_of("enable off --fail-if-noop") == .Enable { target: .Off, fail_if_noop: true }
+    assert error_of("enable toggle --fail-if-noop")
+        == "--fail-if-noop is incompatible with 'toggle' argument"
+    assert error_of("enable") == "ERROR: Argument '(on|off|toggle)' is mandatory"
+}
+
+test "EvalCommandTest: parse" {
+    assert args_of("eval 'workspace foo'") == .Eval { expr: "workspace foo" }
+    assert error_of("eval") == "ERROR: Argument '<bloodspace-shell-expr>' is mandatory"
+    assert cmd_of("eval --stdin foo").stdin == .Some(true)
+}
+
+test "EvalCommandTest: parse double dash" {
+    assert args_of("eval -- '--anything'") == .Eval { expr: "--anything" }
+    assert error_of("eval --") == "ERROR: Argument '<bloodspace-shell-expr>' is mandatory"
+}
+
+test "FalseCommandTest and TrueCommandTest: parse" {
+    assert args_of("false") == .False
+    assert error_of("false foo") == "ERROR: Unknown argument 'foo'"
+    assert parse("false -h") is .Help(_)
+    assert parse("false --help") is .Help(_)
+    assert args_of("true") == .True
+    assert error_of("true foo") == "ERROR: Unknown argument 'foo'"
+    assert parse("true -h") is .Help(_)
+    assert parse("true --help") is .Help(_)
+}
+
+test "FocusCommandTest: parse" {
+    let left = common.FocusArgs { target: .Direction(.Left) }
+    assert error_of("focus --boundaries left").contains("Possible values")
+    assert args_of("focus --boundaries workspace left") == .Focus(left)
+    assert error_of("focus --boundaries workspace --boundaries workspace left")
+        == "ERROR: Duplicated flag '--boundaries'"
+    let only_window = "--window-id is incompatible with other options"
+    assert error_of("focus --window-id 42 --ignore-floating") == only_window
+    assert error_of("focus --boundaries all-monitors-outer-frame dfs-next")
+        == "(dfs-next|dfs-prev) only supports --boundaries workspace"
+    assert error_of("focus --window-id 42 --wrap-around") == only_window
+    assert error_of("focus left --boundaries-action wrap-around-the-workspace --wrap-around")
+        == "ERROR: Conflicting flags: --boundaries-action, --wrap-around"
+    assert error_of("focus dfs-next --fail-if-fullscreen")
+        == "--fail-if-fullscreen/--fail-if-macos-native-fullscreen require using (left|down|up|right) argument"
+    assert error_of("focus --fail-if-macos-native-fullscreen --window-id 42") == only_window
+    assert args_of("focus --fail-if-fullscreen --fail-if-macos-native-fullscreen left")
+        == .Focus(common.FocusArgs {
+            fail_if_fullscreen: true
+            fail_if_macos_native_fullscreen: true
+            ..left
+        })
+}
+
+test "focus targets" {
+    let by_window = cmd_of("focus --window-id 42")
+    assert by_window.args == .Focus(common.FocusArgs { target: .Window(common.WindowId { raw: 42 }) })
+    assert by_window.window_id == .None
+    assert args_of("focus --dfs-index 3") == .Focus(common.FocusArgs { target: .DfsIndex(3) })
+    assert args_of("focus dfs-prev --wrap-around --ignore-floating") == .Focus(common.FocusArgs {
+        target: .Dfs(.DfsPrev)
+        action: .WrapAroundTheWorkspace
+        floating_as_tiling: false
+    })
+    assert error_of("focus")
+        == "Mandatory argument is missing. (left|down|up|right|dfs-next|dfs-prev), --window-id or --dfs-index is required"
+    assert error_of("focus --dfs-index 1 left") == "--dfs-index is incompatible with other options"
+    assert error_of("focus --dfs-index -1 left")
+        == "ERROR: '--dfs-index' must be followed by '<dfs-index>'\nERROR: Unknown flag '-1'"
+    assert error_of("focus --dfs-index x")
+        == "ERROR: Failed to parse 'x' CLI argument: Can't convert 'x' to UInt32"
+    assert error_of("focus --window-id x")
+        == "ERROR: Failed to parse 'x' CLI argument: Can't convert 'x' to window ID"
+    assert error_of("focus --boundaries") == "ERROR: <boundary> is mandatory"
+    assert error_of("focus --boundaries-action --boundaries")
+        == "ERROR: <action> is mandatory\nERROR: <boundary> is mandatory"
+    assert error_of("focus left --boundaries-action wrap-around-all-monitors")
+        == "workspace and wrap-around-all-monitors is an invalid combination of values"
+}
+
+priv const NO_MONITOR_TARGET: str = "ERROR: Argument '(left|down|up|right|next|prev|<monitor-pattern>)' is mandatory"
+priv const WRAP_WITH_PATTERN: str = "--wrap-around is incompatible with <monitor-pattern> argument"
+
+priv fn focus_monitor(target: common.MonitorTarget) -> common.CmdArgs {
+    .FocusMonitor { target: target.clone(), wrap_around: false }
+}
+
+test "FocusMonitorCommandTest: parse" {
+    assert args_of("focus-monitor next") == focus_monitor(.Relative(.Next))
+    assert args_of("focus-monitor left") == focus_monitor(.Direction(.Left))
+    assert args_of("focus-monitor main") == focus_monitor(.Patterns([.Main]))
+    assert error_of("focus-monitor --wrap-around main") == WRAP_WITH_PATTERN
+}
+
+test "FocusMonitorCommandTest: parse double dash" {
+    assert args_of("focus-monitor -- next") == focus_monitor(.Patterns([.Pattern("next")]))
+    assert args_of("focus-monitor -- main 2") == focus_monitor(.Patterns([.Main, .SequenceNumber(2)]))
+    assert error_of("focus-monitor --") == NO_MONITOR_TARGET
+    assert error_of("focus-monitor -- --foo") == "ERROR: Unknown argument '--foo'"
+}
+
+test "fullscreen commands: parse" {
+    assert args_of("fullscreen --no-outer-gaps") == .Fullscreen {
+        toggle: .Toggle
+        no_outer_gaps: true
+        fail_if_noop: false
+    }
+    assert error_of("fullscreen off --no-outer-gaps")
+        == "--no-outer-gaps is incompatible with 'off' argument"
+    assert error_of("fullscreen toggle") == "ERROR: Can't parse 'toggle'. Possible values: on|off"
+    assert args_of("macos-native-fullscreen on --fail-if-noop")
+        == .MacosNativeFullscreen { toggle: .On, fail_if_noop: true }
+    for c in ["fullscreen", "macos-native-fullscreen"] {
+        assert error_of("$c --fail-if-noop") == "--fail-if-noop requires 'on' or 'off' argument"
+    }
+}
+
+test "LayoutCommandTest: parse" {
+    assert ok("layout v_tiles h_tiles")
+    assert ok("layout tiling")
+    assert ok("layout floating tiling")
+    assert cmd_of("layout --window-id 1 horizontal vertical").window_id
+        == .Some(common.WindowId { raw: 1 })
+    assert error_of("layout --root accordion tiling")
+        == "layout command: --root and tiling|floating are incompatible"
+    assert args_of("layout --root accordion tiles")
+        == .Layout(common.LayoutArgs { toggle_between: [.Accordion, .Tiles], root: true })
+    assert error_of("layout --workspace 2 tiles")
+        == "--workspace flag requires using an explicit --root flag"
+    assert cmd_of("layout --workspace 2 --root tiles").workspace == .Some(name("2"))
+    assert error_of("layout --workspace 2 --window-id 2 tiles")
+        == "ERROR: Conflicting flags: --window-id, --workspace"
+    assert error_of("layout --fail-if-noop accordion tiling")
+        == "--fail-if-noop allows only one <target-layout> argument"
+    assert args_of("layout --for-next-detected-window floating") == .Layout(common.LayoutArgs {
+        toggle_between: [.Floating]
+        for_next_detected_window: true
+    })
+    for layouts in ["floating tiling", "accordion"] {
+        assert error_of("layout --for-next-detected-window $layouts")
+            == "layout command: --for-next-detected-window allows only one tiling|floating <target-layout> argument"
+    }
+    let conflict = "ERROR: Conflicting flags. This flag: '--for-next-detected-window' conflicts with these flags:"
+    assert error_of("layout --for-next-detected-window --window-id 1 floating") == "$conflict --window-id"
+    assert error_of("layout --for-next-detected-window --workspace 2 floating") == "$conflict --workspace"
+    assert error_of("layout --for-next-detected-window --root floating") == "$conflict --root"
+    assert error_of("layout --for-next-detected-window --fail-if-noop floating")
+        == "$conflict --fail-if-noop"
+}
+
+test "layout names" {
+    assert args_of("layout list h_list v_list") == args_of("layout tiles h_tiles v_tiles")
+    assert error_of("layout tiles foo bar")
+        == "ERROR: Can't parse 'foo'\n       Possible values: (accordion|tiles|horizontal|vertical|h_accordion|v_accordion|h_tiles|v_tiles|tiling|floating)\nERROR: Unknown argument 'bar'"
+}
+
+test "ListAppsTest: parse" {
+    assert args_of("list-apps") == .ListApps { macos_hidden: .None, output: common.Output {} }
+    assert args_of("list-apps --macos-native-hidden") == .ListApps { macos_hidden: .Some(true), output: common.Output {} }
+    assert args_of("list-apps --macos-native-hidden no")
+        == .ListApps { macos_hidden: .Some(false), output: common.Output {} }
+    assert args_of("list-apps --format %{app-bundle-id}")
+        == .ListApps { macos_hidden: .None, output: common.Output { format: [.Var(.AppBundleId)] } }
+    assert ok("list-apps --count")
+    assert error_of("list-apps --format %{app-bundle-id} --count")
+        == "ERROR: Conflicting flags: --count, --format"
+}
+
+test "ListModesTest: parse" {
+    assert args_of("list-modes") == .ListModes { current: false, count: false, json: false }
+    assert args_of("list-modes --current") == .ListModes { current: true, count: false, json: false }
+    assert args_of("list-modes --json") == .ListModes { current: false, count: false, json: true }
+    assert args_of("list-modes --count") == .ListModes { current: false, count: true, json: false }
+    assert args_of("list-modes --current --json")
+        == .ListModes { current: true, count: false, json: true }
+    assert error_of("list-modes --json --count") == "ERROR: Conflicting flags: --count, --json"
+    assert error_of("list-modes --current --count") == "ERROR: Conflicting flags: --count, --current"
+}
+
+test "ListMonitorsTest: parse" {
+    assert args_of("list-monitors") == .ListMonitors { focused: .None, mouse: .None, output: common.Output {} }
+    assert args_of("list-monitors --focused")
+        == .ListMonitors { focused: .Some(true), mouse: .None, output: common.Output {} }
+    assert args_of("list-monitors --mouse no")
+        == .ListMonitors { focused: .None, mouse: .Some(false), output: common.Output {} }
+    assert args_of("list-monitors --count")
+        == .ListMonitors { focused: .None, mouse: .None, output: common.Output { count: true } }
+    assert error_of("list-monitors --format %{monitor-id} --count")
+        == "ERROR: Conflicting flags: --count, --format"
+}
+
+test "ListWindowsTest: parse" {
+    assert error_of("list-windows --pid 1")
+        == "Mandatory option is not specified (--focused|--all|--monitor|--workspace)"
+    assert args_of("list-windows --workspace M --pid 1") == .ListWindows {
+        filter: common.WindowFilter { workspaces: [.Name(name("M"))], pid: .Some(1) }
+        output: common.Output {}
+    }
+    assert error_of("list-windows --pid 1 --focused")
+        == "--focused conflicts with other \"filtering\" flags"
+    assert error_of("list-windows --pid 1 --all")
+        == "--all conflicts with \"filtering\" flags. Please use '--monitor all' instead of '--all' alias"
+    assert ok("list-windows --all")
+    assert error_of("list-windows --all --workspace M")
+        == "ERROR: Conflicting flags: --all, --workspace"
+    assert error_of("list-windows --all --focused") == "ERROR: Conflicting flags: --all, --focused"
+    assert error_of("list-windows --all --count --format %{window-title}")
+        == "ERROR: Conflicting flags: --count, --format"
+    assert error_of("list-windows --all --focused --monitor mouse")
+        == "ERROR: Conflicting flags: --all, --focused"
+    assert error_of("list-windows --all --focused --monitor mouse --workspace focused")
+        == "ERROR: Conflicting flags: --all, --focused, --workspace"
+    assert error_of("list-windows --all --workspace focused")
+        == "ERROR: Conflicting flags: --all, --workspace"
+    assert ok("list-windows --monitor mouse")
+    assert error_of("list-windows --all --count --json")
+        == "ERROR: Conflicting flags: --count, --json"
+    assert error_of("list-windows --all --format '%{right-padding}' --json")
+        == "%{right-padding} interpolation variable is not allowed when --json is used"
+    assert error_of("list-windows --all --format '%{window-title} |' --json")
+        == "Only interpolation variables and spaces are allowed in '--format' when '--json' is used"
+    assert ok("list-windows --all --format '%{window-title}' --json")
+}
+
+test "list filters" {
+    assert args_of("list-windows --monitor 2 0 focused mouse all --workspace visible focused a")
+        == .ListWindows {
+            filter: common.WindowFilter {
+                monitors: [.Index(1), .Index(-1), .Focused, .Mouse, .All]
+                workspaces: [.Visible, .Focused, .Name(name("a"))]
+            }
+            output: common.Output {}
+        }
+    let monitors = "<monitor> possible values: (<monitor-id>|focused|mouse|all)"
+    assert error_of("list-windows --monitor") == "ERROR: <monitor>... is mandatory. $monitors"
+    assert error_of("list-windows --monitor 1 x") == "ERROR: Can't parse monitor ID 'x'. $monitors"
+    assert error_of("list-windows --workspace")
+        == "ERROR: <workspace>... is mandatory. <workspace> possible values: (<workspace-name>|focused|visible)"
+    assert error_of("list-windows --workspace a next b")
+        == "ERROR: 'next' is a reserved workspace name\nERROR: Unknown argument 'b'"
+    assert error_of("list-windows --all --pid x")
+        == "ERROR: Failed to parse 'x' CLI argument: Can't convert to Int32"
+}
+
+test "format errors" {
+    assert error_of("list-monitors --format")
+        == "ERROR: <output-format> is mandatory. Possible values:\n         monitor-id\n         monitor-appkit-nsscreen-screens-id\n         monitor-name\n         monitor-is-main\n         right-padding\n         newline\n         tab"
+    assert error_of("list-apps --format %{")
+        == "ERROR: Failed to parse <output-format>. Unbalanced curly braces"
+    // Whether a monitor has a title is only checked when it is printed.
+    assert ok("list-monitors --format %{window-title}")
+}
+
+test "ListWorkspacesTest: parse" {
+    assert args_of("list-workspaces --all") == args_of("list-workspaces --monitor all")
+    assert !ok("list-workspaces --all --visible")
+    assert !ok("list-workspaces --focused --visible")
+    assert !ok("list-workspaces --focused --all")
+    assert !ok("list-workspaces --visible")
+    assert args_of("list-workspaces --visible --monitor 2") == .ListWorkspaces {
+        filter: common.WorkspaceListFilter { monitors: [.Index(1)], visible: .Some(true) }
+        output: common.Output {}
+    }
+    assert ok("list-workspaces --monitor focused")
+    assert args_of("list-workspaces --focused")
+        == args_of("list-workspaces --monitor focused --visible")
+    assert !ok("list-workspaces --focused --monitor 2")
+    assert ok("list-workspaces --all --format %{workspace}")
+    assert error_of("list-workspaces --all --format %{workspace} --count")
+        == "ERROR: Conflicting flags: --count, --format"
+    assert error_of("list-workspaces --empty")
+        == "Mandatory option is not specified (--all|--focused|--monitor)"
+    assert error_of("list-workspaces --all --focused --monitor mouse")
+        == "ERROR: Conflicting flags: --all, --focused, --monitor"
+}
+
+test "ModeCommandTest: parse" {
+    assert args_of("mode main") == .Mode { target: "main" }
+    assert error_of("mode") == "ERROR: Argument '<binding-mode>' is mandatory"
+}
+
+test "ModeCommandTest: parse double dash" {
+    assert args_of("mode -- main") == .Mode { target: "main" }
+    assert args_of("mode -- --foo") == .Mode { target: "--foo" }
+    assert error_of("mode --") == "ERROR: Argument '<binding-mode>' is mandatory"
+}
+
+test "MoveCommandTest: parse" {
+    let left = common.MoveArgs { direction: .Left }
+    assert args_of("move left") == .Move(left)
+    assert args_of("move --fail-if-fullscreen left")
+        == .Move(common.MoveArgs { fail_if_fullscreen: true, ..left })
+    assert ok("move --fail-if-macos-native-fullscreen --window-id 1 right")
+    assert args_of("move --boundaries all-monitors-outer-frame --boundaries-action stop left")
+        == .Move(common.MoveArgs { boundaries: .AllMonitorsOuterFrame, action: .Stop, ..left })
+    assert error_of("move dfs-next")
+        == "ERROR: Can't parse 'dfs-next'.\n       Possible values: (left|down|up|right)"
+}
+
+test "move-mouse: parse" {
+    assert args_of("move-mouse window-lazy-center --fail-if-noop")
+        == .MoveMouse { target: .WindowLazyCenter, fail_if_noop: true }
+    assert error_of("move-mouse window-force-center --fail-if-noop")
+        == "--fail-if-noop is only compatible with window-lazy-center or monitor-lazy-center"
+}
+
+priv fn to_monitor(target: common.MonitorTarget, fail_if_noop: bool) -> common.CmdArgs {
+    .MoveNodeToMonitor {
+        target: target.clone()
+        wrap_around: false
+        focus_follows_window: false
+        fail_if_noop
+    }
+}
+
+test "MoveNodeToMonitorCommandTest: parse" {
+    assert args_of("move-node-to-monitor next") == to_monitor(.Relative(.Next), false)
+    assert args_of("move-node-to-monitor --fail-if-noop main") == to_monitor(.Patterns([.Main]), true)
+    for target in ["next", "left"] {
+        assert error_of("move-node-to-monitor --fail-if-noop $target")
+            == "--fail-if-noop is incompatible with (left|down|up|right|next|prev)"
+    }
+    assert error_of("move-node-to-monitor --wrap-around main") == WRAP_WITH_PATTERN
+}
+
+test "MoveNodeToMonitorCommandTest: parse double dash" {
+    let next: common.MonitorTarget = .Patterns([.Pattern("next")])
+    assert args_of("move-node-to-monitor -- next") == to_monitor(next, false)
+    assert args_of("move-node-to-monitor -- main 2")
+        == to_monitor(.Patterns([.Main, .SequenceNumber(2)]), false)
+    assert args_of("move-node-to-monitor --fail-if-noop -- next") == to_monitor(next, true)
+    assert error_of("move-node-to-monitor --") == NO_MONITOR_TARGET
+}
+
+priv fn to_workspace(target: common.WorkspaceTarget, focus: bool) -> common.CmdArgs {
+    .MoveNodeToWorkspace {
+        target: target.clone()
+        wrap_around: false
+        focus_follows_window: focus
+        fail_if_noop: false
+    }
+}
+
+priv const NO_WORKSPACE_TARGET: str = "ERROR: Argument '(<workspace-name>|next|prev)' is mandatory"
+priv const STDIN_WITH_NAME: str = "--stdin and --no-stdin require using (next|prev) argument"
+
+test "MoveNodeToWorkspaceCommandTest: parse" {
+    let c = "move-node-to-workspace"
+    let next = to_workspace(.Relative(.Next), false)
+    assert args_of("$c next") == next
+    assert error_of("$c --fail-if-noop next") == "--fail-if-noop is incompatible with (next|prev)"
+    assert error_of("$c --stdin foo") == STDIN_WITH_NAME
+    assert cmd_of("$c next").stdin == .None
+    assert cmd_of("$c --stdin next") == common.Cmd {
+        args: next
+        stdin: .Some(true)
+        raw: ["--stdin", "next"]
+    }
+    assert cmd_of("$c --no-stdin next").stdin == .Some(false)
+    assert error_of("$c --stdin --no-stdin next") == "ERROR: Conflicting flags: --no-stdin, --stdin"
+    assert error_of("$c --wrap-around foo") == "--wrapAround requires using (prev|next) argument"
+    assert error_of("$c --window-id 1 next") == "--window-id is incompatible with (next|prev)"
+}
+
+test "MoveNodeToWorkspaceCommandTest: parse double dash" {
+    let c = "move-node-to-workspace"
+    assert args_of("$c -- foo") == to_workspace(.Direct(name("foo")), false)
+    assert error_of("$c -- prev") == "ERROR: 'prev' is a reserved workspace name"
+    assert error_of("$c --") == NO_WORKSPACE_TARGET
+    assert args_of("$c --focus-follows-window -- foo") == to_workspace(.Direct(name("foo")), true)
+}
+
+test "MoveWorkspaceToMonitorCommandTest: parse double dash" {
+    let c = "move-workspace-to-monitor"
+    assert args_of("$c -- next")
+        == .MoveWorkspaceToMonitor { target: .Patterns([.Pattern("next")]), wrap_around: false }
+    assert error_of("$c --") == NO_MONITOR_TARGET
+    assert error_of("$c --wrap-around main") == WRAP_WITH_PATTERN
+}
+
+test "ResizeCommandTest: parse command" {
+    let units: Vec<(str, common.ResizeUnits)> = [("+10", .Add(10)), ("-10", .Subtract(10)), ("10", .Set(10))]
+    for d in common.ResizeDimension.all() {
+        for (text, u) in units {
+            assert args_of("resize ${d.raw()} $text") == .Resize { dimension: d, units: u }
+        }
+    }
+    assert error_of("resize s 10")
+        == "ERROR: Can't parse 's'.\n       Possible values: (width|height|smart|smart-opposite)"
+    assert error_of("resize smart foo") == "ERROR: <number> argument must be a number"
+    assert error_of("resize smart -x")
+        == "ERROR: Unknown flag '-x'\nERROR: Argument '[+|-]<number>' is mandatory"
+    assert error_of("resize")
+        == "ERROR: Argument '(smart|smart-opposite|width|height)' is mandatory\nERROR: Argument '[+|-]<number>' is mandatory"
+}
+
+test "RunCallbackCommandTest: parse" {
+    let detected: common.CmdArgs = .RunCallback { callback: .OnWindowDetected, for_every_window: false }
+    assert args_of("run-callback on-window-detected") == detected
+    assert args_of("run-callback --for-every-window on-window-detected")
+        == .RunCallback { callback: .OnWindowDetected, for_every_window: true }
+    let by_window = cmd_of("run-callback --window-id 42 on-window-detected")
+    assert by_window.args == detected
+    assert by_window.window_id == .Some(common.WindowId { raw: 42 })
+    assert args_of("run-callback on-focus-changed")
+        == .RunCallback { callback: .OnFocusChanged, for_every_window: false }
+    assert args_of("run-callback on-focused-monitor-changed")
+        == .RunCallback { callback: .OnFocusedMonitorChanged, for_every_window: false }
+}
+
+test "RunCallbackCommandTest: parse failure" {
+    assert error_of("run-callback") == "ERROR: Argument '<callback>' is mandatory"
+    assert error_of("run-callback bogus")
+        == "ERROR: Can't parse 'bogus'.\n       Possible values: (on-window-detected|on-focus-changed|on-focused-monitor-changed)"
+    assert error_of("run-callback --for-every-window --window-id 1 on-window-detected")
+        == "ERROR: Conflicting flags: --for-every-window, --window-id"
+    assert error_of("run-callback --for-every-window on-focus-changed")
+        == "--for-every-window is only allowed with 'on-window-detected'"
+    assert error_of("run-callback --window-id 1 on-focused-monitor-changed")
+        == "--window-id is only allowed with 'on-window-detected'"
+}
+
+priv fn subscription(events: Vec<common.EventType>) -> common.CmdArgs {
+    .Subscribe { events: events.clone(), send_initial: true }
+}
+
+test "SubscribeCmdArgsTest: parse valid events" {
+    assert args_of("subscribe focus-changed mode-changed") == subscription([.FocusChanged, .ModeChanged])
+}
+
+test "SubscribeCmdArgsTest: parse all flag" {
+    assert args_of("subscribe --all") == subscription(common.EventType.all())
+    assert args_of("subscribe --all --no-send-initial")
+        == .Subscribe { events: common.EventType.all(), send_initial: false }
+}
+
+test "SubscribeCmdArgsTest: parse unknown event" {
+    let events = "(focus-changed|focused-monitor-changed|focused-workspace-changed|mode-changed|window-detected|binding-triggered)"
+    assert error_of("subscribe unknown-event")
+        == "ERROR: Can't parse 'unknown-event'.\n       Possible values: $events"
+}
+
+test "SubscribeCmdArgsTest: parse duplicate event" {
+    assert error_of("subscribe focus-changed focus-changed")
+        == "ERROR: Duplicate event 'focus-changed'"
+}
+
+test "SubscribeCmdArgsTest: parse no events" {
+    assert error_of("subscribe") == "Either --all or at least one <event> must be specified"
+}
+
+test "SubscribeCmdArgsTest: parse all with events conflict" {
+    assert error_of("subscribe --all focus-changed")
+        == "--all conflicts with specifying individual events"
+}
+
+test "SummonWorkspaceCommandTest: parse" {
+    assert error_of("summon-workspace") == "ERROR: Argument '<workspace>' is mandatory"
+    let foo = cmd_of("summon-workspace foo")
+    assert foo.args == .SummonWorkspace { target: name("foo"), fail_if_noop: false }
+    assert foo.workspace == .None
+}
+
+test "SummonWorkspaceCommandTest: parse double dash" {
+    assert args_of("summon-workspace -- foo") == args_of("summon-workspace foo")
+    assert args_of("summon-workspace --fail-if-noop -- foo")
+        == .SummonWorkspace { target: name("foo"), fail_if_noop: true }
+    assert error_of("summon-workspace --") == "ERROR: Argument '<workspace>' is mandatory"
+    assert error_of("summon-workspace -- --fail-if-noop")
+        == "ERROR: Workspace names starting with dash are disallowed"
+}
+
+test "swap, split and join-with: parse" {
+    assert args_of("swap dfs-next --swap-focus")
+        == .Swap { target: .Dfs(.DfsNext), swap_focus: true, wrap_around: false }
+    assert args_of("split opposite") == .Split { arg: .Opposite }
+    assert args_of("join-with up") == .JoinWith { direction: .Up }
+    assert error_of("swap") == "ERROR: Argument '(left|down|up|right|dfs-next|dfs-prev)' is mandatory"
+    assert error_of("split") == "ERROR: Argument '(horizontal|vertical|opposite)' is mandatory"
+    assert error_of("join-with") == "ERROR: Argument '(left|down|up|right)' is mandatory"
+}
+
+test "TestCommandTest: parse" {
+    let foo = common.TestArgs { lhs: .AppBundleId, operator: .Equals, rhs: "foo" }
+    assert args_of("test %{app-bundle-id} = foo") == .Test(foo.clone())
+    assert args_of("test-not %{app-bundle-id} ~= foo")
+        == .TestNot(common.TestArgs { operator: .MatchesRegex, ..foo })
+    for unknown in ["foo", "newline"] {
+        assert error_of("test %{$unknown} = foo")
+            == "ERROR: Can't parse '$unknown'.\n       Possible values: ($FORMAT_VARS)"
+    }
+    let left = "ERROR: Left hand side must be a single interpolation variable"
+    let right = "ERROR: Right hand side doesn't allow interpolation variables"
+    assert error_of("test foo = foo") == left
+    assert error_of("test foo%{app-bundle-id} = foo") == left
+    assert error_of("test")
+        == "ERROR: Argument '<lhs>' is mandatory\nERROR: Argument '<operator>' is mandatory\nERROR: Argument '<rhs>' is mandatory"
+    assert error_of("test foo = %{app-bundle-id}") == "$left\n$right"
+    assert error_of("test %{app-bundle-id} = %{app-bundle-id}") == right
+    assert error_of("test %{window-id} = %{invalid}") == right
+    assert error_of("test %{window-id} = ''") == right
+}
+
+test "TriggerBindingCommandTest: parse" {
+    let foo: common.CmdArgs = .TriggerBinding { mode: "main", binding: "foo" }
+    assert args_of("trigger-binding foo --mode main") == foo
+    assert error_of("trigger-binding foo") == "--mode flag is mandatory"
+    assert error_of("trigger-binding") == "ERROR: Argument '<binding>' is mandatory"
+}
+
+test "TriggerBindingCommandTest: parse double dash" {
+    let c = "trigger-binding --mode main --"
+    assert args_of("$c foo") == .TriggerBinding { mode: "main", binding: "foo" }
+    assert args_of("$c --fail-if-noop") == .TriggerBinding { mode: "main", binding: "--fail-if-noop" }
+    assert error_of(c) == "ERROR: Argument '<binding>' is mandatory"
+}
+
+test "volume: parse" {
+    assert args_of("volume set 40 --no-gui") == .Volume { action: .Set(40), gui: false }
+    assert args_of("volume mute-toggle") == .Volume { action: .MuteToggle, gui: true }
+    assert error_of("volume set") == "ERROR: set argument must be followed by <number>"
+    assert error_of("volume set x") == "ERROR: Can't parse number 'x'"
+    assert error_of("volume set 101") == "ERROR: 101 must be in range from 0 to 100"
+    assert error_of("volume set -1") == "ERROR: -1 must be in range from 0 to 100"
+    assert error_of("volume x")
+        == "ERROR: Unknown argument 'x'. Possible values: (up|down|mute-toggle|mute-on|mute-off|set)"
+}
+
+priv fn workspace(target: common.WorkspaceTarget, back_and_forth: bool, wrap: bool) -> common.CmdArgs {
+    .Workspace {
+        target: target.clone()
+        auto_back_and_forth: back_and_forth
+        wrap_around: wrap
+        fail_if_noop: false
+    }
+}
+
+test "WorkspaceCommandTest: parse workspace command" {
+    assert error_of("workspace my mail") == "ERROR: Unknown argument 'mail'"
+    assert error_of("workspace 'my mail'")
+        == "ERROR: Whitespace characters are forbidden in workspace names"
+    assert error_of("workspace") == NO_WORKSPACE_TARGET
+    let next: common.WorkspaceTarget = .Relative(.Next)
+    assert args_of("workspace next") == workspace(next, false, false)
+    assert args_of("workspace --auto-back-and-forth W") == workspace(.Direct(name("W")), true, false)
+    assert error_of("workspace --wrap-around W") == "--wrapAround requires using (next|prev) argument"
+    assert error_of("workspace --auto-back-and-forth next")
+        == "--auto-back-and-forth is incompatible with (next|prev)"
+    assert args_of("workspace next --wrap-around") == workspace(next, false, true)
+    assert error_of("workspace --stdin foo") == STDIN_WITH_NAME
+    assert cmd_of("workspace --stdin next").stdin == .Some(true)
+    assert cmd_of("workspace --no-stdin next").stdin == .Some(false)
+}
+
+test "WorkspaceCommandTest: parse double dash" {
+    let foo: common.WorkspaceTarget = .Direct(name("foo"))
+    assert args_of("workspace -- foo") == workspace(foo, false, false)
+    assert error_of("workspace -- next") == "ERROR: 'next' is a reserved workspace name"
+    assert error_of("workspace --") == NO_WORKSPACE_TARGET
+    assert args_of("workspace --auto-back-and-forth -- foo") == workspace(foo, true, false)
+    assert error_of("workspace -- foo --fail-if-noop") == "ERROR: Unknown argument '--fail-if-noop'"
+    assert error_of("workspace -- --help")
+        == "ERROR: Workspace names starting with dash are disallowed"
+}
+
+/// Words that reach deep into the parsers, and some that belong nowhere.
+priv const VOCABULARY: [str; 58] = [
+    "", "-", "--", "-h", "---", "-1", "+1", "-0", "10", "99999999999999999999", "left", "next",
+    "dfs-next", "main", "[", "é", "a b", "\n", "no", "on", "off", "toggle", "set", "up", "all",
+    "focused", "visible", "mouse", "tiles", "floating", "smart", "%{window-id}", "%{", "%", "=",
+    "on-window-detected", "focus-changed", "window-lazy-center", "--window-id", "--workspace",
+    "--root", "--fail-if-noop", "--wrap-around", "--boundaries", "--boundaries-action", "workspace",
+    "--dfs-index", "--format", "--json", "--count", "--monitor", "--all", "--focused", "--pid",
+    "--get", "--keys", "--mode", "--stdin",
+]
+
+priv fn random_line(mut t: std.Tape) -> Vec<str> {
+    let names = common.cmd_names()
+    let line = [names[t.pick(names.len())].clone()]
+    for _ in 0..t.pick(7) { line.push(VOCABULARY[t.pick(VOCABULARY.len())].clone()) }
+    line
+}
+
+test "parse_cmd accepts any words" {
+    verify.property(seed: 1, trials: 4000) { mut t =>
+        let line = random_line(mut t)
+        match common.parse_cmd(line) {
+            .Cmd(cmd) => cmd.raw == line.slice(1, line.len())
+            .Help(text) => text != ""
+            .Failure { message, exit_code } => message != "" && exit_code == common.EXIT_FAIL
+        }
+    }
+}
+
+test "parse_cmd accepts any text" {
+    verify.property(seed: 2, trials: 1000) { mut t =>
+        let words = common.cmd_names()
+        let line: Vec<str> = [words[t.pick(words.len())].clone()]
+        for _ in 0..t.pick(4) { line.push(t.draw<str>()) }
+        !(common.parse_cmd(line) is .Failure { message: "", .. })
+    }
+}

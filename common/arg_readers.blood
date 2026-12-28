@@ -1,0 +1,440 @@
+/// Readers for single flags and positional arguments. See `Flag`.
+namespace common
+
+priv const MONITOR_VALUES: str = "<monitor> possible values: (<monitor-id>|focused|mouse|all)"
+priv const WORKSPACE_VALUES: str = "<workspace> possible values: (<workspace-name>|focused|visible)"
+priv const VOLUME_ACTIONS: str = "(up|down|mute-toggle|mute-on|mute-off|set)"
+
+/// Splits a result into its value and a step that used `used` arguments.
+priv fn finish<T: std.Clone>(result: Result<T, str>, used: u64) -> (Option<T>, Step) {
+    match result {
+        .Ok(v) => (.Some(v.clone()), Step { used })
+        .Err(e) => (.None, Step { used, error: .Some(e.clone()) })
+    }
+}
+
+/// Reads the one value of a flag.
+priv fn flag_value<T: std.Clone>(
+    flag: str,
+    args: Vec<str>,
+    at: u64,
+    placeholder: str,
+    parse: str -> Result<T, str>,
+) -> (Option<T>, Step) {
+    let .Some(arg) = value_at(args, at) else {
+        return (.None, Step { used: 0, error: .Some("'$flag' must be followed by '$placeholder'") })
+    }
+    let result: Result<T, str> = match parse(arg) {
+        .Ok(v) => .Ok(v.clone())
+        .Err(e) => .Err("Failed to parse '$arg' CLI argument: $e")
+    }
+    finish(result, 1)
+}
+
+priv fn read_switch(mut _raw: Raw, _args: Vec<str>, _at: u64) -> Step { Step { used: 0 } }
+
+priv fn read_yes_no(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let no = at < args.len() && args[at] == "no"
+    raw.yes_no.insert(raw.flag.clone(), !no)
+    Step { used: if no { 1 } else { 0 } }
+}
+
+priv fn read_window_id(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = flag_value(raw.flag, args, at, "<window-id>", { s => match parse_uint(s) {
+        .Some(id) => Result<WindowId, str>.Ok(WindowId { raw: id })
+        .None => .Err("Can't convert '$s' to window ID")
+    } })
+    raw.window = value
+    step
+}
+
+priv fn read_workspace(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = flag_value(raw.flag, args, at, "<workspace>", { s => WorkspaceName.parse(s) })
+    raw.workspace = value
+    step
+}
+
+priv fn read_dfs_index(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = flag_value(raw.flag, args, at, "<dfs-index>", { s => match parse_uint(s) {
+        .Some(n) if n <= std.u32.MAX => Result<u32, str>.Ok(n.to_u32())
+        _ => .Err("Can't convert '$s' to UInt32")
+    } })
+    raw.dfs_index = value
+    step
+}
+
+priv fn read_pid(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = flag_value(raw.flag, args, at, "<pid>", { s => match parse_int(s) {
+        .Some(n) if n <= std.i32.MAX.to_i64() && n >= std.i32.MIN.to_i64() => Result<i32, str>.Ok(n.to_i32())
+        _ => .Err("Can't convert to Int32")
+    } })
+    raw.pid = value
+    step
+}
+
+priv fn read_text(mut raw: Raw, args: Vec<str>, at: u64, placeholder: str) -> Step {
+    let (value, step) = flag_value(raw.flag, args, at, placeholder, { s => Result<str, str>.Ok(s.clone()) })
+    if value is .Some(v) { raw.text.insert(raw.flag.clone(), v.clone()) }
+    step
+}
+
+priv fn read_config_key(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    read_text(mut raw, args, at, "<name>")
+}
+
+priv fn read_mode_flag(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    read_text(mut raw, args, at, "<mode-id>")
+}
+
+priv fn read_app_bundle_id(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    read_text(mut raw, args, at, "<app-bundle-id>")
+}
+
+/// The boundary flags have a different message when the value is missing.
+priv fn option_value<T: std.Clone>(
+    args: Vec<str>,
+    at: u64,
+    placeholder: str,
+    parse: str -> Result<T, str>,
+) -> (Option<T>, Step) {
+    let .Some(arg) = value_at(args, at) else {
+        return (.None, Step { used: 0, error: .Some("$placeholder is mandatory") })
+    }
+    finish(parse(arg), 1)
+}
+
+priv fn read_boundaries(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = option_value(args, at, "<boundary>", { s => parse_raw(s, Boundaries.all(), { b => b.raw() }) })
+    raw.boundaries = value
+    step
+}
+
+priv fn read_focus_action(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = option_value(args, at, "<action>", { s =>
+        parse_raw(s, FocusBoundariesAction.all(), { a => a.raw() })
+    })
+    raw.focus_action = value
+    step
+}
+
+priv fn read_move_action(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = option_value(args, at, "<action>", { s =>
+        parse_raw(s, MoveBoundariesAction.all(), { a => a.raw() })
+    })
+    raw.move_action = value
+    step
+}
+
+priv fn read_format(mut raw: Raw, args: Vec<str>, at: u64, kind: ObjectKind) -> Step {
+    let .Some(arg) = value_at(args, at) else {
+        let values = prepend_lines(std.text.join(available_vars(kind), "\n"), "  ")
+        return Step { used: 0, error: .Some("<output-format> is mandatory. Possible values:\n$values") }
+    }
+    match parse_format(arg) {
+        .Ok(tokens) => {
+            raw.format = tokens.clone()
+            Step { used: 1 }
+        }
+        .Err(e) => Step { used: 1, error: .Some("Failed to parse <output-format>. $e") }
+    }
+}
+
+priv fn read_app_format(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    read_format(mut raw, args, at, .App)
+}
+
+priv fn read_monitor_format(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    read_format(mut raw, args, at, .Monitor)
+}
+
+priv fn read_window_format(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    read_format(mut raw, args, at, .Window)
+}
+
+priv fn read_workspace_format(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    read_format(mut raw, args, at, .Workspace)
+}
+
+priv fn read_monitor_ids(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let values = values_at(args, at)
+    if values.is_empty() {
+        return Step { used: 0, error: .Some("<monitor>... is mandatory. $MONITOR_VALUES") }
+    }
+    let monitors: Vec<MonitorId> = []
+    for i in 0..values.len() {
+        let value = values[i].clone()
+        monitors.push(match value {
+            "mouse" => .Mouse
+            "all" => .All
+            "focused" => .Focused
+            _ => {
+                let .Some(n) = parse_int(value) else {
+                    let error = "Can't parse monitor ID '$value'. $MONITOR_VALUES"
+                    return Step { used: i + 1, error: .Some(error) }
+                }
+                .Index(n - 1)
+            }
+        })
+    }
+    raw.monitors = monitors
+    Step { used: values.len() }
+}
+
+priv fn read_workspace_filters(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let values = values_at(args, at)
+    if values.is_empty() {
+        return Step { used: 0, error: .Some("<workspace>... is mandatory. $WORKSPACE_VALUES") }
+    }
+    let filters: Vec<WorkspaceFilter> = []
+    for i in 0..values.len() {
+        filters.push(match values[i] {
+            "visible" => .Visible
+            "focused" => .Focused
+            _ => match WorkspaceName.parse(values[i]) {
+                .Ok(name) => .Name(name.clone())
+                .Err(e) => { return Step { used: i + 1, error: .Some(e.clone()) } }
+            }
+        })
+    }
+    raw.workspaces = filters
+    Step { used: values.len() }
+}
+
+/// `--` where arguments may follow that look like flags or keywords.
+priv fn read_optional_dashes(mut _raw: Raw, args: Vec<str>, at: u64) -> Step {
+    Step { used: if args[at] == "--" { 1 } else { 0 } }
+}
+
+priv fn read_mandatory_dashes(mut _raw: Raw, args: Vec<str>, at: u64) -> Step {
+    if args[at] == "--" { return Step { used: 1 } }
+    Step { used: 0, error: .Some("Expected: --. Got: '${args[at]}'") }
+}
+
+priv fn read_direction(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], Direction.all(), { d => d.raw() }), 1)
+    if value is .Some(d) { raw.direction = .Some(.Direction(d)) }
+    step
+}
+
+priv fn read_direction_or_dfs(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], DirectionOrDfs.all(), { d => d.raw() }), 1)
+    raw.direction = value
+    step
+}
+
+priv fn read_on_off(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    match args[at] {
+        "on" => { raw.toggle = .Some(.On) }
+        "off" => { raw.toggle = .Some(.Off) }
+        _ => {
+            let error = "Can't parse '${args[at]}'. Possible values: on|off"
+            return Step { used: 1, error: .Some(error) }
+        }
+    }
+    Step { used: 1 }
+}
+
+priv fn read_toggle(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], Toggle.all(), { t => t.raw() }), 1)
+    raw.toggle = value
+    step
+}
+
+/// After `--` every argument is a pattern, so that `-- left` can match a monitor called "left".
+priv fn read_monitor_target(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    if !raw.after_dashes {
+        for d in Direction.all() {
+            if d.raw() == args[at] {
+                raw.monitor_target = .Some(.Direction(d))
+                return Step { used: 1 }
+            }
+        }
+        for n in NextPrev.all() {
+            if n.raw() == args[at] {
+                raw.monitor_target = .Some(.Relative(n))
+                return Step { used: 1 }
+            }
+        }
+    }
+    let values = values_at(args, at)
+    let patterns: Vec<MonitorDescription> = []
+    for v in values {
+        match parse_monitor_description(v) {
+            .Ok(p) => { patterns.push(p.clone()) }
+            .Err(e) => { return Step { used: values.len(), error: .Some(e.clone()) } }
+        }
+    }
+    raw.monitor_target = .Some(.Patterns(patterns))
+    Step { used: values.len() }
+}
+
+priv fn read_workspace_target(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    if !raw.after_dashes {
+        for n in NextPrev.all() {
+            if n.raw() == args[at] {
+                raw.workspace_target = .Some(.Relative(n))
+                return Step { used: 1 }
+            }
+        }
+    }
+    let (value, step) = finish(WorkspaceName.parse(args[at]), 1)
+    if value is .Some(name) { raw.workspace_target = .Some(.Direct(name.clone())) }
+    step
+}
+
+priv fn read_workspace_name(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(WorkspaceName.parse(args[at]), 1)
+    raw.workspace = value
+    step
+}
+
+priv fn read_layouts(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let values = values_at(args, at)
+    let layouts: Vec<LayoutDescription> = []
+    for i in 0..values.len() {
+        let .Some(layout) = parse_layout(values[i]) else {
+            let known = union_literal([l.raw() for l in LayoutDescription.all()])
+            let error = "Can't parse '${values[i]}'\nPossible values: $known"
+            return Step { used: i + 1, error: .Some(error) }
+        }
+        layouts.push(layout)
+    }
+    raw.layouts = layouts
+    Step { used: values.len() }
+}
+
+/// Also accepts the old names of the tiles layouts.
+priv fn parse_layout(s: str) -> Option<LayoutDescription> {
+    match s {
+        "list" => .Some(.Tiles)
+        "h_list" => .Some(.HTiles)
+        "v_list" => .Some(.VTiles)
+        _ => parse_raw(s, LayoutDescription.all(), { l => l.raw() }).ok()
+    }
+}
+
+priv fn read_dimension(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], ResizeDimension.all(), { d => d.raw() }), 1)
+    raw.dimension = value
+    step
+}
+
+priv fn read_units(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let arg = args[at].clone()
+    let .Some(n) = parse_uint(without_prefix(without_prefix(arg, "+"), "-")) else {
+        return Step { used: 1, error: .Some("<number> argument must be a number") }
+    }
+    raw.units = .Some(if arg.starts_with("+") { .Add(n) } else {
+        if arg.starts_with("-") { .Subtract(n) } else { .Set(n) }
+    })
+    Step { used: 1 }
+}
+
+priv fn without_prefix(s: str, prefix: str) -> str {
+    if s.starts_with(prefix) { s[prefix.len()..].clone() } else { s.clone() }
+}
+
+priv fn read_argument(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    raw.argument = .Some(args[at].clone())
+    Step { used: 1 }
+}
+
+/// Reads everything that is left.
+priv fn read_strings(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let used = args.len() - at
+    let strings: Vec<Vec<FormatToken>> = []
+    for i in at..args.len() {
+        match parse_format(args[i]) {
+            .Ok(tokens) => { strings.push(tokens.clone()) }
+            .Err(e) => { return Step { used, error: .Some(e.clone()) } }
+        }
+    }
+    raw.strings = strings
+    Step { used }
+}
+
+priv fn read_mouse_target(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], MouseTarget.all(), { t => t.raw() }), 1)
+    raw.mouse = value
+    step
+}
+
+priv fn read_callback(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], CallbackKind.all(), { c => c.raw() }), 1)
+    raw.callback = value
+    step
+}
+
+priv fn read_split(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], SplitArg.all(), { s => s.raw() }), 1)
+    raw.split = value
+    step
+}
+
+priv fn read_events(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let values = values_at(args, at)
+    let events: Vec<EventType> = []
+    let duplicate: Option<str> = .None
+    for v in values {
+        match parse_raw(v, EventType.all(), { e => e.raw() }) {
+            .Ok(event) => {
+                if events.contains(event) {
+                    duplicate = .Some("Duplicate event '$v'")
+                } else { events.push(event) }
+            }
+            .Err(e) => { return Step { used: events.len() + 1, error: .Some(e.clone()) } }
+        }
+    }
+    raw.events = events
+    Step { used: values.len(), error: duplicate }
+}
+
+priv fn read_test_lhs(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_test_lhs(args[at]), 1)
+    raw.test_lhs = value
+    step
+}
+
+priv fn read_test_operator(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_raw(args[at], TestOperator.all(), { o => o.raw() }), 1)
+    raw.test_operator = value
+    step
+}
+
+priv fn read_test_rhs(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let (value, step) = finish(parse_test_rhs(args[at]), 1)
+    raw.argument = value
+    step
+}
+
+priv fn read_volume(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    let action: VolumeAction = match args[at] {
+        "up" => .Up
+        "down" => .Down
+        "mute-toggle" => .MuteToggle
+        "mute-on" => .MuteOn
+        "mute-off" => .MuteOff
+        "set" => { return read_volume_level(mut raw, args, at + 1) }
+        _ => {
+            let error = "Unknown argument '${args[at]}'. Possible values: $VOLUME_ACTIONS"
+            return Step { used: 1, error: .Some(error) }
+        }
+    }
+    raw.volume = .Some(action)
+    Step { used: 1 }
+}
+
+/// `used` includes the word `set` before the level.
+priv fn read_volume_level(mut raw: Raw, args: Vec<str>, at: u64) -> Step {
+    if at == args.len() {
+        return Step { used: 1, error: .Some("set argument must be followed by <number>") }
+    }
+    let .Some(level) = parse_int(args[at]) else {
+        return Step { used: 2, error: .Some("Can't parse number '${args[at]}'") }
+    }
+    if level < 0 || level > 100 {
+        return Step { used: 2, error: .Some("$level must be in range from 0 to 100") }
+    }
+    raw.volume = .Some(.Set(level.to_u8()))
+    Step { used: 2 }
+}
