@@ -18,9 +18,14 @@ Package {
                 "shim_ax_sys.m"
                 "shim_ax_volume.m"
                 "shim_ax_watch.m"
-                "shim_ui_null.m"
+                "shim_ui.m"
+                "shim_ui_app.m"
+                "shim_ui_crash.m"
+                "shim_ui_label.m"
+                "shim_ui_windows.m"
             ]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
+            include_dirs: ["."]
         }
     }
 }

@@ -185,7 +185,7 @@ void bs_put_screens(bs_buf *b, const bs_screen *screens, uint32_t count) {
   }
 }
 
-static void put_optional_str(bs_buf *b, const char *utf8) {
+void bs_put_optional_str(bs_buf *b, const char *utf8) {
   bs_put_u8(b, utf8 != NULL);
   if (utf8) bs_put_str(b, utf8);
 }
@@ -194,8 +194,8 @@ void bs_put_app(bs_buf *b, const bs_running_app *app) {
   bs_put_u32(b, (uint32_t)app->pid);
   bs_put_u8(b, app->policy);
   bs_put_u8(b, app->hidden);
-  put_optional_str(b, app->bundle_id);
-  put_optional_str(b, app->name);
-  put_optional_str(b, app->exec_path);
-  put_optional_str(b, app->bundle_path);
+  bs_put_optional_str(b, app->bundle_id);
+  bs_put_optional_str(b, app->name);
+  bs_put_optional_str(b, app->exec_path);
+  bs_put_optional_str(b, app->bundle_path);
 }

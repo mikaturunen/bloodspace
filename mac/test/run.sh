@@ -10,7 +10,7 @@ for sanitizer in '' address,undefined thread; do
   mkdir "$dir/files"
   clang -g -O1 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=15.0 \
     ${sanitizer:+"-fsanitize=$sanitizer" -fno-sanitize-recover=all} \
-    shim_ax_*.m shim_ui*.m test/shim_test.m -o "$dir/test" || exit 1
+    shim_ax_*.m test/shim_test.m -o "$dir/test" || exit 1
   "$dir/test" test/golden.txt "$dir/files" || fail=1
   rm -rf "$dir/files"
 done

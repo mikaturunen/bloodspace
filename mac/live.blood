@@ -1,8 +1,9 @@
-/// The real macOS layer. `mac/shim_ax.h` describes what each `bs_` function does. The host calls
-/// `bs_ax_start` before anything here works.
+/// The real macOS layer. `mac/shim_ax.h` describes what each `bs_` function does.
 namespace mac
 
 pub shareable extern service Shim {
+    /// Call it once, when the app has the accessibility permission and before `Live` is used.
+    fn start() = "bs_ax_start"
     fn next(timeout_ms: i64) -> i64 = "bs_next"
     fn post(kind: i32, a: i64, b: i64, text: [u8]) = "bs_post_bytes"
     fn take(mut out: [u8]) = "bs_take"
@@ -32,6 +33,8 @@ pub shareable extern service Shim {
     fn volume_change(kind: i32, percent: i32) = "bs_volume_change"
     fn volume_level() -> f64 = "bs_volume_level"
     fn volume_muted() -> bool = "bs_volume_muted"
+    fn os_version() -> i64 = "bs_os_version"
+    fn app_version(pid: i32) -> i64 = "bs_app_version"
     fn composed(text: [u8]) -> i64 = "bs_composed"
     fn login_session() -> i64 = "bs_login_session"
     fn watch_file(path: [u8]) = "bs_watch_file"
@@ -158,6 +161,10 @@ pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock
         if id < 0 { .None } else { .Some(id.to_u32()) }
     }
 
+    fn os_version() -> str { std.text.from_utf8_lossy(take(Shim.os_version())) }
+    fn app_version(pid: i32) -> wm.AppVersion {
+        decoded(decode_app_version(take(Shim.app_version(pid)))) ?? wm.AppVersion {}
+    }
     fn composed(text: str) -> str { compose(text) }
     fn read_file(path: str) -> wm.FileText { read_text_file(path) }
     fn write_file(path: str, text: str) -> bool { (try std.sys.Fs.write_atomic(path, text)).is_ok() }
@@ -168,7 +175,10 @@ pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock
 
     fn ask_to_restore() -> bool { Ui.ask_to_restore() }
     fn open_in_editor(path: str) { Ui.open_in_editor(path) }
-    fn show_message(title: str, body: str) { Ui.show_message(title, body) }
+    fn write_file_on_crash(path: str, text: str) { Ui.write_file_on_crash(path, text) }
+    fn show_message(title: str, body: str, has_warnings: bool) {
+        Ui.show_message(title, body, has_warnings)
+    }
     fn set_tray(tray: wm.Tray) { Ui.set_tray(tray) }
     fn show_secure_input(on: bool) { Ui.show_secure_input(on) }
     fn set_start_at_login(on: bool) { Ui.set_start_at_login(on) }

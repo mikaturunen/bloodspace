@@ -35,6 +35,12 @@ pub fn World.save_persisted_world(mut w: World, user: str, is_die: bool) needs {
     let _ = Mac.write_file(persisted_world_path(user), text)
 }
 
+/// Call this after each refresh. After a trap the core can't run anymore, so the host saves this.
+pub fn World.keep_world_for_crash(mut w: World, user: str) needs { Mac } {
+    let text = std.json.encode(w.persisted_world(true))
+    Mac.write_file_on_crash(persisted_world_path(user), text)
+}
+
 /// Reads the file and deletes it. `.None` if there is nothing to restore.
 pub fn load_persisted_world(user: str) -> Option<PersistedWorld> needs { Mac } {
     let path = persisted_world_path(user)

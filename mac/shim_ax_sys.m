@@ -3,7 +3,6 @@
 #import <AppKit/AppKit.h>
 #import <Security/AuthSession.h>
 #include <math.h>
-#include <signal.h>
 
 BS_LINK(AppKit);
 BS_LINK(ApplicationServices);
@@ -304,6 +303,34 @@ int64_t bs_composed(const uint8_t *text, size_t len) {
   }
 }
 
+static int64_t give_str(NSString *s) {
+  bs_buf out = {0};
+  bs_put_bytes(&out, s.UTF8String, strlen(s.UTF8String));
+  return bs_give(&out);
+}
+
+int64_t bs_os_version(void) {
+  @autoreleasepool {
+    return give_str(NSProcessInfo.processInfo.operatingSystemVersionString);
+  }
+}
+
+static const char *bundle_text(NSBundle *bundle, CFStringRef key) {
+  id value = [bundle objectForInfoDictionaryKey:(__bridge NSString *)key];
+  return [value isKindOfClass:NSString.class] ? [value UTF8String] : NULL;
+}
+
+int64_t bs_app_version(int32_t pid) {
+  @autoreleasepool {
+    NSURL *url = app_of(pid).bundleURL;
+    NSBundle *bundle = url ? [NSBundle bundleWithURL:url] : nil;
+    bs_buf out = {0};
+    bs_put_optional_str(&out, bundle_text(bundle, CFSTR("CFBundleShortVersionString")));
+    bs_put_optional_str(&out, bundle_text(bundle, kCFBundleVersionKey));
+    return bs_give(&out);
+  }
+}
+
 // ---- Start ----
 
 static void on_workspace(NSNotification *n) {
@@ -334,17 +361,7 @@ static void watch_workspace(void) {
                                               }];
 }
 
-static void quit_on(int number) {
-  signal(number, SIG_IGN);  // the source below gets it instead
-  dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)number, 0, dispatch_get_main_queue());
-  dispatch_source_set_event_handler(s, ^{
-    (void)s;  // keeps the source alive
-    bs_post(BS_QUIT, 0, 0, NULL);
-  });
-  dispatch_activate(s);
-}
-
-void bs_ax_start(void) {
+static void start(void) {
   bs_ax_set_timeout();
   bs_screens_publish();
   watch_workspace();
@@ -353,7 +370,20 @@ void bs_ax_start(void) {
     bs_post(BS_LEFT_MOUSE_UP, 0, 0, NULL);
   }];
   bs_hotkeys_start();
-  quit_on(SIGTERM);
-  quit_on(SIGINT);
   bs_jobs_start(&bs_ax_backend);
+}
+
+void bs_ax_start(void) {
+  if (NSThread.isMainThread) {
+    start();
+    return;
+  }
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  // Not the main queue: it stands still while one of its own blocks shows an alert.
+  CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+    start();
+    dispatch_semaphore_signal(done);
+  });
+  CFRunLoopWakeUp(CFRunLoopGetMain());
+  dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
 }

@@ -1,2 +1,15 @@
-/// The `bloodspace` command-line client: not implemented yet.
+/// The `bloodspace` command-line client. It checks the arguments, sends them to the running app
+/// and prints the answer.
 namespace cli
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    cli.client.run(program_name(), std.os.args())
+}
+
+/// The program as the caller spelled it, for the usage text.
+priv fn program_name() -> str needs { std.sys.Env } {
+    match std.os.argv0_bytes() {
+        .Some(name) => std.bytes.Bytes.into_str_lossy(move name)
+        .None => "bloodspace"
+    }
+}

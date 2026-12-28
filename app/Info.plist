@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>bloodspace</string>
+	<key>CFBundleName</key>
+	<string>Bloodspace</string>
+	<key>CFBundleExecutable</key>
+	<string>Bloodspace</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<!-- The app build replaces the version and the hash. -->
+	<key>CFBundleShortVersionString</key>
+	<string>0.0.0-SNAPSHOT</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>BloodspaceGitHash</key>
+	<string>SNAPSHOT</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<!-- No Dock icon and no menu bar. -->
+	<key>LSUIElement</key>
+	<true/>
+	<!-- Quitting must always restore the windows first. -->
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>BSApplication</string>
+</dict>
+</plist>

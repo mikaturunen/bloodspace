@@ -14,6 +14,8 @@ void bs_put_u64(bs_buf *b, uint64_t v);
 void bs_put_f64(bs_buf *b, double v);
 // A u32 length, then the bytes. NULL is written as "".
 void bs_put_str(bs_buf *b, const char *utf8);
+// A flag, and the text unless it is NULL.
+void bs_put_optional_str(bs_buf *b, const char *utf8);
 
 // Bounds-checked reading. After a failure `ok` is false and every value is 0 or NULL.
 typedef struct { const uint8_t *data; size_t left; bool ok; } bs_reader;
@@ -197,6 +199,9 @@ int32_t bs_spawn(const uint8_t *wire, size_t len);
 void bs_volume_change(int32_t kind, int32_t percent);
 double bs_volume_level(void);  // 0 to 1, or -1 if the device has no volume
 bool bs_volume_muted(void);
+int64_t bs_os_version(void);
+// Two optional strings: the short version and the build.
+int64_t bs_app_version(int32_t pid);
 // The UTF-8 text in Unicode's composed form (NFC).
 int64_t bs_composed(const uint8_t *text, size_t len);
 int64_t bs_login_session(void);  // -1 if macOS doesn't say

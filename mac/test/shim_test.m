@@ -19,6 +19,8 @@ static int failures;
 
 static double ms_since(uint64_t start) { return (double)(bs_now_ns() - start) / 1e6; }
 
+void bs_ui_accessibility_lost(void) {}  // in shim_ui.m
+
 // ---- The queue ----
 
 typedef struct { int kind; int64_t a, b; char text[256]; } got;

@@ -75,3 +75,13 @@ test "a missing file is not an unreadable one" {
         assert read_text_file(dir.path()) is .Unreadable(_)
     }
 }
+
+test "versions of macOS and of apps" {
+    provide { Shim } {
+        assert std.text.from_utf8_lossy(take(Shim.os_version())).starts_with("Version ")
+        // launchd isn't an app.
+        assert decode_app_version(take(Shim.app_version(1))) == .Some(wm.AppVersion {})
+        assert decode_app_version([1, 1, 0, 0, 0, '2', 0]) == .Some(wm.AppVersion { short: .Some("2") })
+        assert decode_app_version([1, 1, 0]) == .None
+    }
+}

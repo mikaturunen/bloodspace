@@ -1,0 +1,244 @@
+/// What the client does with its arguments, following `Sources/Cli/_main.swift` of AeroSpace.
+namespace cli.client
+
+priv const EXIT_OK: i32 = 0
+priv const EXIT_FALSE: i32 = 1
+priv const MAX_STDIN_LINES: u64 = 1000
+
+priv const IMPLICIT_STDIN: str = """
+    ERROR: Implicit stdin is detected (stdin is not TTY). Implicit stdin was forbidden in AeroSpace v0.20.0.
+    1. Please supply '--stdin' flag to make stdin explicit and preserve old AeroSpace behavior
+    2. You can also use '--no-stdin' flag to behave as if no stdin was supplied
+    Breaking change issue: https://github.com/nikitabobko/AeroSpace/issues/1683
+    """
+
+/// Ends the program early with a text for stdout or stderr.
+struct Exit { code: i32, out: str = "", err: str = "" }
+
+/// Runs the client and returns its exit status. `args` doesn't include the program.
+pub fn run(
+    program: str,
+    args: Vec<str>,
+) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    let code = try { dispatch(program, args)? } catch {
+        Exit { code, out, err } => {
+            print_text(out)
+            print_error(err)
+            code
+        }
+    }
+    // The system keeps the low eight bits.
+    code.to_u8()
+}
+
+priv fn dispatch(
+    program: str,
+    args: Vec<str>,
+) -> i32 needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } fails { Exit } {
+    if args.is_empty() { fail Exit { code: common.EXIT_FAIL, err: common.cli_usage(program) } }
+    match args[0] {
+        "--help" | "-h" => fail Exit { code: EXIT_OK, out: common.cli_usage(program) }
+        "--version" | "-v" => show_versions()?
+        _ => match common.parse_cmd(args) {
+            .Help(text) => fail Exit { code: EXIT_OK, out: text }
+            .Failure { message, exit_code } => fail Exit { code: exit_code, err: message }
+            // These work without a server.
+            .Cmd(cmd) if cmd.args is .True => EXIT_OK
+            .Cmd(cmd) if cmd.args is .False => EXIT_FALSE
+            .Cmd(cmd) => run_command(cmd, args)?
+        }
+    }
+}
+
+priv fn show_versions() -> i32 needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } fails { Exit } {
+    let client = common.version_and_hash()
+    let server = server_version()?
+    print_text(
+        """
+        bloodspace CLI client version: $client
+        Bloodspace.app server version: ${server ?? "Unknown. The server is not responding"}
+        """,
+    )
+    if server is .Some(v) && v != client {
+        print_error(
+            """
+            Warning: Bloodspace client/server versions don't match. Possible fixes:
+              - Restart Bloodspace.app (server restart is required after each update)
+              - Reinstall and restart Bloodspace (corrupted installation)
+            """,
+        )
+    }
+    EXIT_OK
+}
+
+/// `.None` if there is no server to ask. Any answer has the version, also the error for no command.
+priv fn server_version() -> Option<str> needs {
+    std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix
+} fails { Exit } {
+    let fd = try { open_connection()? } catch {
+        ConnectError.Socket(code) => {
+            print_error(describe_errno(code))
+            return .None
+        }
+        ConnectError.Incompatible(message) => fail Exit { code: common.EXIT_FAIL, err: message }
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    .Some(request(fd, common.ClientRequest { args: [] })?.server_version_and_hash)
+}
+
+priv fn run_command(
+    cmd: common.Cmd,
+    args: Vec<str>,
+) -> i32 needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } fails { Exit } {
+    let fd = try { open_connection()? } catch {
+        ConnectError.Socket(code) => fail Exit {
+            code: common.EXIT_FAIL
+            err: "Can't connect to Bloodspace server. Is Bloodspace.app running?\n${describe_errno(code)}"
+        }
+        ConnectError.Incompatible(message) => fail Exit { code: common.EXIT_FAIL, err: message }
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let stdin = command_stdin(cmd)?
+    let message = common.ClientRequest {
+        args: args.clone()
+        stdin
+        window_id: .Some(window_from_env())
+        workspace: .Some(env_value(common.ENV_WORKSPACE))
+    }
+    if cmd.args is .Subscribe { .. } { return follow_events(fd, message)? }
+    show_answer(request(fd, message)?)
+}
+
+priv fn window_from_env() -> Option<common.WindowId> needs { std.sys.Env } {
+    let raw = common.parse_uint(env_value(common.ENV_WINDOW_ID)?)?
+    .Some(common.WindowId { raw })
+}
+
+priv fn env_value(name: str) -> Option<str> needs { std.sys.Env } {
+    common.env_value(name, { n => env_text(n) })
+}
+
+/// Unlike `Env.var`, keeps a value that isn't valid UTF-8.
+priv fn env_text(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_bytes(name).map({ move bytes => std.bytes.Bytes.into_str_lossy(move bytes) })
+}
+
+/// The text to send as the command's stdin.
+priv fn command_stdin(cmd: common.Cmd) -> str needs { std.sys.Stdio } fails { Exit } {
+    match cmd.stdin {
+        .Some(true) => read_stdin()?
+        .Some(false) => ""
+        .None => {
+            if takes_stdin(cmd.args) && !std.sys.Stdio.is_tty(0) {
+                fail Exit { code: common.EXIT_FAIL, err: IMPLICIT_STDIN }
+            }
+            ""
+        }
+    }
+}
+
+/// Whether old versions of AeroSpace read stdin for this command without being asked to.
+priv fn takes_stdin(args: common.CmdArgs) -> bool {
+    match args {
+        .Workspace { target, .. } => target is .Relative(_)
+        .MoveNodeToWorkspace { target, .. } => target is .Relative(_)
+        _ => false
+    }
+}
+
+/// Reads until the end or until there are too many lines. A read error counts as the end.
+priv fn read_stdin() -> str needs { std.sys.Stdio } fails { Exit } {
+    let input = std.bytes.Bytes.new()
+    let lines: u64 = 0
+    loop {
+        let from = input.len()
+        let n = std.sys.Stdio.read_in(mut input) ?? 0
+        if n == 0 { break }
+        for b in input.view_of()[from..] { if b == '\n' { lines += 1 } }
+        if lines > MAX_STDIN_LINES { break }
+    }
+    let size = input.len()
+    // The last line may have no newline.
+    if size > 0 && input.view_of()[size - 1] != '\n' { lines += 1 }
+    if lines > MAX_STDIN_LINES {
+        fail Exit { code: common.EXIT_FAIL, err: "stdin number of lines limit is exceeded" }
+    }
+    std.bytes.Bytes.into_str_lossy(move input)
+}
+
+priv fn send_request(fd: std.os.Fd, message: common.ClientRequest) needs { std.sys.Net } fails { Exit } {
+    try { send(fd, common.frame(message.encode()))? } catch {
+        e => fail Exit {
+            code: common.EXIT_FAIL
+            err: "Failed to write to server socket: ${e.text()}"
+        }
+    }
+}
+
+priv fn request(
+    fd: std.os.Fd,
+    message: common.ClientRequest,
+) -> common.ServerAnswer needs { std.sys.Net } fails { Exit } {
+    send_request(fd, message)?
+    let bytes = try { receive_message(fd)? } catch {
+        e => fail Exit {
+            code: common.EXIT_FAIL
+            err: "Failed to read from server socket: ${e.text()}"
+        }
+    }
+    match common.ServerAnswer.decode(bytes) {
+        .Ok(answer) => answer
+        .Err(_) => fail Exit {
+            code: common.EXIT_FAIL
+            err: "Failed to parse server response: ${bytes.to_str() ?? "nil"}"
+        }
+    }
+}
+
+priv fn show_answer(answer: common.ServerAnswer) -> i32 needs { std.sys.Stdio } {
+    print_text(answer.stdout)
+    print_error(answer.stderr)
+    let client = common.version_and_hash()
+    if answer.exit_code != EXIT_OK && answer.server_version_and_hash != client {
+        print_error(
+            """
+            Warning: Bloodspace client/server versions don't match
+              - bloodspace CLI client version: $client
+              - Bloodspace.app server version: ${answer.server_version_and_hash}
+              Possible fixes:
+              - Restart Bloodspace.app (server restart is required after each update)
+              - Reinstall and restart Bloodspace (corrupted installation)
+            """,
+        )
+    }
+    answer.exit_code
+}
+
+/// Prints each event as one line until the server closes the connection or nobody reads our output.
+priv fn follow_events(
+    fd: std.os.Fd,
+    message: common.ClientRequest,
+) -> i32 needs { std.sys.Net, std.sys.Stdio } fails { Exit } {
+    send_request(fd, message)?
+    loop {
+        let bytes = try { receive_message(fd)? } catch {
+            e => fail Exit { code: common.EXIT_FAIL, err: "runSubscribe error: ${e.text()}" }
+        }
+        let line = bytes.to_str() ?? {
+            fail Exit { code: common.EXIT_FAIL, err: "Can't convert bytes to utf8 String" }
+        }
+        line.push("\n")
+        if !(try std.sys.Stdio.write_out(line)).is_ok() { return common.EXIT_FAIL }
+    }
+}
+
+/// Prints `text` and a newline, or nothing if it's empty. A closed stdout normally ends the program
+/// with SIGPIPE. If the caller ignores that signal, the exit status is still the command's.
+priv fn print_text(text: str) needs { std.sys.Stdio } {
+    if text == "" { return }
+    try { std.sys.Stdio.write_out("$text\n")? } catch {
+        e => { if !(e.kind is .BrokenPipe) { std.sys.Stdio.eprintln("Can't write the output: $e") } }
+    }
+}
+
+priv fn print_error(text: str) needs { std.sys.Stdio } { if text != "" { std.sys.Stdio.eprintln(text) } }

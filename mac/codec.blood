@@ -271,6 +271,13 @@ priv fn get_optional_str(mut r: std.bytes.Reader) -> Option<Option<str>> {
     if r.bool()? { .Some(.Some(get_str(mut r)?)) } else { .Some(.None) }
 }
 
+priv fn decode_app_version(bytes: [u8]) -> Option<wm.AppVersion> {
+    let r = std.bytes.Reader.new(bytes)
+    let short = get_optional_str(mut r)?
+    let build = get_optional_str(mut r)?
+    if r.is_empty() { .Some(wm.AppVersion { short, build }) } else { .None }
+}
+
 priv fn get_policy(mut r: std.bytes.Reader) -> Option<wm.ActivationPolicy> {
     match r.u8()? {
         0 => .Some(.Regular),
