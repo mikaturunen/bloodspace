@@ -1,0 +1,90 @@
+/// The messages from the app to its watchdog: a length of 4 bytes, then a packed `Message`.
+///
+/// Both ends are the same program, so there is no version. The app can die in the middle of a message.
+namespace native
+
+/// More than a layout or a list of screens ever needs, and all that `bind.Pack` reads.
+priv const MAX_MESSAGE: u64 = 16 << 20
+
+@derive(Copy, bind.Pack)
+priv struct PackedArea { screen: PackedRect, usable: PackedRect }
+@derive(Copy, bind.Pack)
+priv struct PackedRect { x: f64, y: f64, width: f64, height: f64 }
+
+/// `Note` without types of other packages, which can't be packed.
+@derive(bind.Pack)
+priv enum Message {
+    Found { pid: i32, id: u32, width: f64, height: f64 }
+    Gone { pid: i32, id: u32 }
+    Areas { areas: Vec<PackedArea> }
+    CrashFile { path: str, text: str }
+    Restore
+    Clean
+}
+
+priv fn pack_rect(r: common.Rect) -> PackedRect { PackedRect { x: r.x, y: r.y, width: r.width, height: r.height } }
+priv fn unpack_rect(r: PackedRect) -> common.Rect { common.Rect { x: r.x, y: r.y, width: r.width, height: r.height } }
+
+priv fn message_of(note: Note) -> Message {
+    match note {
+        .Found(Home { at, size }) => .Found { pid: at.pid, id: at.id, width: size.width, height: size.height },
+        .Gone(w) => .Gone { pid: w.pid, id: w.id },
+        .Areas(all) => .Areas {
+            areas: [PackedArea { screen: pack_rect(a.screen), usable: pack_rect(a.usable) } for a in all]
+        },
+        .CrashFile { path, text } => .CrashFile { path: path.clone(), text: text.clone() },
+        .Restore => .Restore,
+        .Clean => .Clean,
+    }
+}
+
+priv fn note_of(message: Message) -> Note {
+    match message {
+        .Found { pid, id, width, height } => .Found(Home {
+            at: wm.NativeWindow { pid, id }
+            size: common.Size { width, height }
+        }),
+        .Gone { pid, id } => .Gone(wm.NativeWindow { pid, id }),
+        .Areas { areas } => .Areas([
+            Area { screen: unpack_rect(a.screen), usable: unpack_rect(a.usable) } for a in areas
+        ]),
+        .CrashFile { path, text } => .CrashFile { path: path.clone(), text: text.clone() },
+        .Restore => .Restore,
+        .Clean => .Clean,
+    }
+}
+
+/// Appends the message for `note` to `out`. A crash file that is too large is left out.
+pub fn write_note(note: Note, mut out: std.bytes.Bytes) {
+    let body: Vec<u8> = []
+    message_of(note).pack(mut body.items)
+    if body.len() > MAX_MESSAGE { return }
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+}
+
+/// The bytes aren't what `write_note` writes.
+@derive(Copy, Show)
+pub struct BadMessage {}
+
+/// Takes the first message from `input`. `.None` if it isn't complete yet.
+pub fn read_note(mut input: std.bytes.Bytes) -> Option<Note> fails { BadMessage } {
+    if input.len() < 4 { return .None }
+    let size = std.bytes.load_u32_le(input, 0).to_u64()
+    if size > MAX_MESSAGE { fail BadMessage {} }
+    if input.len() < 4 + size { return .None }
+    let note = unpack_note(input.view_of()[4..4 + size])?
+    input.consume(4 + size)
+    .Some(note)
+}
+
+priv fn unpack_note(body: [u8]) -> Note fails { BadMessage } {
+    try {
+        let r = bind.reader(body)?
+        let message = bind.Pack.unpack<Message>(body, mut r)?
+        bind.finished(body, r)?
+        note_of(message)
+    } catch {
+        std.Malformed { .. } | bind.TooLarge { .. } => fail BadMessage {},
+    }
+}

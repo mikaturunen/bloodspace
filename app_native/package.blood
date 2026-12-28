@@ -1,0 +1,12 @@
+Package {
+    name: "app_native"
+    entry: "app_native.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "common" }
+        Dep { name: "wm" }
+        Dep { name: "server", caps: [.Env, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "native", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["*"] }
+}

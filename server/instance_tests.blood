@@ -1,0 +1,49 @@
+namespace server
+
+layer QuietHost: Host {
+    fn args() -> Vec<str> { [] }
+    fn wait_for_accessibility() -> bool { false }
+    fn is_running(_bundle_id: str) -> bool { false }
+    fn show_error(_text: str) {}
+}
+
+/// Whether `socket` can be claimed within a second.
+priv fn is_claimed(socket: str) -> bool needs {
+    Host, std.sys.Fs, std.sys.Net, std.sys.Unix, std.tasks.Tasks
+} {
+    try {
+        with_timeout(std.time.seconds(1)) { std.sys.Fs.close_quiet(claim(socket)?) }
+        true
+    } catch {
+        std.tasks.Timeout { .. } | Exit { .. } => false,
+    }
+}
+
+test "a new server waits until the watchdog of the last one is done" {
+    provide { std.sys.Host, std.tasks.PoolTasks, QuietHost } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let socket = dir.join("s")?
+        // Without any watchdog.
+        assert is_claimed(socket)
+        let watchdog = std.sys.Fs.open("$socket.restoring", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move watchdog)
+        std.sys.Fs.lock(watchdog, .ExclusiveNonBlocking)?
+        assert !is_claimed(socket)
+        std.sys.Fs.lock(watchdog, .Unlock)?
+        assert is_claimed(socket)
+    }
+}
+
+test "a new server doesn't wait forever" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("restoring")?
+        let stuck = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move stuck)
+        std.sys.Fs.lock(stuck, .ExclusiveNonBlocking)?
+        with_timeout(std.time.seconds(5)) { wait_for_watchdog(path, 100) }
+        assert is_locked(path)
+    }
+}

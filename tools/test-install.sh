@@ -6,7 +6,9 @@ root=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || exit 2
 sleeper=''
-trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; rm -rf "${tmp:?}"' EXIT
+# Stands for the user in the names of files in /tmp.
+nobody=bloodspace-test-$$
+trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; rm -rf "${tmp:?}" "/tmp/bloodspace-$nobody".*' EXIT
 trap 'exit 130' INT TERM
 real_home=$HOME
 prefix="$tmp/a prefix"
@@ -29,7 +31,7 @@ install() { HOME=$tmp/home "$repo/tools/install.sh" --from "$tmp/build" "$@"; }
 # Without a prefix, it would work on this Mac's real permissions, settings and login items.
 uninstall() {
   case " $* " in *' --prefix '* | *' --dry-run '*) ;; *) echo "refusing to run uninstall.sh $*" >&2; exit 2 ;; esac
-  HOME=$tmp/home USER=bloodspace-test-$$ XDG_CONFIG_HOME='' "$repo/tools/uninstall.sh" "$@"
+  HOME=$tmp/home USER=$nobody XDG_CONFIG_HOME='' "$repo/tools/uninstall.sh" "$@"
 }
 tree() { (cd "$1" && find . -type f -exec shasum {} + -o -type l -print -o -type d -print | sort); }
 unchanged() { [ "$(tree "$1")" = "$2" ] || fail "$3 changed something"; }
@@ -49,13 +51,6 @@ repo=$tmp/repo
 mkdir "$repo"
 (cd "$root" && git ls-files -co --exclude-standard | while IFS= read -r f; do [ ! -f "$f" ] || printf '%s\n' "$f"; done |
   tar -cf - -T -) | tar -xf - -C "$repo" || exit 2
-if ! grep -q '"bs_core_run"' "$repo/app/core.blood"; then
-  echo "NOTE: app/core.blood has no bs_core_run yet. This uses a stub core, so it doesn't test the real build."
-  printf '%s\n' 'namespace app' '' '@export("bs_core_run")' 'pub fn run() -> i32 {' \
-    '    provide { mac.UiShim, mac.App.Live } { if mac.App.args().len() > 100 { 1 } else { 0 } }' '}' >"$repo/app/core.blood"
-  sed -i '' 's/    name: "app"/    name: "app"\
-    ffi: Ffi { symbols: ["bs_core_run"] }/' "$repo/app/package.blood"
-fi
 commit() { git -C "$repo" -c user.name=test -c user.email=test@localhost -c core.hooksPath=/dev/null commit -qam "$1"; }
 git -C "$repo" init -q && git -C "$repo" add -A && commit first || exit 2
 
@@ -96,20 +91,19 @@ mkdir -p "$tmp/other/bin"
 run 1 "isn't empty" build --out "$tmp/other"
 run 1 "compiler is missing" env HOME="$tmp/home" "$repo/tools/build-app.sh" --out "$tmp/b"
 run 1 "xcode-select --install" env DEVELOPER_DIR=/nonexistent "$repo/tools/build-app.sh" --out "$tmp/b"
-cp "$repo/app/core.blood" "$tmp/core"
-cat >"$repo/app/core.blood" <<'END'
-namespace app
-
-@export("bs_core_run")
-pub fn run() -> i32 {
-    provide { wm.FakeMac() } { if wm.FakeCtl.crash_file() is .Some(_) { return 1 } }
-    0
-}
-END
+# Test code that the app reaches. The rest of the program stays as it is.
+sed -i '' 's/^        let hub = /        provide { wm.FakeMac() } { if wm.FakeCtl.crash_file() is .Some(_) { return 1 } }\
+&/' "$repo/app_native/main.blood"
+grep -q FakeMac "$repo/app_native/main.blood" || fail "the test code wasn't planted"
 run 1 "test code would get into the app" build --out "$tmp/b"
-echo 'namespace app' >"$repo/app/core.blood"
-run 1 "doesn't export bs_core_run" build --out "$tmp/b"
-cp "$tmp/core" "$repo/app/core.blood"
+grep -q '^FakeState$' "$tmp/out" || fail "the build doesn't name the test code"
+git -C "$repo" checkout -q app_native
+sed -i '' 's/<string>15.0</<string>14.0</' "$repo/app/Info.plist"
+run 1 "isn't built for macOS 14.0" build --out "$tmp/b"
+git -C "$repo" checkout -q app
+sed -i '' 's/^installed_sdk=.*/installed_sdk=99.0/' "$repo/tools/build-app.sh"
+run 1 "older than the installed 99.0" build --out "$tmp/b"
+git -C "$repo" checkout -q tools
 sed -i '' 's/toolchain: "[^"]*"/toolchain: "0.0.1"/' "$repo/workspace.blood"
 run 1 "Blood 0.0.1 is needed" build --out "$tmp/b"
 git -C "$repo" checkout -q workspace.blood
@@ -155,9 +149,13 @@ section "while the app runs"
 # A program that only sleeps takes the place of the app's.
 executable=$prefix/Applications/Bloodspace.app/Contents/MacOS/Bloodspace
 mv "$executable" "$tmp/executable"
-echo '#include <unistd.h>
-int main(void) { sleep(300); return 0; }' >"$tmp/sleeper.c"
-clang "$tmp/sleeper.c" -o "$executable" || exit 2
+# Not a copy of /bin/sleep: macOS kills that outside of its place.
+mkdir "$tmp/sleeper"
+echo 'Package { name: "sleeper", entry: "sleeper.main", caps: [.Clock] }' >"$tmp/sleeper/package.blood"
+echo 'namespace sleeper
+pub fn main() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.seconds(300)) }' >"$tmp/sleeper/main.blood"
+(cd "$tmp/sleeper" && "$real_home/.blood/bin/blood" --db "$tmp/sleeper-store" build sleeper.main -o "$executable") >"$tmp/out" 2>&1 ||
+  { cat "$tmp/out" >&2; exit 2; }
 ln -s "$prefix" "$tmp/link"
 "$tmp/link/Applications/Bloodspace.app/Contents/MacOS/Bloodspace" &
 sleeper=$!
@@ -227,6 +225,13 @@ run 0 "Your config stays: $home/.bloodspace.toml" uninstall --dry-run
 run 0 "Would run" uninstall --dry-run --config
 [ "$(actions)" = "$expected
 Would run: rm -rf $home/.bloodspace.toml" ] || fail "other actions with --config: $(diff <(echo "$expected") <(actions))"
+# What the app leaves in /tmp.
+for end in sock sock.lock sock.restoring world.json; do : >"/tmp/bloodspace-$nobody.$end"; done
+run 0 "Would run" uninstall --dry-run
+for end in sock sock.lock sock.restoring world.json; do
+  grep -qF "Would run: rm -rf /tmp/bloodspace-$nobody.$end" "$tmp/out" || fail "this file would stay: /tmp/bloodspace-USER.$end"
+done
+rm -f "/tmp/bloodspace-$nobody".*
 unchanged "$home" "$installed" "a dry run"
 run 1 "doesn't work with --prefix" uninstall --config --prefix "$prefix"
 loose=$(grep -nE '(^|[^a-z-])(tccutil|defaults|rm) ' "$repo/tools/uninstall.sh" | grep -vE 'act (tccutil|defaults|rm) |^[0-9]+: *#')

@@ -1,0 +1,27 @@
+namespace login_item
+
+/// Traps if it's asked to remove an item that isn't there.
+layer FakeItem(status: i64, reason: Option<str>): LoginItem {
+    fn status() -> i64 { status }
+    fn remove() -> Option<str> {
+        assert status == 1 || status == 2
+        reason.clone()
+    }
+}
+
+/// The exit status and what is on stderr.
+priv fn removed(status: i64, reason: Option<str>) -> (u8, str) {
+    provide { std.sys.Stdio.Capture } {
+        let code = provide { FakeItem(status, reason) } { remove_item() }
+        (code, std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "only an item that exists is removed" {
+    // Not registered, enabled, needs approval, not found.
+    for status in [0i64, 1, 2, 3] { assert removed(status, .None) == (0, "") }
+}
+
+test "the reason why it can't be removed goes to stderr" {
+    assert removed(1, .Some("Operation not permitted")) == (1, "Operation not permitted\n")
+}

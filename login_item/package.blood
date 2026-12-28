@@ -1,0 +1,10 @@
+Package {
+    name: "login_item"
+    entry: "login_item.main"
+    caps: [.Stdio]
+    test_caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["*"]
+        macos: Link { frameworks: ["Foundation", "ServiceManagement"] }
+    }
+}

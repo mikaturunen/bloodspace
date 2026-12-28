@@ -71,24 +71,26 @@ sed -i '' -e "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version
 quietly() {
   "$@" >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "this step failed: $*"; }
 }
-compile() { quietly xcrun clang -fobjc-arc -O2 -Wall -Wextra -Werror -mmacosx-version-min=15.0 "$@"; }
+build() { quietly "$blood" --db "$tmp/store" build "$@"; }
 
 cd "$src" || exit 1
-grep -q '"bs_core_run"' app/core.blood || die "app/core.blood doesn't export bs_core_run yet"
 echo "Building the client"
-quietly "$blood" --db "$tmp/store" build cli.main -o "$tmp/bloodspace"
-echo "Building the core"
-quietly "$blood" --db "$tmp/store" build app --emit staticlib -o "$tmp/libcore.a"
-# The archive also has the Objective-C files of `mac`.
-test_code=$(nm "$tmp/libcore.a" 2>/dev/null | grep -oE '_bs_test_[a-z_]+|Fake(Ctl|Mac|State|Window)|server_fake' | sort -u)
-[ -z "$test_code" ] || die "test code would get into the app:
-$test_code"
+build cli.main -o "$tmp/client"
 
 echo "Building the app"
 app=$stage/Bloodspace.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/bin" "$stage/completion"
-compile -Imac app/main.m "$tmp/libcore.a" -ObjC -Wl,-dead_strip -o "$app/Contents/MacOS/Bloodspace"
-compile tools/login-item.m -framework Foundation -framework ServiceManagement -o "$app/Contents/MacOS/remove-login-item"
+# With symbols, so that the report after a crash names functions, and for the check below.
+# This also writes a folder with debug information next to the program, which stays out of the app.
+build app_native.main --symbols -o "$tmp/Bloodspace"
+cp "$tmp/Bloodspace" "$app/Contents/MacOS/Bloodspace"
+build login_item.main -o "$app/Contents/MacOS/remove-login-item"
+nm "$tmp/Bloodspace" 2>/dev/null >"$tmp/symbols"
+# Without names, the next check would find nothing, whatever is in the app.
+grep -q 'server_server\.run' "$tmp/symbols" || die "the app has no function names, so it can't be checked for test code"
+test_code=$(grep -oE 'Fake[A-Z][A-Za-z]*|(server_fake|app_test)_[a-z_.]+|_bs_(app_)?test_[a-z_]+' "$tmp/symbols" | sort -u)
+[ -z "$test_code" ] || die "test code would get into the app:
+$test_code"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 plist=$app/Contents/Info.plist
 cp app/Info.plist "$plist"
@@ -97,8 +99,19 @@ quietly plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 quietly plutil -replace CFBundleVersion -string "${version%%-*}" "$plist"
 quietly plutil -replace BloodspaceGitHash -string "$hash" "$plist"
 quietly plutil -lint "$plist"
+oldest=$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")
+# macOS draws an app the way it did for the SDK that is stamped into it, so an old one changes its look.
+installed_sdk=$(xcrun --show-sdk-version) || die "can't find the macOS SDK"
+stamp() { otool -l "$1" | awk -v key="$2" '$1 == "cmd" { found = $2 == "LC_BUILD_VERSION" } found && $1 == key { print $2 }'; }
+for program in "$tmp/client" "$app/Contents/MacOS/Bloodspace" "$app/Contents/MacOS/remove-login-item"; do
+  [ "$(stamp "$program" minos)" = "$oldest" ] ||
+    die "${program##*/} isn't built for macOS $oldest, the oldest version that Info.plist allows"
+  sdk=$(stamp "$program" sdk)
+  [ -n "$sdk" ] && [ "$(printf '%s\n' "$installed_sdk" "$sdk" | sort -V | head -1)" = "$installed_sdk" ] ||
+    die "${program##*/} is stamped with the macOS SDK ${sdk:-(none)}, older than the installed $installed_sdk"
+done
 
-cp "$tmp/bloodspace" "$stage/bin/bloodspace"
+cp "$tmp/client" "$stage/bin/bloodspace"
 quietly /usr/bin/python3 -I tools/completion/generate.py "$stage/bin/bloodspace" "$stage/completion"
 
 echo "Signing"
