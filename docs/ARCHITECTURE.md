@@ -4,7 +4,7 @@ Start here if you want to change Bloodspace. This document explains the parts, h
 and where to find them. [DESIGN.md](DESIGN.md) has the reasons, [BEHAVIOR.md](BEHAVIOR.md) says what
 users see.
 
-Bloodspace is one app and one command line tool:
+Bloodspace is one app and one command line tool, both in Blood:
 
 - **The app** (`Bloodspace.app`), also called the server, manages the windows.
 - **The client** (`bloodspace`) sends one command to the app through a Unix socket and prints the answer.
@@ -19,8 +19,9 @@ Some words in the code:
 | refresh | A session that asks all apps which windows they have. AeroSpace calls it a heavy session |
 | service, layer | In Blood, a service is an interface to the outside, and a layer is an implementation of it. A function that uses a service says so with `needs` |
 | macOS layer | The package `mac`, which talks to the real macOS |
-| host | The program around the core. It starts the core and outlives it |
-| trap | Blood's crash, for example after an index out of bounds. No cleanup code of the program runs |
+| host | The part of the app that owns the main thread. It starts the core and ends the app |
+| watchdog | A second process of the app. It puts the windows back if the app dies |
+| trap | Blood's crash, for example after an index out of bounds. It ends the process at once, and no cleanup code runs |
 
 ## Packages
 
@@ -30,17 +31,18 @@ The repository is one Blood workspace. A package can use only what its `package.
 |---|---|---|
 | `common/` | Command arguments and their parsers, help texts, geometry, the socket protocol | Blood's `regex` package |
 | `wm/` | The window manager: tree, layout, focus, monitors, commands, config. Also `FakeMac`, the fake macOS | `common`, Blood's `toml` package. No files, sockets or macOS |
-| `mac/` | The macOS layer | `common`, `wm`, macOS |
+| `mac/` | The macOS layer, the host and the watchdog | `common`, `wm`, macOS |
 | `server/` | Start and end of the server, the event loop, the socket | `common`, `wm`, files, sockets, threads |
-| `app/` | The app: `server` on the macOS layer | `common`, `wm`, `mac`, `server` |
+| `app/` | The program in `Bloodspace.app`: `server` on the macOS layer | `common`, `wm`, `mac`, `server` |
 | `server_fake/` | `server` on `FakeMac`, for tests. Never part of the app | `common`, `wm`, `server` |
 | `cli/` | The client | `common`, sockets |
+| `login_item/` | A small program inside the app that removes "Open at Login". `tools/uninstall.sh` runs it, because macOS lets only code from the app do that | macOS |
+| `app_test/` | The real host and watchdog around a fake core, for tests. Never part of the app | `common`, `wm`, `mac` |
 
-Only `app` depends on `mac`. So no test of `wm`, `server` or `server_fake` can move a real window. Keep it
-that way; `tools/done.sh` checks it.
+Only `app` and `app_test` depend on `mac`, and `app_test` moves no window. So no test of `wm`, `server` or
+`server_fake` can move a real one. Keep it that way; `tools/done.sh` checks it.
 
-`tools/` has the scripts that build, install and test. `mac/test/`, `mac/test_ui/` and `cli/test/` have
-tests that need a program of their own.
+`tools/` has the scripts that build, install and test.
 
 ## The interface to macOS
 
@@ -57,24 +59,30 @@ macOS never calls into the core. Whatever happens becomes an event in the queue,
 events out one at a time.
 
 The server also needs a few things from the program around it, such as its arguments and the wait for
-the permission. They are in the service `Host` in `server/host.blood`.
+the permission. They are in the service `Host` in `server/host.blood`. For the real app, `AppHost` in
+`app/main.blood` provides them.
 
 ## Threads and tasks
 
 | Thread | Does |
 |---|---|
-| Main thread | Everything that macOS wants there: the menu, alerts, hotkeys, notifications. It posts events and decides nothing |
+| Main thread | Everything that macOS wants there: the menu, windows, alerts, screens, hotkeys, the mouse, notifications about apps. It posts events and decides nothing |
 | Core | Owns the `World`. Runs the event loop, all sessions and all commands |
 | Socket task | Serves all clients in one loop (`serve` in `server/sockets.blood`) |
 | One thread per app | Asks and moves the windows of that app, so an app that hangs blocks only its own thread |
+| File watch | Waits for changes of the config file (`mac/watch.blood`) |
+| Watchdog writer | Starts the watchdog and sends it notes, so a slow one never holds up the core (`mac/watchdog_link.blood`). Another thread waits for the watchdog's end |
 
-They share little:
+The watchdog is a process of its own, with a main thread and one thread per app.
 
-- **The event queue.** Any thread can add an event, and only the core takes them out.
+The threads of the app share little:
+
+- **The event queue.** It is the `Hub` in `mac/hub.blood`. Any thread can add an event, and only the core takes them out.
 - **`Link`** in `server/link.blood` connects the core and the socket task. Requests go one way, answers and
   events the other. The core never touches a socket, and the socket task never touches the `World`.
 - **The work for the app threads.** The core hands out reads and waits for them. Changes to windows return at
   once.
+- **The notes for the watchdog**, in the `Outbox` in `mac/outbox.blood`.
 
 ## The event loop
 
@@ -137,7 +145,7 @@ step                             server/session.blood     takes KeyPressed out o
     World.set_ax_frame           wm/layout.blood         hands it to the macOS layer
 ```
 
-[The shim](#the-shim-objective-c) shows what happens before and after that.
+[The macOS layer](#the-macos-layer) shows what happens before and after that.
 
 `World.light_session` in `wm/session.blood` surrounds every command, hotkey and mouse action:
 
@@ -188,8 +196,9 @@ with that layout.
 `run` in `server/server.blood` is the whole life of the server, and `start` in the same file its beginning:
 
 1. Read the arguments (`parse_args` in `server/args.blood`).
-2. Refuse to go on if AeroSpace or another Bloodspace runs (`claim` in `server/instance.blood`).
-3. Wait for the Accessibility permission.
+2. Refuse to go on if AeroSpace or another Bloodspace runs (`claim` in `server/instance.blood`). If a watchdog is
+   still putting windows back, wait for it, but at most 5 seconds.
+3. Wait for the Accessibility permission. Then start the watchdog, and start to listen to macOS.
 4. Read the config and open the socket.
 5. Register all windows, restore the layout of the last run, and run `after-startup-command`
    (`World.start` in `wm/startup.blood`). Then the event loop begins.
@@ -197,26 +206,59 @@ with that layout.
 ## Quitting, and bringing the windows back
 
 macOS has no workspaces, so Bloodspace moves the windows of invisible ones almost completely off the
-screen. If it just ended, they would stay there. It ends in one of three ways:
+screen. If it just ended, they would stay there. So somebody always has to bring them back:
 
-| What happens | Who brings the windows back |
-|---|---|
-| The menu, `bloodspace quit-server`, SIGTERM, SIGINT or logout | The core, with `World.shut_down` in `wm/quit.blood`. It moves every window back onto the main monitor, waits until that is done, and saves the layout for the next start |
-| The core doesn't quit in time | The host, from its own records |
-| The core traps | The host, from its own records. It also saves the layout from after the last session, and the next start asks whether to restore it |
+| What happens | Who brings the windows back | Exit status |
+|---|---|---|
+| The menu, `bloodspace quit-server`, logout, SIGTERM, SIGINT or SIGHUP | The core, with `World.shut_down` in `wm/quit.blood`. It moves every window back onto the main monitor, waits until that is done, and saves the layout for the next start | 0 |
+| The core doesn't quit within 10 seconds | The watchdog, after the host has ended the app | 0 |
+| A trap on any thread | The watchdog. It also saves the layout from after the last session, and shows a report | 101 |
+| A force quit or `kill -9` | The watchdog. It also saves the layout | That of the signal |
+| The app and the watchdog both die | Nobody. The next start finds the windows and arranges them again | |
 
-For the first way, all but `quit-server` become the event `MacEvent.Quit`. `quit-server` sets
+In the first case, all but `quit-server` become the event `MacEvent.Quit`. `quit-server` sets
 `World.quit_requested`, and its client gets the answer before the windows move. After the core, the
 socket task sends what is left, for at most a second, and ends too.
 
-For the last way, every session after the start hands the layout to the host (`World.keep_world_for_crash` in
-`wm/persisted.blood`). After a trap the core can't do anything anymore. A trap in the socket task ends the
-core as well: `run_core` in `server/server.blood` stops its loop.
+For a crash, every session after the start hands over a copy of the layout (`World.keep_world_for_crash` in
+`wm/persisted.blood`). The next start asks whether to restore it.
 
-Nothing brings the windows back after `kill -9` or a crash of the host. The next start finds them and
-arranges them again.
+### The host
 
-[The host](#the-host-objective-c) explains how it does its part.
+`run_host` in `mac/host.blood` creates the application object of macOS, starts the core on a thread of its own and
+then runs the main loop of macOS.
+
+- **Every way to quit but `quit-server` arrives in `on_should_terminate`**, also logout. It posts the quit event
+  (`Hub.quit`), which also ends every wait of the core, and tells macOS to wait. A second quit meanwhile is ignored
+  (`on_terminate`), because macOS would end the app at once.
+- **When the core returns**, `CoreStart.finish` tells the watchdog that all is well, and `on_core_returned` ends the app.
+- **If the core hangs**, `on_limit` asks the watchdog to restore the windows and ends the process.
+
+### The watchdog
+
+`mac/watchdog.blood` is the same program as the app, started again with an internal argument. `main` in `app/main.blood`
+looks for that argument first. The app starts it once the permission is there. With `--read-only` there is no
+watchdog, because then no window moves.
+
+- **What it knows.** The app sends it notes through a pipe (`Note` in `mac/outbox.blood`): windows that were found or are
+  gone, the screens, and the layout to save after a crash. `mac/watchdog_format.blood` turns notes into bytes.
+- **When it acts.** Only when the pipe ends, which means that the app has ended. If the last note was `Note.Clean`, it
+  has nothing to do. After `Note.Restore` it only moves the windows. Without either, the app died.
+- **How it restores.** Each window goes to the middle of its own monitor, at the size it had when it was found
+  (`mac/ax_restore.blood`). The watchdog looks up a window as soon as it hears of it and keeps hold of it, because
+  an app doesn't list its windows on other Spaces or in background tabs. All of this takes at most 3 seconds.
+- **The report.** Blood prints the reason of a trap and a backtrace to stderr. If nobody would see that in a terminal,
+  the app sends its stderr to a deleted temporary file, which the watchdog reads (`mac/crash.blood`). It writes the
+  report and opens it in Console.
+- **A new app waits for it.** The watchdog holds a lock on `<socket>.restoring` from its start until the windows are back.
+- **If the watchdog itself dies**, the app starts it again, up to three times, and sends everything once more. After that
+  the app goes on without it and says so on stderr.
+- **It never uses AppKit**, macOS's library for apps with windows. macOS would list it as a second running Bloodspace.
+
+**Untested:** the watchdog needs the Accessibility permission after the app is dead. It is the same signed program,
+so macOS should let it keep the permission, but only a run on a real desktop can show that. It can also show whether
+macOS ends the watchdog together with the app. `app_test/run.sh` tests everything else with real processes, but with
+a stand-in that moves no window.
 
 ## Tests
 
@@ -229,11 +271,13 @@ From the narrowest to the widest:
 | Window types | `wm/testdata/ax_dumps_tests.blood` | Real windows that were reported to AeroSpace. `tools/ax-dumps-convert.py` makes this file |
 | Sessions | `wm/session_tests.blood`, `wm/refresh_tests.blood` | Start, quit, lock screen, monitors, interruption |
 | Server under load | `server_fake/gates_tests.blood` | Real sockets and threads, apps that hang, clients that misbehave |
+| macOS layer | `mac/*_tests.blood`, also with `--asan` and `--tsan` | The event queue, the app threads with a fake app, the menu and the windows without showing them. The options find memory errors and data races |
+| End of the app | `app_test/run.sh` | The real host and watchdog around a fake core: quit, signals, a trap, a hang, `kill -9`, a watchdog that dies |
 | Client | `cli/test/run.sh` | The built client against a scripted server |
 | End to end | `tools/e2e.sh` | The real client and server on the fake macOS |
 | Installation | `tools/test-install.sh` | Build, install, update and remove in a temporary folder |
 
-`blood test` runs the first five. [CHECKS.md](CHECKS.md) describes the scripts, and `tools/done.sh` runs
+`blood test` runs the first six, without the two options. No test talks to a real app, because that needs the permission. [CHECKS.md](CHECKS.md) describes the scripts, and `tools/done.sh` runs
 everything.
 
 To write a test for `wm`, start with `test_world` in `wm/test_world.blood`. The top of that file has an
@@ -250,90 +294,64 @@ the next unlock of the screen brings an old layout back. Shell completion comes 
 `wm/config_parser.blood`, and describe it in `wm/default_config.blood`.
 
 **Ask macOS for something new.** Add a function to `Mac` in `wm/mac.blood`, then to `wm/fake_mac.blood` and
-`mac/live.blood`. If it changes a window, block it in `ReadOnlyMac`.
+`mac/live.blood`. The work itself goes into one of the services in `mac/parts.blood`. If it changes a window, block it in `ReadOnlyMac`.
 
-## The shim (Objective-C)
+## The macOS layer
 
-The macOS layer is mostly Objective-C, because Blood has no bindings for the APIs it needs. These files
-are the **shim**. `mac/live.blood` calls them from Blood.
+`mac` calls macOS directly from Blood. An `extern service` declares the functions and methods that a file needs.
 
 | Files | Contents |
 |---|---|
-| `mac/shim_ax_queue.m` | The event queue and the list of hotkeys |
-| `mac/shim_ax_jobs.m` | The app threads and their jobs |
-| `mac/shim_ax_app.m` | All calls to other apps, through the Accessibility API (AX) |
-| `mac/shim_ax_sys.m` | Screens, running apps, mouse, app notifications, and the start of all this |
-| `mac/shim_ax_hotkeys.m`, `mac/shim_ax_volume.m`, `mac/shim_ax_spawn.m`, `mac/shim_ax_watch.m` | Hotkeys, volume, starting programs, watching the config file |
-| `mac/shim_ui.m`, `mac/shim_ui_label.m`, `mac/shim_ui_windows.m` | The menu bar item, its menu, and Bloodspace's own windows |
-| `mac/shim_ui_app.m`, `mac/shim_ui_crash.m` | Arguments, permission, alerts, start at login, crash files |
+| `mac/parts.blood` | The services `Ax`, `System`, `Ui` and `Restorer`, through which the parts use each other |
+| `mac/live.blood` | `mac.Live`, built from those services |
+| `mac/hub.blood` | The event queue and the list of hotkeys |
+| `mac/jobs.blood`, `mac/jobs_loop.blood` | The app threads and their jobs |
+| `mac/ax.blood`, `mac/ax_app.blood`, `mac/ax_api.blood`, `mac/ax_dump.blood` | All calls to other apps, through the Accessibility API (AX) |
+| `mac/system.blood`, `mac/screens.blood`, `mac/workspace.blood` | The start of all this, the mouse, screens, running apps and notifications about them |
+| `mac/hotkeys.blood`, `mac/volume.blood`, `mac/spawn.blood`, `mac/watch.blood` | Hotkeys, volume, starting programs, watching the config file |
+| `mac/ui*.blood` | The menu bar item, its menu, Bloodspace's own windows, alerts, the permission, start at login |
+| `mac/host.blood`, `mac/host_signals.blood` | [The host](#the-host) |
+| `mac/watchdog*.blood`, `mac/outbox.blood`, `mac/ax_restore.blood`, `mac/crash.blood` | [The watchdog](#the-watchdog) |
+| `mac/objc.blood`, `mac/foundation.blood`, `mac/threads.blood`, `mac/main_thread.blood` | Objects, classes and blocks of macOS, conversion of values, threads, work for the main thread |
 
 This is what happens around the core when a key press moves a window:
 
 ```text
-main thread   on_hotkey          mac/shim_ax_hotkeys.m   macOS reports the key
-              bs_key_pressed     mac/shim_ax_queue.m     puts it into the queue
-core          bs_next            mac/shim_ax_queue.m     gives it to the event loop
+main thread   on_hotkey                  mac/hotkeys.blood   macOS reports the key
+              Hub.key_pressed            mac/hub.blood       puts it into the queue
+core          Hub.next                   mac/hub.blood       gives it to the event loop
               ...
-              send_frame         mac/live.blood          gets the frame
-              bs_ax_set_frame    mac/shim_ax_sys.m
-              bs_jobs_write      mac/shim_ax_jobs.m      queues a job and returns
-app thread    step               mac/shim_ax_jobs.m      takes the job
-              write_app          mac/shim_ax_app.m       sets size, position and size again
+              set_frame                  mac/live.blood      gets the frame
+              set_frame                  mac/ax.blood        the same for the Accessibility API
+              Jobs.write                 mac/jobs.blood      queues a job and returns
+app thread    Jobs.turn_until_stopped    mac/jobs.blood      takes the job
+              AxApp.set_frame            mac/ax_app.blood    switches the app's animations off meanwhile
+              change_frame               mac/ax_api.blood    sets size, position and size again
 ```
 
-- **Events.** `bs_post` in `mac/shim_ax_queue.m` works from any thread.
-- **Reads.** `bs_jobs_read` in `mac/shim_ax_jobs.m` gives each app its questions and waits for the answers, a
-  time limit, or an urgent event (`bs_urgent_waits`).
+- **Reads.** `Jobs.read` in `mac/jobs.blood` gives each app its questions and waits for the answers, a time limit, or
+  an urgent event (`Hub.urgent_waits`).
 - **Writes.** Moving, native fullscreen and minimizing share one slot per window. A new write replaces one that
   still waits. The focus has one slot for all apps.
-- **One lock** guards the events, the jobs and the hotkeys.
-- **Screens.** The main thread publishes a copy (`bs_screens_publish` in `mac/shim_ax_sys.m`), and the core
-  reads the copy.
+- **Screens.** The main thread publishes a copy (`publish_screens` in `mac/screens.blood`), and the core reads the copy.
+- **Work for the main thread** goes through `on_main` in `mac/main_thread.blood`, which also works while a menu or an
+  alert is open.
 
-`mac/test/run.sh` tests the queue, the threads and the byte format with a fake app, and `mac/test_ui/run.sh` the
-menu and the windows without showing them. Both also run with sanitizers, which find memory errors. No test covers
-`mac/shim_ax_app.m` with a real app, because that needs the permission.
+Three rules hold for all of `mac`:
 
-## The bytes between Blood and the shim (codec)
+- macOS calls Blood only through functions with `@export`. Most of them just post to the `Hub`. The few that must answer
+  at once, such as the one that fills the menu, copy what they need and answer from that.
+- No lock is held across a call that can call back or run a loop of its own, such as an alert.
+- The parts pass each other values, not bytes. The pipe to the watchdog is the only exception.
 
-Most calls between Blood and the shim pass plain numbers. Lists and structures travel as bytes.
-`mac/codec.blood` and `mac/shim_ax_codec.m` have to agree on them. `mac/test/golden.txt` has examples, and the
-tests of both sides compare with it.
-
-A call that returns bytes gives only their length, and `bs_take` then copies them. Bytes that can't be read
-mean that both sides don't fit together, so `decoded` in `mac/live.blood` traps.
-
-The content of the menu goes the other way as JSON, from `tray_json` in `mac/ui.blood`.
-
-## The host (Objective-C)
-
-The host is `app/main.m`. The core is a library in it, with one function: `bs_core_run`, which is `run` in
-`app/core.blood`. That function chooses the real layers and calls `server.run`.
-
-`main` starts the core on a thread of its own and then runs the main loop of macOS.
-
-- **Quitting.** The menu, the signals and logout all arrive in `applicationShouldTerminate` in `app/main.m`. It
-  posts the quit event and tells macOS to wait. When the core returns, `coreReturned` lets the app end.
-- **A core that hangs.** `applicationShouldTerminate` also starts a timer of 10 seconds. When it fires, the host
-  restores the windows itself.
-- **A trap.** It makes `bs_core_run` return, and `blood_last_trap_code` tells the reason. `run_core` in
-  `app/main.m` then restores the windows, writes the layout that the core left (`bs_app_save_crash_file` in
-  `mac/shim_ui_app.m`), shows a report (`bs_app_report_crash` in `mac/shim_ui_crash.m`) and ends the process.
-
-The host restores with `bs_ax_restore_all` in `mac/shim_ax_sys.m`. This works without the core, because the shim
-remembers each window and the size it had when it was found.
-
-`mac/test_ui/run.sh` runs the host with a small core that quits, hangs or traps.
-
-## The native build (Objective-C)
+## The build
 
 `tools/build-app.sh` works on a copy of the sources:
 
 1. It writes the version and the commit into `common/version.blood`.
-2. Blood builds the client, and builds `app` as a static library. The library includes the shim.
-3. It refuses to go on if test code, such as `FakeMac`, is in the library.
-4. `clang` compiles `app/main.m` and links it with the library.
-5. It creates the shell completion, puts the app together with `app/Info.plist`, and signs everything.
+2. Blood builds the client, the app and the helper from `login_item`. The app keeps its function names, so that the
+   report after a crash can show them.
+3. It refuses to go on if test code, such as `FakeMac`, is in the app, or if a program is built for the wrong macOS.
+4. It puts the app together with `app/Info.plist`, creates the shell completion, and signs everything.
 
-The macOS frameworks are named in the `.m` files with `BS_LINK` from `mac/shim.h`, because Blood can't build a
-static library from a package that lists frameworks.
+The macOS libraries that the app needs are listed in `mac/package.blood`.
