@@ -1,0 +1,108 @@
+/// Window ids, and macOS's native tabs. A port of the id mapping and of
+/// `nonidempotentNativeTabSwapHeuristic` in `MacApp.swift`.
+///
+/// macOS sees every tab of a tab group as its own window, of which only the front one is listed.
+/// With `experimental-native-tabs`, a group is one window that keeps its `common.WindowId` while its
+/// native id changes. Without it, both ids are the same number.
+namespace wm
+
+/// The last refresh of one app, to compare the next one with.
+pub struct AppTabs {
+    pub listed: Set<u32> = Set.new()
+    pub fingerprints: Map<u32, TabFingerprint> = Map.new()
+    /// Tabs that went to the background. They don't count as windows until they are listed again.
+    pub background: Set<u32> = Set.new()
+}
+
+pub struct NativeTabs {
+    pub apps: Map<i32, AppTabs> = Map.new()
+    /// By native id, which is unique across apps.
+    pub ids: Map<u32, common.WindowId> = Map.new()
+    pub last_id: u64 = 0
+}
+
+/// A window that an app has, with its current native id.
+@derive(Copy, Eq, Show)
+pub struct SeenWindow { pub native: NativeWindow, pub status: WindowStatus }
+
+priv fn World.has_native_tabs(w: World) -> bool { w.native_tabs_at_start == .Some(true) }
+
+pub fn World.window_id_of_native(mut w: World, native: NativeWindow) -> common.WindowId {
+    if !w.has_native_tabs() { return common.WindowId { raw: native.id.to_u64() } }
+    if w.tabs.ids.lookup(native.id) is .Some(id) { return id }
+    w.tabs.last_id += 1
+    let id = common.WindowId { raw: w.tabs.last_id }
+    w.tabs.ids.insert(native.id, id)
+    id
+}
+
+/// Takes in the windows that an app reported and returns the ones that count.
+pub fn World.sort_out_tabs(mut w: World, pid: i32, found: Vec<FoundWindow>) -> Vec<SeenWindow> {
+    let out: Vec<SeenWindow> = []
+    if !w.has_native_tabs() {
+        w.window_counts.insert(pid, found.len())
+        for x in found { out.push(SeenWindow { native: NativeWindow { pid, id: x.id }, status: .Alive }) }
+        return out
+    }
+    let last = w.tabs.apps.remove(pid) ?? AppTabs {}
+    let next = AppTabs {}
+    let count: u64 = 0
+    for x in found {
+        if !x.listed && last.background.contains(x.id) {
+            let _ = next.background.insert(x.id)
+            continue
+        }
+        count += 1
+        if x.listed { let _ = next.listed.insert(x.id) }
+        next.fingerprints.insert(x.id, x.fingerprint.clone())
+        let status: WindowStatus = if x.listed { .Alive } else { .Invisible }
+        out.push(SeenWindow { native: NativeWindow { pid, id: x.id }, status })
+    }
+    w.window_counts.insert(pid, count)
+    if swapped_tabs(last, next) is .Some(tabs) {
+        let (back, front) = tabs
+        w.move_id_to_front_tab(pid, back, front)
+        let _ = next.background.insert(back)
+        out.retain { x => x.native.id != back }
+    }
+    w.tabs.apps.insert(pid, next)
+    out
+}
+
+/// The tab that left the front and the one that took its place. It is a guess: exactly one window
+/// went, exactly one came, and both look the same.
+priv fn swapped_tabs(last: AppTabs, next: AppTabs) -> Option<(u32, u32)> {
+    let gone = only_in(last.listed, next.listed)?
+    let came = only_in(next.listed, last.listed)?
+    if last.fingerprints.lookup(gone) != next.fingerprints.lookup(came) { return .None }
+    .Some((gone, came))
+}
+
+/// The one item that is in `a` but not in `b`. `.None` if there are several.
+priv fn only_in(a: Set<u32>, b: Set<u32>) -> Option<u32> {
+    let found: Option<u32> = .None
+    for id in a.items_view() {
+        if b.contains(id) { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(id)
+    }
+    found
+}
+
+priv fn World.move_id_to_front_tab(mut w: World, pid: i32, back: u32, front: u32) {
+    let id = w.window_id_of_native(NativeWindow { pid, id: back })
+    let _ = w.tabs.ids.remove(back)
+    w.tabs.ids.insert(front, id)
+    if w.window(id) is .Some(window) { w.tree.edit(window, { mut n => n.window.native_id = front }) }
+}
+
+/// Forgets the ids of windows that are gone. Those in the closed-windows cache may come back.
+pub fn World.forget_unused_ids(mut w: World, seen: Vec<SeenWindow>) {
+    for native_id in w.tabs.ids.keys() {
+        let id = w.tabs.ids.lookup(native_id) ?? { continue }
+        let used = w.window(id) is .Some(_)
+            || w.is_in_closed_windows_cache(id)
+            || seen.find_index({ x => x.native.id == native_id }) is .Some(_)
+        if !used { let _ = w.tabs.ids.remove(native_id) }
+    }
+}

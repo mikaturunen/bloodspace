@@ -1,0 +1,75 @@
+/// Finds out about new windows and about the window that has macOS's focus. A port of
+/// `MacWindow.getOrRegister`, `runOnWindowDetected` and `getNativeFocusedWindow.swift`.
+///
+/// All of them can be `Cancelled`, but only before they change the tree.
+namespace wm
+
+priv fn read_one(request: AxRequest, mode: ReadMode) -> AxReply needs { Mac } fails { Cancelled } {
+    let replies = Mac.read([request], mode) ?? { fail Cancelled {} }
+    replies[0].clone()
+}
+
+/// The window for a native id, which gets registered if it is new. `.None` if its app doesn't
+/// answer in time, or if a callback closed it at once.
+pub fn World.window_or_register(mut w: World, native: NativeWindow, mode: ReadMode) -> Option<NodeId>
+    needs { Mac } fails { Cancelled } {
+    let id = w.window_id_of_native(native)
+    if w.window(id) is .Some(window) { return .Some(window) }
+    let frame: Option<common.Rect> = match read_one(.Frame(native), mode)? {
+        .Frame(r) => .Some(r),
+        _ => .None,
+    }
+    let ws = w.workspace_for_new_window(frame)
+    let to = w.binding_for_new_window(native, ws, .None, mode)? ?? { return .None }
+    let size: Option<common.Size> = match frame { .Some(r) => .Some(r.size()), .None => .None }
+    let data = WindowData { id, pid: native.pid, native_id: native.id, last_floating_size: size }
+    let window = w.add_window(data, to)
+    w.debug_window_seen(window)
+    if !w.restore_closed_windows_cache_if_needed(window) { w.window_detected(window) }
+    w.window(id)
+}
+
+/// Windows that were there before Bloodspace stay on their monitor.
+priv fn World.workspace_for_new_window(mut w: World, frame: Option<common.Rect>) -> NodeId {
+    if !(w.cause is .Startup) { return w.global_focus().workspace }
+    let screen = match frame { .Some(r) => w.screen_near(r.center()), .None => w.main_screen() }
+    w.visible_workspace(screen)
+}
+
+/// Runs the callbacks for a new window, unless it is a popup. `runOnWindowDetected` upstream.
+pub fn World.window_detected(mut w: World, window: NodeId) needs { Mac } {
+    if w.tree.parent_kind(window) == .Some(.Popup) { return }
+    let id = w.window_id(window)
+    let layout = std.mem.replace(mut w.layout_for_next_window, .None)
+    // Before the callbacks, so that they see it, and again after them, because it wins.
+    w.apply_layout(id, layout)
+    if w.window(id) is .Some(node) {
+        let io = CmdIo {}
+        let _ = w.on_window_detected(node, CmdEnv {}, mut io)
+    }
+    w.apply_layout(id, layout)
+}
+
+priv fn World.apply_layout(
+    mut w: World, id: common.WindowId, layout: Option<common.LayoutDescription>,
+) needs { Mac } {
+    let wanted = layout ?? { return }
+    let args = common.CmdArgs.Layout(common.LayoutArgs { toggle_between: [wanted] })
+    let io = CmdIo {}
+    let _ = run_shell(mut w, .Cmd(common.Cmd { args }), CmdEnv { window: .Some(id) }, mut io)
+}
+
+/// The focused window of the active app.
+pub fn World.native_focused_window(mut w: World, mode: ReadMode) -> Option<NodeId>
+    needs { Mac } fails { Cancelled } {
+    let pid = Mac.frontmost_pid() ?? { return .None }
+    let running = Mac.running_apps()
+    // Bloodspace itself and the lock screen aren't among the running apps.
+    let index = running.find_index({ a => a.pid == pid }) ?? { return .None }
+    let reply = read_one(.FocusedWindow { pid }, mode)?
+    if reply is .Timeout { return .None }
+    // Apps without a Dock icon become known when they get the focus.
+    w.apps.insert(pid, running[index].clone())
+    let .Focused(id) = reply else { return .None }
+    w.window_or_register(NativeWindow { pid, id }, mode)?
+}

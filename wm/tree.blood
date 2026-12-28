@@ -70,6 +70,8 @@ pub struct Node {
     /// Children, most recently used first.
     pub mru: Vec<NodeId> = []
     pub weight: f64 = 1.0
+    /// Set while the user resizes a window with the mouse. The size changes count from here.
+    pub weight_before_resize: Option<f64> = .None
     /// The last layout as if inner gaps were 0.
     pub virtual_rect: Option<common.Rect> = .None
     /// The last layout with the real inner gaps.

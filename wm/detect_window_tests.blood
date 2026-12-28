@@ -1,0 +1,248 @@
+/// Partly ported from OnWindowDetectedTest.swift.
+namespace wm.tests
+
+/// A callback for every window.
+priv fn for_every_window(line: str) -> wm.WindowDetectedCallback {
+    wm.WindowDetectedCallback { condition: .Command(.Empty), run: shell_of(line) }
+}
+
+priv fn shell_of(line: str) -> wm.Shell<common.Cmd> {
+    match wm.parse_shell(line, wm.ShellRules {}) { .Shell(sh) => sh.clone(), _ => .Empty }
+}
+
+/// The ids in the `WindowDetected` events since the last call.
+priv fn detected(mut w: wm.World) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in w.take_outbox() { if e is .WindowDetected { window, .. } { out.push(window.raw) } }
+    out
+}
+
+test "testMatcherCommandReceivesDetectedWindowId" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        let callback = wm.WindowDetectedCallback {
+            condition: .Command(shell_of("test %{window-id} = 2"))
+            run: .Empty
+        }
+        assert w.callback_matches(callback, w.test_window(2))
+        assert !w.callback_matches(callback, w.test_window(1))
+    }
+}
+
+test "testRunCommandReceivesDetectedWindowIdInEnv" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        w.config.on_window_detected = [for_every_window("move-node-to-workspace b")]
+        w.window_detected(w.test_window(2))
+        assert tiles_of(mut w, "b") == .HTiles([.Window(2)])
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "a new window opens next to the focused one, and a closed one goes" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        let w = booted("")
+        open_window(1, 2)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(2)])"
+        assert w.focused_id() == .Some(2)
+        assert detected(mut w) == [2]
+        wm.FakeCtl.remove_window(wm.NativeWindow { pid: 1, id: 2 })
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1)])"
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "a command sees a window that opened just before" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        open_window(1, 1)
+        assert request(mut w, "move-node-to-workspace b") == 0
+        assert shape(w, "b") == "h_tiles([window(1)])"
+    }
+}
+
+test "dialogs float and popups are ignored until they look like windows" {
+    provide { wm.FakeMac } {
+        let w = booted("on-window-detected = [{ if.app-id = 'test.app1', run = 'move-node-to-workspace b' }]")
+        let dialog = wm.NativeWindow { pid: 2, id: 1 }
+        open_window(2, 1)
+        edit_window(dialog, { mut x => x.snapshot.fullscreen_button = .Absent })
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([]) floating 1"
+
+        let late = wm.NativeWindow { pid: 1, id: 2 }
+        open_window(1, 2)
+        let normal = (wm.FakeCtl.window(late) ?? wm.fake_window(1, 2)).snapshot.clone()
+        edit_window(late, { mut x => x.snapshot = popup() })
+        let _ = detected(mut w)
+        notify(mut w)
+        assert w.tree.parent_kind(w.test_window(2)) == .Some(.Popup)
+        assert detected(mut w) == []
+        edit_window(late, { mut x => x.snapshot = normal.clone() })
+        notify(mut w)
+        assert detected(mut w) == [2]
+        assert shape(w, "b") == "h_tiles([window(2)])"
+    }
+}
+
+test "an app that hangs keeps its windows" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(2, 2)
+        let w = booted("")
+        wm.FakeCtl.set_hung(1, true)
+        wm.FakeCtl.remove_window(wm.NativeWindow { pid: 1, id: 1 })
+        wm.FakeCtl.remove_window(wm.NativeWindow { pid: 2, id: 2 })
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1)])"
+        wm.FakeCtl.set_hung(1, false)
+        notify(mut w)
+        assert w.windows.len() == 0
+    }
+}
+
+test "a window of an app that hangs is registered later" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        open_window(1, 1)
+        wm.FakeCtl.set_hung(1, true)
+        notify(mut w)
+        assert w.windows.len() == 0
+        wm.FakeCtl.set_hung(1, false)
+        notify(mut w)
+        assert detected(mut w) == [1]
+    }
+}
+
+test "a hotkey works while another app hangs" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(2, 2)
+        let w = booted("mode.main.binding.alt-b = 'workspace b'")
+        wm.FakeCtl.set_hung(1, true)
+        w.schedule_refresh(.Notification("test"), false)
+        wm.FakeCtl.set_interrupt(true)
+        w.refresh_if_pending()
+        assert w.refresh_pending
+        w.handle_event(.KeyPressed(0))
+        assert focused_workspace(mut w) == "b"
+        wm.FakeCtl.set_interrupt(false)
+        settle(mut w)
+        assert w.windows.len() == 2
+    }
+}
+
+test "all windows of an app that quits are gone" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        open_window(2, 2)
+        let w = booted("")
+        wm.FakeCtl.remove_app(2)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1)])"
+        assert w.apps.keys() == [1]
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "an app without a Dock icon is followed once it had the focus" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        let app = wm.fake_app(3)
+        app.policy = .Accessory
+        wm.FakeCtl.put_app(app)
+        wm.FakeCtl.put_window(wm.fake_window(3, 30))
+        notify(mut w)
+        assert w.windows.len() == 0
+        wm.FakeCtl.put_window(wm.fake_window(3, 31))
+        wm.FakeCtl.focus(.Some(wm.NativeWindow { pid: 3, id: 31 }))
+        notify(mut w)
+        assert w.windows.len() == 2
+    }
+}
+
+test "callbacks run in order until one doesn't check further" {
+    provide { wm.FakeMac } {
+        let w = booted("""
+            [[on-window-detected]]
+            if.app-id = 'other'
+            run = 'move-node-to-workspace wrong'
+            [[on-window-detected]]
+            check-further-callbacks = true
+            run = 'layout floating'
+            [[on-window-detected]]
+            if.window-title-regex-substring = 'window 1'
+            run = 'move-node-to-workspace b'
+            [[on-window-detected]]
+            if = 'true'
+            run = 'move-node-to-workspace c'
+            """)
+        open_window(1, 1)
+        notify(mut w)
+        assert shape(w, "b") == "h_tiles([]) floating 1"
+        open_window(1, 2)
+        notify(mut w)
+        assert shape(w, "c") == "h_tiles([]) floating 2"
+    }
+}
+
+test "callbacks can depend on the start" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        let w = booted("""
+            [[on-window-detected]]
+            if.during-bloodspace-startup = true
+            run = 'move-node-to-workspace early'
+            [[on-window-detected]]
+            if.during-bloodspace-startup = false
+            run = 'move-node-to-workspace late'
+            """)
+        assert shape(w, "early") == "h_tiles([window(1)])"
+        open_window(1, 2)
+        notify(mut w)
+        assert shape(w, "late") == "h_tiles([window(2)])"
+    }
+}
+
+test "a callback can close the window" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        w.config.on_window_detected = [for_every_window("close")]
+        open_window(1, 1)
+        notify(mut w)
+        notify(mut w)
+        assert w.windows.len() == 0
+        assert w.broken() == .None
+    }
+}
+
+test "the layout for the next window is used by the next detected window" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        let w = booted("")
+        assert request(mut w, "layout floating --for-next-detected-window") == 0
+        open_window(1, 2)
+        notify(mut w)
+        open_window(1, 3)
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1), window(3)]) floating 2"
+    }
+}
+
+test "while the button is down new windows wait" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        let center = screen_center(1)
+        wm.FakeCtl.set_mouse(center, true)
+        open_window(1, 1)
+        edit_window(wm.NativeWindow { pid: 1, id: 1 }, { mut x => x.is_new = true })
+        notify(mut w)
+        assert w.windows.len() == 0
+        wm.FakeCtl.set_mouse(center, false)
+        send(mut w, .LeftMouseUp)
+        assert w.windows.len() == 1
+    }
+}

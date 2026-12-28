@@ -1,0 +1,256 @@
+/// Whole scenarios on the fake macOS, from the start of the server on. The helpers are for the other
+/// tests of sessions too.
+namespace wm.tests
+
+/// Puts a normal window on the fake macOS and gives it the focus. App `pid` starts if needed.
+priv fn open_window(pid: i32, id: u32) needs { wm.FakeCtl } {
+    wm.FakeCtl.put_app(wm.fake_app(pid))
+    wm.FakeCtl.put_window(wm.fake_window(pid, id))
+    wm.FakeCtl.focus(.Some(wm.NativeWindow { pid, id }))
+}
+
+/// The server has started with this config and no event is waiting.
+priv fn booted(config: str) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = started(config)
+    let _ = w.take_outbox()
+    wm.FakeCtl.clear_log()
+    w
+}
+
+priv fn started(config: str) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    assert errors_of(config) == []
+    wm.FakeCtl.set_file("/home/.bloodspace.toml", .Some(config.clone()))
+    let w = wm.World.new()
+    w.load_config("/home", .None, .None, Map.new())
+    w.start("me")
+    settle(mut w)
+    w
+}
+
+/// Runs the pending refresh, as the server does when no event is waiting.
+priv fn settle(mut w: wm.World) needs { wm.Mac } {
+    w.refresh_if_pending()
+    assert !w.refresh_pending
+    assert w.broken() == .None
+}
+
+priv fn send(mut w: wm.World, event: wm.MacEvent) needs { wm.Mac } {
+    w.handle_event(event)
+    settle(mut w)
+}
+
+priv fn notify(mut w: wm.World) needs { wm.Mac } { send(mut w, .Notification("test")) }
+
+/// Runs a command line as a client.
+priv fn request(mut w: wm.World, line: str) -> i32 needs { wm.Mac } {
+    let .Shell(sh) = wm.parse_shell(line, wm.ShellRules {}) else { return -1 }
+    let io = wm.CmdIo {}
+    w.run_request(sh, wm.CmdEnv {}, mut io)
+}
+
+/// The tiles of a workspace and what else is on it, such as `h_tiles([window(1)]) floating 2`. ""
+/// if there is no such workspace.
+priv fn shape(w: wm.World, name: str) -> str {
+    let ws = w.workspace(name) ?? { return "" }
+    let tiles = ""
+    let parts: Vec<str> = []
+    for c in w.tree.at(ws).children {
+        let ids = w.tree.at(c).children.filter({ x => w.tree.is_window(x) }).map { x => " ${w.window_id(x).raw}" }
+        let list = std.text.join(ids, "")
+        match w.tree.at(c).kind {
+            .Tiling => tiles = w.layout_description(c).text(),
+            .Floating => if list != "" { parts.push("floating$list") },
+            .Fullscreen => if list != "" { parts.push("fullscreen$list") },
+            .HiddenApps => if list != "" { parts.push("hidden$list") },
+            _ => {},
+        }
+    }
+    parts.sort()
+    for p in parts { tiles.push(" $p") }
+    tiles
+}
+
+priv fn edit_window(id: wm.NativeWindow, change: (mut wm.FakeWindow) -> ()) needs { wm.FakeCtl } {
+    let x = wm.FakeCtl.window(id) ?? { return }
+    change(mut x)
+    wm.FakeCtl.put_window(x)
+}
+
+priv fn set_state(pid: i32, id: u32, state: wm.NativeState) needs { wm.FakeCtl } {
+    edit_window(wm.NativeWindow { pid, id }, { mut x => x.state = state })
+}
+
+priv fn two_screens() -> Vec<wm.Screen> {
+    [wm.fake_screen(1, 0.0, 1920.0), wm.fake_screen(2, 1920.0, 1920.0)]
+}
+
+priv fn screen_center(screen: u64) -> common.Point {
+    common.Point { x: 1920.0 * (screen - 1).to_f64() + 960.0, y: 540.0 }
+}
+
+test "the start registers all windows and moves them" {
+    provide { wm.FakeMac } {
+        open_window(1, 10)
+        open_window(2, 20)
+        let w = booted("")
+        assert shape(w, "1") == "h_tiles([window(20), window(10)])"
+        assert w.focused_id() == .Some(20)
+        let frame = wm.FakeCtl.frame(wm.NativeWindow { pid: 2, id: 20 })
+        assert frame is .Some(r) && r.x == 0.0 && r.width == 960.0
+        assert wm.FakeCtl.tray().text == "1"
+    }
+}
+
+test "at the start windows stay on their monitor" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        open_window(1, 10)
+        edit_window(wm.NativeWindow { pid: 1, id: 10 }, { mut x => x.frame.x = 2500.0 })
+        let w = booted("")
+        assert shape(w, "1") == "h_tiles([])"
+        assert shape(w, "2") == "h_tiles([window(10)])"
+    }
+}
+
+test "more than three windows start as an accordion" {
+    provide { wm.FakeMac } {
+        for id in 1..=4 { open_window(1, id.to_u32()) }
+        let w = booted("")
+        assert shape(w, "1").starts_with("h_accordion([")
+    }
+}
+
+test "after-startup-command runs, and no focus callback" {
+    provide { wm.FakeMac } {
+        open_window(1, 10)
+        let w = started("""
+            after-startup-command = 'workspace after'
+            on-focus-changed = 'workspace wrong'
+            """)
+        assert focused_workspace(mut w) == "after"
+        for e in w.take_outbox() { assert !(e is .FocusChanged { .. }) }
+        assert request(mut w, "workspace 1") == 0
+        assert focused_workspace(mut w) == "wrong"
+    }
+}
+
+test "a restart brings the layout back" {
+    provide { wm.FakeMac } {
+        for id in 1..=3 { open_window(1, id.to_u32()) }
+        let w = booted("")
+        assert request(mut w, "move-node-to-workspace b") == 0
+        assert request(mut w, "layout v_accordion") == 0
+        let before = (shape(w, "1"), shape(w, "b"))
+        w.shut_down("me", false)
+
+        let again = booted("")
+        assert (shape(again, "1"), shape(again, "b")) == before
+        // The file is used only once.
+        assert wm.FakeCtl.file("/tmp/bloodspace-me.world.json") == .None
+    }
+}
+
+test "quitting brings hidden windows back to the middle" {
+    provide { wm.FakeMac } {
+        open_window(1, 10)
+        let w = booted("")
+        let native = wm.NativeWindow { pid: 1, id: 10 }
+        assert request(mut w, "workspace b") == 0
+        assert wm.FakeCtl.frame(native) is .Some(r) && r.x > 1900.0
+        w.shut_down("me", false)
+        assert wm.FakeCtl.frame(native)
+            == .Some(common.Rect { x: 760.0, y: 390.0, width: 400.0, height: 300.0 })
+    }
+}
+
+test "every session after the start keeps the layout for a crash" {
+    provide { wm.FakeMac } {
+        open_window(1, 10)
+        let w = booted("")
+        assert wm.FakeCtl.crash_file() is .Some(file) && !file.1.contains("\"name\":\"b\"")
+        assert request(mut w, "move-node-to-workspace b") == 0
+        assert wm.FakeCtl.crash_file() is .Some(file) && file.1.contains("\"name\":\"b\"")
+        open_window(1, 11)
+        notify(mut w)
+        assert wm.FakeCtl.crash_file() is .Some(file) && file.1.contains(":11")
+    }
+}
+
+/// Whether a window of app 1 is mostly outside the screen.
+priv fn in_corner(id: u32) -> bool needs { wm.FakeCtl } {
+    let frame = wm.FakeCtl.frame(wm.NativeWindow { pid: 1, id }) ?? { return false }
+    frame.x > 1900.0
+}
+
+test "a disabled server brings all windows back even if a command waits" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        // The layout reads the frames of floating windows, one workspace after the other.
+        for id in 1..=3 {
+            assert request(mut w, "workspace w$id") == 0
+            open_window(1, id.to_u32())
+            assert request(mut w, "layout floating") == 0
+            settle(mut w)
+        }
+        assert request(mut w, "workspace empty") == 0
+        for id in 1..=3 { assert in_corner(id.to_u32()) }
+        wm.FakeCtl.set_interrupt(true)
+        assert request(mut w, "enable off") == 0
+        for id in 1..=3 { assert !in_corner(id.to_u32()) }
+        w.refresh_if_pending()
+        assert !w.refresh_pending
+    }
+}
+
+test "a disabled server ignores events and catches up when it is enabled" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        assert request(mut w, "enable off") == 0
+        // The refresh that `enable off` asked for has nothing to do.
+        settle(mut w)
+        open_window(1, 10)
+        w.handle_event(.Notification("test"))
+        w.handle_event(.KeyPressed(0))
+        w.handle_event(.LeftMouseUp)
+        assert !w.refresh_pending
+        assert w.windows.len() == 0
+        assert !wm.FakeCtl.tray().enabled
+        send(mut w, .Menu(.ToggleEnabled))
+        assert w.enabled && wm.FakeCtl.tray().enabled
+        assert shape(w, "1") == "h_tiles([window(10)])"
+    }
+}
+
+test "a disabled server accepts only enable and quit-server" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        assert w.error_when_disabled(common.parse_cmd(["workspace", "a"])) == .None
+        w.enabled = false
+        let tip = "You can use 'bloodspace enable on' to enable the server"
+        let refusal: Option<str> = .Some("Bloodspace server is disabled and doesn't accept commands. $tip")
+        assert w.error_when_disabled(common.parse_cmd(["workspace", "a"])) == refusal
+        assert w.error_when_disabled(common.parse_cmd(["workspace", "--help"])) == refusal
+        assert w.error_when_disabled(common.parse_cmd(["enable", "on"])) == .None
+        assert w.error_when_disabled(common.parse_cmd(["quit-server"])) == .None
+    }
+}
+
+test "read-only mode reads everything and changes no window" {
+    provide { wm.FakeMac } {
+        open_window(1, 10)
+        open_window(1, 11)
+        let native = wm.NativeWindow { pid: 1, id: 10 }
+        let before = wm.FakeCtl.window(native)
+        provide { wm.ReadOnlyMac } {
+            let w = booted("")
+            assert w.windows.len() == 2
+            assert request(mut w, "focus --window-id 10") == 0
+            assert request(mut w, "fullscreen") == 0
+            assert request(mut w, "macos-native-minimize") == 0
+            assert request(mut w, "close") == 0
+            w.shut_down("me", false)
+        }
+        assert wm.FakeCtl.window(native) == before
+        assert wm.FakeCtl.focused() == .Some(wm.NativeWindow { pid: 1, id: 11 })
+    }
+}

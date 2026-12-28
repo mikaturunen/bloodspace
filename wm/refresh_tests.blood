@@ -1,0 +1,223 @@
+/// What must survive: the lock screen, changing monitors, and interruptions at any point.
+namespace wm.tests
+
+/// Two windows next to a column of two on `1`, a floating one, and one on `b`.
+priv fn arranged() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = booted("")
+    for id in 1..=6 {
+        open_window((id % 2 + 1).to_i32(), id.to_u32())
+        notify(mut w)
+    }
+    assert request(mut w, "move-node-to-workspace b") == 0
+    assert request(mut w, "layout --window-id 5 floating") == 0
+    assert request(mut w, "join-with --window-id 4 left") == 0
+    assert request(mut w, "focus --window-id 1") == 0
+    settle(mut w)
+    assert shape(w, "1").contains("v_tiles") && shape(w, "1").ends_with("floating 5")
+    assert shape(w, "b") == "h_tiles([window(6)])"
+    w
+}
+
+test "the layout survives a locked screen" {
+    provide { wm.FakeMac } {
+        let w = arranged()
+        let before = (shape(w, "1"), shape(w, "b"))
+        wm.FakeCtl.set_locked(true)
+        wm.FakeCtl.focus(.None)
+        notify(mut w)
+        assert (shape(w, "1"), shape(w, "b")) == before
+        wm.FakeCtl.set_locked(false)
+        notify(mut w)
+        assert (shape(w, "1"), shape(w, "b")) == before
+    }
+}
+
+test "the layout comes back when macOS hid all windows without saying that it is locked" {
+    provide { wm.FakeMac } {
+        let w = arranged()
+        let before = (shape(w, "1"), shape(w, "b"))
+        wm.FakeCtl.set_blind(true)
+        wm.FakeCtl.focus(.None)
+        notify(mut w)
+        assert w.windows.len() == 0
+        wm.FakeCtl.set_blind(false)
+        notify(mut w)
+        assert (shape(w, "1"), shape(w, "b")) == before
+    }
+}
+
+test "a command between lock and unlock makes the old layout useless" {
+    provide { wm.FakeMac } {
+        let w = arranged()
+        wm.FakeCtl.set_blind(true)
+        wm.FakeCtl.focus(.None)
+        notify(mut w)
+        assert request(mut w, "flatten-workspace-tree") == 0
+        wm.FakeCtl.set_blind(false)
+        notify(mut w)
+        assert w.windows.len() == 6
+        assert !shape(w, "1").contains("v_tiles")
+    }
+}
+
+test "workspaces survive a monitor that goes away and comes back" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        open_window(1, 1)
+        let w = booted("")
+        assert request(mut w, "focus-monitor 2") == 0
+        open_window(1, 2)
+        notify(mut w)
+        assert shown_on(mut w, 1) == "2"
+
+        wm.FakeCtl.set_screens([wm.fake_screen(1, 0.0, 1920.0)])
+        send(mut w, .ScreensChanged)
+        assert shape(w, "2") == "h_tiles([window(2)])"
+        assert focused_workspace(mut w) == "2"
+
+        wm.FakeCtl.set_screens(two_screens())
+        send(mut w, .ScreensChanged)
+        assert w.windows.len() == 2
+        assert shape(w, "2") == "h_tiles([window(2)])"
+        // As in AeroSpace, both stay on the main monitor, and the other one gets a new workspace.
+        assert shown_on(mut w, 0) == "1"
+        assert shown_on(mut w, 1) == "3"
+        assert w.monitor_of_workspace(w.workspace_or_create("2")).name == "Test Monitor 1"
+    }
+}
+
+test "another main monitor changes nothing in the workspaces" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        let w = booted("")
+        let shifted: Vec<wm.Screen> = [wm.fake_screen(1, -1920.0, 1920.0), wm.fake_screen(2, 0.0, 1920.0)]
+        wm.FakeCtl.set_screens(shifted)
+        send(mut w, .ScreensChanged)
+        assert w.main_screen().name == "Test Monitor 2"
+        assert shown_on(mut w, 0) != shown_on(mut w, 1)
+    }
+}
+
+/// Everything that a refresh can meet at the same time.
+priv fn make_changes() needs { wm.FakeCtl } {
+    set_state(1, 2, .Minimized)
+    set_state(1, 4, .Fullscreen)
+    wm.FakeCtl.remove_window(wm.NativeWindow { pid: 2, id: 3 })
+    open_window(3, 8)
+    open_window(2, 7)
+    wm.FakeCtl.set_screens(two_screens())
+}
+
+test "a refresh can be interrupted at every read" {
+    let reads: u64 = 0
+    let expected = ("", "")
+    provide { wm.FakeMac } {
+        let w = arranged()
+        make_changes()
+        let before = wm.FakeCtl.cancellable_reads()
+        notify(mut w)
+        reads = wm.FakeCtl.cancellable_reads() - before
+        // Only the next session removes the containers that are empty now.
+        notify(mut w)
+        expected = (shape(w, "1"), shape(w, "b"))
+    }
+    assert reads > 5
+    for stop in 0..reads {
+        provide { wm.FakeMac } {
+            let w = arranged()
+            make_changes()
+            wm.FakeCtl.interrupt_after(stop)
+            w.handle_event(.Notification("test"))
+            w.refresh_if_pending()
+            assert w.refresh_pending
+            assert w.broken() == .None
+            settle(mut w)
+            notify(mut w)
+            assert "$stop ${w.windows.len()} ${shape(w, "1")} ${shape(w, "b")}" == "$stop 7 ${expected.0} ${expected.1}"
+        }
+    }
+}
+
+test "a refresh that is always interrupted goes on afterwards" {
+    provide { wm.FakeMac } {
+        let w = arranged()
+        make_changes()
+        wm.FakeCtl.set_interrupt(true)
+        for i in 0..5 {
+            w.handle_event(.Notification("test $i"))
+            w.refresh_if_pending()
+            assert w.refresh_pending && w.broken() == .None
+        }
+        wm.FakeCtl.set_interrupt(false)
+        settle(mut w)
+        assert w.windows.len() == 7
+    }
+}
+
+priv fn random_native(mut t: std.Tape) -> wm.NativeWindow {
+    let id = t.pick(8) + 1
+    wm.NativeWindow { pid: (id % 3 + 1).to_i32(), id: id.to_u32() }
+}
+
+/// Changes something on the fake macOS.
+priv fn change_macos(mut t: std.Tape) needs { wm.FakeCtl } {
+    let x = random_native(mut t)
+    let states: Vec<wm.NativeState> = [.Normal, .Normal, .Minimized, .Fullscreen]
+    match t.pick(12) {
+        0 | 1 | 2 => open_window(x.pid, x.id),
+        3 => wm.FakeCtl.remove_window(x),
+        4 => set_state(x.pid, x.id, states[t.pick(4)]),
+        5 => hide_app(x.pid, t.pick(2) == 0),
+        6 => wm.FakeCtl.set_hung(x.pid, t.pick(3) == 0),
+        7 => wm.FakeCtl.set_locked(t.pick(3) == 0),
+        8 => wm.FakeCtl.set_blind(t.pick(3) == 0),
+        9 => wm.FakeCtl.set_screens(if t.pick(2) == 0 { two_screens() } else { three_screens() }),
+        10 => {
+            let at = common.Point { x: t.pick(3840).to_f64(), y: t.pick(1080).to_f64() }
+            wm.FakeCtl.set_mouse(at, t.pick(2) == 0)
+        },
+        _ => wm.FakeCtl.remove_app(x.pid),
+    }
+}
+
+priv fn random_event(mut t: std.Tape) -> wm.MacEvent {
+    match t.pick(10) {
+        0 => .LeftMouseUp,
+        1 => .MouseMoved,
+        2 | 3 => .WindowMoved(random_native(mut t)),
+        4 | 5 => .WindowResized(random_native(mut t)),
+        6 => .ScreensChanged,
+        7 => .AppActivated,
+        8 => .AppHidden,
+        _ => .Menu(.ToggleEnabled),
+    }
+}
+
+test "no sequence of events, commands and changes breaks the tree" {
+    verify.property(seed: 7, trials: 200) { mut t =>
+        provide { wm.FakeMac } {
+            let config = if t.pick(2) == 0 { "" } else {
+                "focus-follows-mouse.enabled = true\nautomatically-unhide-macos-hidden-apps = true"
+            }
+            let w = started(config)
+            let ok = true
+            for step in 0..t.pick(40) {
+                match t.pick(4) {
+                    0 => change_macos(mut t),
+                    1 => w.handle_event(random_event(mut t)),
+                    2 => {
+                        let line = random_line(mut t, 8)
+                        if w.enabled { ok = ok && request(mut w, line) >= 0 }
+                    },
+                    _ => {
+                        if t.pick(2) == 0 { wm.FakeCtl.interrupt_after(t.pick(6)) }
+                        w.refresh_if_pending()
+                    },
+                }
+                ok = ok && w.broken() is .None
+            }
+            w.shut_down("me", false)
+            ok
+        }
+    }
+}

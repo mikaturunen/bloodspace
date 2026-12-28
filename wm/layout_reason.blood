@@ -1,0 +1,111 @@
+/// Takes windows out of the layout while macOS minimizes them, shows them in native fullscreen or
+/// hides their app, and puts them back. A port of `normalizeLayoutReason.swift`.
+namespace wm
+
+/// Reads the states of all windows at once, so that a slow app delays the others only once.
+pub fn World.normalize_layout_reason(mut w: World, mode: ReadMode) needs { Mac } fails { Cancelled } {
+    let windows: Vec<NodeId> = []
+    for ws in w.all_workspaces() { for x in w.tree.windows(ws) { windows.push(x) } }
+    for x in w.tree.at(w.minimized).children { windows.push(x) }
+    let states = w.native_states(windows, mode)?
+    for i in 0..windows.len() {
+        // The app doesn't answer, so the window stays where it is.
+        let state = states[i] ?? { continue }
+        let ws = w.tree.node_workspace(windows[i]) ?? w.global_focus().workspace
+        w.normalize_window(windows[i], state, ws, mode)?
+    }
+    w.validate_still_popups(mode)?
+}
+
+/// In the order of `windows`. `.None` if the app didn't answer in time.
+priv fn World.native_states(w: World, windows: Vec<NodeId>, mode: ReadMode) -> Vec<Option<NativeState>>
+    needs { Mac } fails { Cancelled } {
+    if windows.is_empty() { return [] }
+    let requests: Vec<AxRequest> = windows.map { x => AxRequest.State(w.native_window(x)) }
+    let out: Vec<Option<NativeState>> = []
+    for reply in Mac.read(requests, mode) ?? { fail Cancelled {} } {
+        out.push(match reply {
+            .State(s) => .Some(s),
+            .Timeout => .None,
+            _ => .Some(.Normal),
+        })
+    }
+    out
+}
+
+priv fn World.normalize_window(
+    mut w: World, window: NodeId, state: NativeState, ws: NodeId, mode: ReadMode,
+) needs { Mac } fails { Cancelled } {
+    let special = !(state is .Normal) || w.is_in_hidden_app(window)
+    match w.tree.at(window).window.layout_reason {
+        .Standard => {
+            if !special { return }
+            let prev_parent = w.tree.parent_kind(window) ?? { return }
+            let parent = match state {
+                .Fullscreen => w.fullscreen_container(ws),
+                .Minimized => w.minimized,
+                .Normal => w.hidden_apps_container(ws),
+            }
+            w.bind_to(window, NewBinding { parent, weight: .Of(1.0) })
+            w.set_layout_reason(window, .Macos { prev_parent })
+        },
+        .Macos { prev_parent } => {
+            if !special { w.exit_macos_native_unconventional_state(window, prev_parent, ws, mode)? }
+        },
+    }
+}
+
+/// With `automatically-unhide-macos-hidden-apps`, hidden apps come back at once.
+priv fn World.is_in_hidden_app(w: World, window: NodeId) -> bool {
+    if w.config.unhide_hidden_apps { return false }
+    match w.app_of(window) { .Some(app) => app.hidden, .None => false }
+}
+
+priv fn World.set_layout_reason(mut w: World, window: NodeId, reason: LayoutReason) {
+    w.tree.edit(window, { mut n => n.window.layout_reason = reason })
+}
+
+/// Puts a window back that was minimized, in native fullscreen or in a hidden app. It stays there
+/// if its app doesn't answer in time.
+pub fn World.exit_macos_native_unconventional_state(
+    mut w: World, window: NodeId, prev_parent: NodeKind, ws: NodeId, mode: ReadMode,
+) needs { Mac } fails { Cancelled } {
+    if prev_parent is .Floating {
+        w.bind_as_floating(window, ws)
+    } else if prev_parent is .Tiling {
+        w.tile_window(window, ws)
+    } else {
+        // It looked like a popup while it was minimized or in fullscreen.
+        let answered = w.relayout_window(window, ws, mode)?
+        if !answered { return }
+    }
+    w.set_layout_reason(window, .Standard)
+}
+
+/// Some windows look like popups at first and turn out to be real ones.
+priv fn World.validate_still_popups(mut w: World, mode: ReadMode) needs { Mac } fails { Cancelled } {
+    let popups = w.tree.at(w.popups).children.clone()
+    if popups.is_empty() { return }
+    let requests: Vec<AxRequest> = []
+    for x in popups {
+        requests.push(.Level(w.native_window(x)))
+        requests.push(.Snapshot(w.native_window(x)))
+    }
+    let replies = Mac.read(requests, mode) ?? { fail Cancelled {} }
+    for i in 0..popups.len() {
+        let popup = popups[i]
+        // A callback for another popup can close this one.
+        if !w.tree.has(popup) || !w.is_real_window(popup, replies[2 * i], replies[2 * i + 1]) { continue }
+        let ws = w.global_focus().workspace
+        if w.relayout_window(popup, ws, mode)? { w.window_detected(popup) }
+    }
+}
+
+priv fn World.is_real_window(w: World, window: NodeId, level: AxReply, snapshot: AxReply) -> bool {
+    let app = w.app_of(window) ?? { return false }
+    let number: Option<i64> = match level { .Level(n) => .Some(n), _ => .None }
+    match snapshot {
+        .Snapshot(s) => is_window_heuristic(s, app, number) == .Some(true),
+        _ => false,
+    }
+}

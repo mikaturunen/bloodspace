@@ -1,0 +1,14 @@
+/// The `--read-only` mode.
+namespace wm
+
+/// Passes everything on to the real layer except what changes or focuses a window. The model still
+/// follows macOS, so query commands and `debug-windows` work.
+pub layer ReadOnlyMac: Mac needs { Mac } {
+    fn set_frame(w: NativeWindow, change: FrameChange) { let _ = (w, change) }
+    fn set_frame_and_wait(w: NativeWindow, change: FrameChange) { let _ = (w, change) }
+    fn set_native_fullscreen(w: NativeWindow, on: bool) { let _ = (w, on) }
+    fn set_native_minimized(w: NativeWindow, on: bool) { let _ = (w, on) }
+    fn close_window(w: NativeWindow) { let _ = w }
+    fn focus_window(w: NativeWindow, app_only: bool) { let _ = (w, app_only) }
+    ..
+}

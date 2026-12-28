@@ -1,0 +1,131 @@
+/// Reacts to macOS and serves subscribers. A port of `GlobalObserver.swift`, of the actions in
+/// `MenuBar.swift`, and of `subscriptions.swift` without the sockets.
+namespace wm
+
+/// Handles every event except `Quit` and `Request`, which belong to the server.
+pub fn World.handle_event(mut w: World, event: MacEvent) needs { Mac } {
+    // These two work while the server is disabled.
+    if event is .Menu(.ToggleEnabled) {
+        w.run_as(.MenuBar, .Enable { target: .Toggle, fail_if_noop: false })
+        return
+    }
+    if event is .Menu(.OpenConfig) {
+        w.open_config()
+        return
+    }
+    if !w.enabled { return }
+    match event {
+        .Quit | .Request => {},
+        .Menu(action) => w.menu_clicked(action),
+        .KeyPressed(key) => w.key_pressed(key),
+        .LeftMouseUp => w.left_mouse_up(),
+        .MouseMoved => w.mouse_moved(),
+        .WindowMoved(window) => w.window_moved(window),
+        .WindowResized(window) => w.window_resized(window),
+        .FileChanged => w.reload_from_ui(.ConfigReload, false),
+        .ScreensChanged => w.schedule_refresh(.Notification("ScreensChanged"), false),
+        .AppActivated => w.schedule_refresh(.Notification("AppActivated"), true),
+        .AppHidden => w.app_hidden(),
+        .Notification(name) => w.schedule_refresh(.Notification(name.clone()), false),
+    }
+}
+
+priv fn World.run_as(mut w: World, cause: Cause, args: common.CmdArgs) needs { Mac } {
+    w.light_session(cause, { mut w =>
+        let io = CmdIo {}
+        let _ = run_shell(mut w, .Cmd(common.Cmd { args: args.clone() }), CmdEnv {}, mut io)
+    })
+}
+
+priv fn World.reload_from_ui(mut w: World, cause: Cause, warnings_as_errors: bool) needs { Mac } {
+    w.run_as(cause, .ReloadConfig { no_gui: false, dry_run: false, warnings_as_errors })
+}
+
+/// `key` is an index into the bindings of the active mode.
+priv fn World.key_pressed(mut w: World, key: u64) needs { Mac } {
+    let mode = w.mode.clone() ?? { return }
+    let bindings = (w.config.modes.lookup(mode) ?? { return }).bindings.clone()
+    let binding = bindings.get_cloned(key) ?? { return }
+    w.outbox.push(.BindingTriggered { mode, binding: binding.notation.clone() })
+    w.light_session(.Hotkey, { mut w =>
+        let io = CmdIo {}
+        let _ = run_shell(mut w, binding.commands, CmdEnv {}, mut io)
+    })
+}
+
+priv fn World.menu_clicked(mut w: World, action: MenuAction) needs { Mac } {
+    match action {
+        .FocusWorkspace(name) => w.light_session(.MenuBar, { mut w =>
+            let ws = w.workspace_or_create(name)
+            let _ = w.focus_workspace(ws)
+        }),
+        .ReloadConfig { warnings_as_errors } => w.reload_from_ui(.MenuBar, warnings_as_errors),
+        .ToggleEnabled | .OpenConfig => {},
+    }
+}
+
+/// Without a config, the user gets a copy of the default one.
+priv fn World.open_config(w: World) needs { Mac } {
+    if w.forced_config_path.clone() is .Some(path) {
+        Mac.open_in_editor(path)
+        return
+    }
+    let fallback = config_paths(w.home, w.xdg_config_home)[0].clone()
+    match find_config(w.home, w.xdg_config_home, { p => !(Mac.read_file(p) is .Missing) }) {
+        .Found(path) => Mac.open_in_editor(path),
+        .Ambiguous(_) => Mac.open_in_editor(fallback),
+        .Missing => {
+            let _ = Mac.write_file(fallback, default_config_text())
+            Mac.open_in_editor(fallback)
+        },
+    }
+}
+
+/// With `automatically-unhide-macos-hidden-apps`, apps can't stay hidden.
+priv fn World.app_hidden(mut w: World) needs { Mac } {
+    w.light_session(.Notification("AppHidden"), { mut w =>
+        if w.config.unhide_hidden_apps { w.unhide_apps() }
+    })
+}
+
+priv fn World.unhide_apps(mut w: World) needs { Mac } {
+    let hidden = w.apps.values().filter { a => a.hidden }
+    // cmd-h hides the focused app, which gets the focus back. "Hide Others" hides several.
+    if w.live_prev_focus() is .Some(prev) && prev.window is .Some(window) {
+        if hidden.len() == 1 && hidden[0].pid == w.tree.at(window).window.pid {
+            let _ = w.focus_window(window)
+            w.native_focus(window)
+        }
+    }
+    for a in hidden { Mac.unhide_app(a.pid) }
+}
+
+/// The events since the last call, for the server to send to subscribers.
+pub fn World.take_outbox(mut w: World) -> Vec<ServerEvent> { std.mem.replace(mut w.outbox, []) }
+
+/// What a new subscriber gets at once: the current state, for the types of events that have one.
+pub fn World.initial_events(mut w: World, events: Vec<common.EventType>) -> Vec<ServerEvent> {
+    let f = w.global_focus()
+    let workspace = w.workspace_name(f.workspace)
+    let window: Option<common.WindowId> = match f.window {
+        .Some(x) => .Some(w.window_id(x)),
+        .None => .None,
+    }
+    let monitor = w.monitor_id(w.monitor_of_workspace(f.workspace)) ?? 0
+    let out: Vec<ServerEvent> = []
+    for e in events {
+        match e {
+            .FocusChanged => out.push(.FocusChanged { window, workspace: workspace.clone() }),
+            .FocusedMonitorChanged => {
+                out.push(.FocusedMonitorChanged { workspace: workspace.clone(), monitor })
+            },
+            .FocusedWorkspaceChanged => out.push(.FocusedWorkspaceChanged {
+                workspace: workspace.clone()
+                prev_workspace: workspace.clone()
+            }),
+            .ModeChanged => out.push(.ModeChanged { mode: w.mode.clone() }),
+            .WindowDetected | .BindingTriggered => {},
+        }
+    }
+    out
+}

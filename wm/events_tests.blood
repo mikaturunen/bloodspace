@@ -1,0 +1,91 @@
+namespace wm.tests
+
+const TWO_MODES: str = """
+    [mode.main.binding]
+    alt-a = 'workspace a'
+    alt-r = 'mode resize'
+    [mode.resize.binding]
+    alt-h = 'workspace wrong'
+    alt-x = 'mode main'
+    alt-a = 'workspace r'
+    """
+
+test "a hotkey runs its binding and tells the subscribers" {
+    provide { wm.FakeMac } {
+        let w = booted(TWO_MODES)
+        w.handle_event(.KeyPressed(0))
+        assert focused_workspace(mut w) == "a"
+        assert told(mut w)[0] == "alt-a in main"
+        w.handle_event(.KeyPressed(9))
+        assert told(mut w) == []
+    }
+}
+
+test "a key that waits during a mode switch runs the new mode's binding" {
+    provide { wm.FakeMac } {
+        let w = booted(TWO_MODES)
+        // alt-r and then alt-a, before the first one was handled.
+        wm.MacEvents.post(.KeyPressed(1))
+        wm.MacEvents.post(.KeyPressed(0))
+        while wm.MacEvents.next(.Some(0)) is .Some(event) { w.handle_event(event) }
+        assert w.mode == .Some("resize")
+        assert focused_workspace(mut w) == "r"
+        // alt-x leads back to `main`, which has no alt-h.
+        wm.MacEvents.post(.KeyPressed(2))
+        wm.MacEvents.post(.KeyPressed(1))
+        while wm.MacEvents.next(.Some(0)) is .Some(event) { w.handle_event(event) }
+        assert w.mode == .Some("main")
+        assert focused_workspace(mut w) == "r"
+    }
+}
+
+test "the menu focuses workspaces" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        send(mut w, .Menu(.FocusWorkspace("x")))
+        assert focused_workspace(mut w) == "x"
+    }
+}
+
+test "a changed config file is loaded" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        wm.FakeCtl.set_file("/home/.bloodspace.toml", .Some("focus-follows-mouse.enabled = true"))
+        send(mut w, .FileChanged)
+        assert w.config.focus_follows_mouse
+        wm.FakeCtl.set_file("/home/.bloodspace.toml", .Some(""))
+        send(mut w, .Menu(.ReloadConfig { warnings_as_errors: false }))
+        assert !w.config.focus_follows_mouse
+    }
+}
+
+test "the menu opens the config, and creates it if there is none" {
+    provide { wm.FakeMac } {
+        let w = booted("")
+        w.handle_event(.Menu(.OpenConfig))
+        assert wm.FakeCtl.log() == ["open /home/.bloodspace.toml"]
+        wm.FakeCtl.set_file("/home/.bloodspace.toml", .None)
+        w.handle_event(.Menu(.OpenConfig))
+        assert wm.FakeCtl.file("/home/.bloodspace.toml") == .Some(wm.default_config_text())
+        w.forced_config_path = .Some("/other.toml")
+        w.handle_event(.Menu(.OpenConfig))
+        assert wm.FakeCtl.log().contains("open /other.toml")
+    }
+}
+
+test "a new subscriber gets the current state" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        let w = booted("")
+        let all: Vec<common.EventType> = [
+            .FocusChanged
+            .FocusedMonitorChanged
+            .FocusedWorkspaceChanged
+            .ModeChanged
+            .WindowDetected
+            .BindingTriggered
+        ]
+        assert w.initial_events(all).map({ e => in_short(e) })
+            == ["focus 1 on 1", "monitor 1 with 1", "1 to 1", "mode main"]
+    }
+}

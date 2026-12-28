@@ -1,0 +1,64 @@
+/// Compares the model with the windows that macOS has. A port of `refresh` in `refresh.swift` and of
+/// `refreshAllAndGetAliveWindowIds` in `MacApp.swift`.
+namespace wm
+
+/// Removes closed windows and registers new ones. An app that doesn't answer in time keeps its
+/// windows. If it is `Cancelled`, the next call goes on with the windows that are still missing.
+pub fn World.refresh_windows(mut w: World, mode: ReadMode) needs { Mac } fails { Cancelled } {
+    // While the screen is locked, no app has windows.
+    let keep_missing = Mac.screen_is_locked()
+    let running = Mac.running_apps()
+    let apps = running.filter { a => a.policy is .Regular || w.apps.contains(a.pid) }
+    let requests: Vec<AxRequest> = apps.map { a => AxRequest.Windows { pid: a.pid, keep_missing } }
+    let replies: Vec<AxReply> = []
+    if !requests.is_empty() { replies = Mac.read(requests, mode) ?? { fail Cancelled {} } }
+
+    w.forget_ended_apps(running)
+    let seen: Vec<SeenWindow> = []
+    let silent: Set<i32> = Set.new()
+    for i in 0..apps.len() {
+        let pid = apps[i].pid
+        match replies[i] {
+            .Timeout => { let _ = silent.insert(pid) },
+            .Windows(found) => {
+                w.apps.insert(pid, apps[i].clone())
+                for x in w.sort_out_tabs(pid, found) { seen.push(x) }
+            },
+            _ => {},
+        }
+    }
+    w.remove_closed_windows(seen, silent)
+    for x in seen {
+        if w.window_or_register(x.native, mode)? is .Some(window) {
+            w.tree.edit(window, { mut n => n.window.status = x.status })
+        }
+    }
+    w.forget_unused_ids(seen)
+    w.gc_workspaces()
+}
+
+/// Updates what macOS says about the known apps, such as whether they are hidden.
+pub fn World.sync_apps(mut w: World) needs { Mac } {
+    for a in Mac.running_apps() { if w.apps.contains(a.pid) { w.apps.insert(a.pid, a.clone()) } }
+}
+
+priv fn World.forget_ended_apps(mut w: World, running: Vec<RunningApp>) {
+    for pid in w.apps.keys() {
+        if running.find_index({ a => a.pid == pid }) is .Some(_) { continue }
+        let _ = w.apps.remove(pid)
+        let _ = w.window_counts.remove(pid)
+        let _ = w.last_native_focus_of_app.remove(pid)
+        let _ = w.tabs.apps.remove(pid)
+    }
+}
+
+priv fn World.remove_closed_windows(mut w: World, seen: Vec<SeenWindow>, silent: Set<i32>)
+    needs { Mac } {
+    let alive: Set<u64> = Set.new()
+    for x in seen { let _ = alive.insert(w.window_id_of_native(x.native).raw) }
+    for id in w.windows.keys() {
+        let window = w.windows.lookup(id) ?? { continue }
+        if alive.contains(id) || silent.contains(w.tree.at(window).window.pid) { continue }
+        w.garbage_collect_window(window, false)
+    }
+}

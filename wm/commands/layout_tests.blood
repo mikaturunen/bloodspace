@@ -1,5 +1,4 @@
-/// Ported from LayoutCommandTest.swift. What happens to the next detected window is tested with
-/// the window detection.
+/// Ported from LayoutCommandTest.swift.
 namespace wm.tests
 
 /// Window 1 floats on workspace `a` and has the focus.
@@ -36,12 +35,52 @@ test "layout for next detected window doesn't touch existing windows" {
     }
 }
 
+test "layout for next detected window applies to the next detected window" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        w.test_add(w.test_root("a"), [.Window(2)])
+        w.window_detected(w.test_window(2))
+        assert floating_ids(w, "a") == [2]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "layout for next detected window is consumed only once" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        for id in 2..=3 {
+            w.test_add(w.test_root("a"), [.Window(id)])
+            w.window_detected(w.test_window(id))
+        }
+        assert floating_ids(w, "a") == [2]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(3)])
+    }
+}
+
 test "layout for next detected window, second invocation replaces the scheduled layout" {
     provide { wm.FakeMac } {
         let w = world_with([.Window(1)], 1)
         expect_silent(mut w, "layout floating --for-next-detected-window")
         expect_silent(mut w, "layout tiling --for-next-detected-window")
-        assert w.layout_for_next_window == .Some(.Tiling)
+        // It is detected as floating. The replaced `floating` would do nothing, `tiling` tiles it.
+        let floating = w.floating_container(w.workspace_or_create("a"))
+        w.window_detected(w.test_add_window(floating, wm.TestWindow { id: 2 }))
+        assert floating_ids(w, "a") == []
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "layout for next detected window is applied before and after on-window-detected callbacks" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        w.config.on_window_detected = [for_every_window("layout floating tiling")]
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        w.test_add(w.test_root("a"), [.Window(2)])
+        w.window_detected(w.test_window(2))
+        assert floating_ids(w, "a") == [2]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
     }
 }
 
