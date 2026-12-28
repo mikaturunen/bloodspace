@@ -117,7 +117,8 @@ test "focus callbacks can close the window" {
     provide { wm.FakeMac } {
         let w = world_to_detect([])
         w.config.on_focus_changed = command_shell("close; workspace b")
-        assert run_line(mut w, "run-callback on-focus-changed").code == 0
+        // As in AeroSpace, the next command still looks for the window of the environment.
+        assert run_line(mut w, "run-callback on-focus-changed") == failed(GONE.replace("2", "1"))
         assert w.window(common.WindowId { raw: 1 }) is .None && w.broken() == .None
     }
 }
