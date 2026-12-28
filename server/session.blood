@@ -45,15 +45,23 @@ priv fn run_job(mut w: wm.World, link: Link, job: Job) needs { wm.Mac } {
     }
 }
 
-priv fn run_request(mut w: wm.World, r: common.ClientRequest) -> common.ServerAnswer needs { wm.Mac } {
-    let parsed = common.parse_cmd(r.args)
+/// Swift finds texts equal however their accents are written. The config is composed already, so names
+/// from the client have to be too.
+fn run_request(mut w: wm.World, r: common.ClientRequest) -> common.ServerAnswer needs { wm.Mac } {
+    let parsed = common.parse_cmd([wm.Mac.composed(a) for a in r.args])
     if w.error_when_disabled(parsed) is .Some(message) { return answer(common.EXIT_FAIL, "", message) }
     match parsed {
         .Help(text) => answer(common.EXIT_OK, text, "")
         .Failure { message, exit_code } => answer(exit_code, "", message)
         .Cmd(cmd) => {
-            let env = wm.CmdEnv { window: r.window_id ?? .None, workspace: r.workspace.clone() ?? .None }
-            let io = wm.CmdIo { stdin: r.stdin.clone() }
+            let workspace: Option<str> = match r.workspace.clone() ?? .None {
+                .Some(name) => .Some(wm.Mac.composed(name))
+                .None => .None
+            }
+            let env = wm.CmdEnv { window: r.window_id ?? .None, workspace }
+            // `eval` may pass it on to a program. Otherwise `--stdin` reads names of workspaces.
+            let has_names = cmd.stdin == .Some(true) && !(cmd.args is .Eval)
+            let io = wm.CmdIo { stdin: if has_names { wm.Mac.composed(r.stdin) } else { r.stdin.clone() } }
             let code = w.run_request(.Cmd(cmd.clone()), env, mut io)
             let err = std.text.join(io.err, "\n")
             if r.window_id is .None || r.workspace is .None { err.push("\n\n$INCOMPLETE") }
