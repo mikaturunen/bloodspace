@@ -53,7 +53,6 @@ before anything is posted, because the project keeps changing.
 - Expected promise: "faster and smaller changes with agents". We didn't find that sentence in Blood's
   material. Checks after a one-line edit took 1.6 to 1.8 s in the main session's test and 0.35 to 1.0 s in an
   agent's. Smaller changes: not shown so far.
-- To do: compare the same small edits in Swift and Blood, if AeroSpace builds here.
 
 ## Log
 
