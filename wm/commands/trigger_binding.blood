@@ -1,7 +1,20 @@
 /// The `trigger-binding` command.
 namespace wm
 
-pub fn run_trigger_binding(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("trigger-binding: not implemented yet")
+pub fn run_trigger_binding(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo)
+    -> i32 needs { Mac } {
+    let .TriggerBinding { mode, binding } = cmd.args else {
+        return io.fail("trigger-binding: wrong arguments")
+    }
+    let commands = match w.config.modes.get_view(mode) {
+        .None => {
+            let modes = std.text.join(w.config.modes.keys(), ",")
+            return io.fail("Mode '$mode' doesn't exist. Available modes: $modes")
+        },
+        .Some(m) => match m.find_notation(binding) {
+            .None => return io.fail("Binding '$binding' is not presented in mode '$mode'"),
+            .Some(b) => b.commands.clone(),
+        },
+    }
+    run_shell(mut w, commands, env, mut io)
 }

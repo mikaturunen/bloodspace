@@ -1,7 +1,28 @@
 /// The `move-node-to-monitor` command.
 namespace wm
 
-pub fn run_move_node_to_monitor(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("move-node-to-monitor: not implemented yet")
+pub fn run_move_node_to_monitor(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .MoveNodeToMonitor { target: to, wrap_around, focus_follows_window, fail_if_noop } = cmd.args else {
+        return common.EXIT_FAIL
+    }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let current = w.monitor_of_node(window) ?? { return io.fail(not_in_tree(w.window_id(window))) }
+    match w.resolve_monitor_target(to, current, wrap_around) {
+        .Ok(screen) => {
+            let ws = w.visible_workspace(screen)
+            let place = w.entry_place(ws, to)
+            let options = MoveToWorkspace { focus_follows_window, fail_if_noop, place }
+            w.move_window_to_workspace(window, ws, options, mut io)
+        }
+        .Err(message) => io.fail(message),
+    }
+}
+
+/// A window that comes from the left or from above lands on the side where it came from.
+priv fn World.entry_place(mut w: World, ws: NodeId, to: common.MonitorTarget) -> Place {
+    let .Direction(d) = to else { return .Last }
+    let root = w.root_tiling_container(ws)
+    let along = w.tree.at(root).tiling.orientation == d.orientation()
+    if d.is_positive() && along { .At(0) } else { .Last }
 }

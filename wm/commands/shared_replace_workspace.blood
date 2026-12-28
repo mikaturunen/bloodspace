@@ -1,0 +1,13 @@
+/// For commands that take the visible workspace away from a monitor.
+namespace wm
+
+pub fn World.show_stub_workspace(mut w: World, s: Screen) {
+    let stub = w.stub_workspace(s)
+    let shown = w.set_visible_workspace(s, stub)
+    assert shown
+}
+
+priv fn forced_elsewhere(workspace: str, monitor: str) -> str {
+    let problem = "Can't move workspace '$workspace' to monitor '$monitor'"
+    "$problem. workspace-to-monitor-force-assignment doesn't allow it"
+}

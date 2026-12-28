@@ -2,6 +2,62 @@
 namespace wm
 
 pub fn run_test(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("test: not implemented yet")
+    let .Test(args) = cmd.args else { return io.fail("test: wrong arguments") }
+    match w.evaluate_test(args, cmd, env, mut io) {
+        .Some(true) => common.EXIT_OK,
+        .Some(false) => common.EXIT_FALSE,
+        .None => common.EXIT_FAIL,
+    }
+}
+
+/// `.None` after an error message.
+pub fn World.evaluate_test(
+    mut w: World,
+    args: common.TestArgs,
+    cmd: common.Cmd,
+    env: CmdEnv,
+    mut io: CmdIo,
+) -> Option<bool> needs { Mac } {
+    let target = w.resolve_target_or_report_error(cmd, env, mut io)?
+    let objects = w.objects_of_focus(target, [.Var(args.lhs)])
+    let answer: Result<bool, str> = match w.expand_format_var(args.lhs, objects[0]) {
+        .Ok(lhs) => compare_for_test(lhs, args),
+        .Err(e) => .Err(e.message_for_focus()),
+    }
+    match answer {
+        .Ok(holds) => .Some(holds),
+        .Err(message) => {
+            io.err.push(message.clone())
+            .None
+        },
+    }
+}
+
+priv fn compare_for_test(lhs: Primitive, args: common.TestArgs) -> Result<bool, str> needs { Mac } {
+    let rhs = args.rhs.clone()
+    match (lhs, args.operator) {
+        (.Bool(b), .Equals) => match rhs {
+            "true" => .Ok(b),
+            "false" => .Ok(!b),
+            _ => .Err("Can't convert String '$rhs' to Bool"),
+        },
+        (.Int(n), .Equals) => match common.parse_int(rhs) {
+            .Some(want) => .Ok(n == want),
+            .None => .Err("Can't convert String '$rhs' to Int"),
+        },
+        // Swift compares text by what it looks like, not by its bytes.
+        (.Str(s), .Equals) => .Ok(Mac.composed(s) == Mac.composed(rhs)),
+        (.Str(s), .MatchesRegex) => match common.regex_is_valid(rhs) {
+            .Ok(_) => .Ok(text_matches(s, rhs)),
+            .Err(message) => .Err(message.clone()),
+        },
+        (.Bool(_), .MatchesRegex) | (.Int(_), .MatchesRegex) => .Err(incompatible(lhs, args)),
+    }
+}
+
+priv fn incompatible(lhs: Primitive, args: common.TestArgs) -> str {
+    let name = common.format_var_name(args.lhs)
+    let kind = lhs.kind()
+    let operator = args.operator.raw()
+    "Interpolation variable: '$name' has a type of $kind. The $kind type is not compatible with '$operator' operator."
 }

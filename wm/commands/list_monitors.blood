@@ -1,7 +1,37 @@
 /// The `list-monitors` command.
 namespace wm
 
-pub fn run_list_monitors(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("list-monitors: not implemented yet")
+const MONITORS_FORMAT: str = "%{monitor-id}%{right-padding} | %{monitor-name}"
+
+pub fn run_list_monitors(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo)
+    -> i32 needs { Mac } {
+    let _ = env.window
+    let .ListMonitors { focused, mouse, output } = cmd.args else {
+        return io.fail("list-monitors: wrong arguments")
+    }
+    let screens = w.sorted_screens()
+    if focused is .Some(wanted) {
+        let ws = w.global_focus().workspace
+        screens = w.screens_showing(screens, ws, wanted)
+    }
+    if mouse is .Some(wanted) {
+        let under_mouse = w.screen_near(Mac.mouse_location())
+        let ws = w.visible_workspace(under_mouse)
+        screens = w.screens_showing(screens, ws, wanted)
+    }
+    if output.count {
+        io.out.push("${screens.len()}")
+        return common.EXIT_OK
+    }
+    let objects: Vec<FormatObject> = []
+    for s in screens { objects.push(.Monitor(s.clone())) }
+    w.print_objects(objects, output, format_or_default(output, MONITORS_FORMAT), mut io)
+}
+
+/// The screens that show `ws`, or with `wanted` false the ones that don't.
+priv fn World.screens_showing(mut w: World, screens: Vec<Screen>, ws: NodeId, wanted: bool)
+    -> Vec<Screen> {
+    let out: Vec<Screen> = []
+    for s in screens { if (w.visible_workspace(s) == ws) == wanted { out.push(s.clone()) } }
+    out
 }

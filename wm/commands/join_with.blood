@@ -1,7 +1,28 @@
 /// The `join-with` command.
 namespace wm
 
-pub fn run_join_with(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("join-with: not implemented yet")
+pub fn run_join_with(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .JoinWith { direction } = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let at = w.tree.closest_parent(window, direction, .None) ?? {
+        return io.fail("No windows in the specified direction")
+    }
+    let neighbor = w.tree.at(at.parent).children[at.neighbor_index]
+    let seen = w.tree.resolved_through_must_be_flattened(neighbor)
+    if w.tree.is_tiling(seen) { return w.deep_move_in(window, seen, direction, mut io) }
+    w.join_in_new_container(window, neighbor, direction)
+    common.EXIT_OK
+}
+
+/// Replaces `neighbor` with a container of both, which goes the other way than the one around it.
+priv fn World.join_in_new_container(
+    mut w: World, window: NodeId, neighbor: NodeId, direction: common.Direction,
+) {
+    let old = w.tree.unbind(neighbor) ?? { return }
+    let orientation = w.tree.at(old.parent).tiling.orientation.opposite()
+    let parent = w.add_container(old.parent, TilingData { orientation }, old.weight, .At(old.index))
+    let _ = w.tree.unbind(window)
+    w.bind_to(neighbor, NewBinding { parent, place: .At(0) })
+    w.bind_to(window, NewBinding { parent, place: if direction.is_positive() { .At(0) } else { .Last } })
 }

@@ -1,0 +1,149 @@
+/// Tests of the callbacks and of `run-callback`.
+namespace wm
+
+priv struct CallbackRun { code: i32, out: Vec<str>, err: Vec<str> }
+
+priv fn command_line(line: str) -> Shell<common.Cmd> {
+    match parse_shell(line, ShellRules { allow_exec_and_forget: true, allow_eval: true }) {
+        .Shell(sh) => sh.clone(),
+        _ => {
+            assert false
+            .Empty
+        },
+    }
+}
+
+priv fn when(condition: str, run: str, check_further_callbacks: bool) -> WindowDetectedCallback {
+    WindowDetectedCallback {
+        condition: .Command(command_line(condition))
+        check_further_callbacks
+        run: command_line(run)
+    }
+}
+
+priv fn when_fields(move m: WindowMatcher) -> WindowDetectedCallback {
+    WindowDetectedCallback { condition: .Fields(m), run: .Empty }
+}
+
+/// Windows 1 and 2 on workspace `a`. Window 1 has the focus.
+priv fn world_with_callbacks(callbacks: Vec<WindowDetectedCallback>) -> World needs { Mac, FakeCtl } {
+    let w = test_world()
+    let root = w.test_root("a")
+    let rect = common.Rect { x: 0.0, y: 0.0, width: 9.0, height: 9.0 }
+    let one = w.test_add_window(root, TestWindow { id: 1, rect: .Some(rect) })
+    let _ = w.test_add_window(root, TestWindow { id: 2, rect: .Some(rect) })
+    assert w.focus_window(one)
+    w.config.on_window_detected = callbacks.clone()
+    w
+}
+
+priv fn callback_line(mut w: World, line: str) -> CallbackRun needs { Mac } {
+    let io = CmdIo {}
+    let code = run_shell(mut w, command_line(line), CmdEnv {}, mut io)
+    CallbackRun { code, out: io.out.clone(), err: io.err.clone() }
+}
+
+test "the first matching callback is the last one, unless it says otherwise" {
+    provide { FakeMac } {
+        let w = world_with_callbacks([
+            when("false", "echo -- never", false), when("true", "echo -- 'a %{window-id}'", true),
+            when("true", "echo -- b; false", false), when("true", "echo -- c", false),
+        ])
+        let r = callback_line(mut w, "run-callback --window-id 2 on-window-detected")
+        assert r.code == 1 && r.out == ["a 2", "b"]
+        assert w.outbox == [.WindowDetected {
+            window: common.WindowId { raw: 2 }
+            workspace: .Some("a")
+            app_bundle_id: .Some("bobko.AeroSpace.test-app")
+            app_name: .Some("bobko.AeroSpace.test-app")
+        }]
+    }
+}
+
+test "run-callback exits with 2 if no callback ran, as AeroSpace does" {
+    provide { FakeMac } {
+        let w = world_with_callbacks([when("false", "true", false)])
+        let r = callback_line(mut w, "run-callback on-window-detected")
+        assert r.code == 2 && r.out.is_empty() && r.err.is_empty()
+    }
+}
+
+test "run-callback --for-every-window" {
+    provide { FakeMac } {
+        let w = world_with_callbacks([when("true", "echo -- '%{window-id}'", false)])
+        let r = callback_line(mut w, "run-callback --for-every-window on-window-detected")
+        assert r.code == 0 && r.out == ["1", "2"] && w.outbox.len() == 2
+        w.config.on_window_detected = []
+        assert callback_line(mut w, "run-callback --for-every-window on-window-detected").code == 2
+    }
+}
+
+test "run-callback without a window" {
+    provide { FakeMac } {
+        let w = test_world()
+        let r = callback_line(mut w, "run-callback on-window-detected")
+        assert r.code == 2 && r.err == ["No window is focused"]
+        let unknown = callback_line(mut w, "run-callback --window-id 9 on-window-detected")
+        assert unknown.code == 2 && unknown.err == ["Invalid <window-id> 9 passed to --window-id"]
+    }
+}
+
+test "run-callback for the focus" {
+    provide { FakeMac } {
+        let w = world_with_callbacks([])
+        w.config.on_focus_changed = command_line("echo -- 'focus %{window-id}'")
+        w.config.on_focused_monitor_changed = command_line("echo -- 'monitor %{monitor-id}'; false")
+        let focus = callback_line(mut w, "run-callback on-focus-changed")
+        assert focus.code == 0 && focus.out == ["focus 1"]
+        let monitor = callback_line(mut w, "run-callback on-focused-monitor-changed")
+        assert monitor.code == 1 && monitor.out == ["monitor 1"]
+        assert w.outbox == [
+            .FocusChanged { window: .Some(common.WindowId { raw: 1 }), workspace: "a" },
+            .FocusedMonitorChanged { workspace: "a", monitor: 1 },
+        ]
+    }
+}
+
+test "the focus callback on an empty workspace" {
+    provide { FakeMac } {
+        let w = test_world()
+        w.config.on_focus_changed = command_line("list-exec-env-vars")
+        let r = callback_line(mut w, "run-callback on-focus-changed")
+        let name = "setUpWorkspacesForTests"
+        assert r.out == ["BLOODSPACE_WORKSPACE=$name", "AEROSPACE_WORKSPACE=$name"]
+        assert w.outbox == [.FocusChanged { window: .None, workspace: name }]
+    }
+}
+
+test "every field of the table form has to match" {
+    provide { FakeMac } {
+        let w = world_with_callbacks([])
+        let window = w.test_window(1)
+        let app = "bobko.AeroSpace.test-app"
+        let matching: Vec<WindowMatcher> = [
+            WindowMatcher {}, WindowMatcher { app_id: .Some(app.clone()) },
+            WindowMatcher { app_name_regex: .Some("AEROSPACE") },
+            WindowMatcher { window_title_regex: .Some("^testwindow") },
+            WindowMatcher { workspace: .Some("a"), during_startup: .Some(false) },
+        ]
+        for m in matching { assert w.callback_matches(when_fields(m.clone()), window) }
+        let others: Vec<WindowMatcher> = [
+            WindowMatcher { app_id: .Some("x") }, WindowMatcher { app_name_regex: .Some("x{9}") },
+            WindowMatcher { window_title_regex: .Some("^x") }, WindowMatcher { workspace: .Some("b") },
+            WindowMatcher { during_startup: .Some(true) },
+            WindowMatcher { app_id: .Some(app.clone()), workspace: .Some("b") },
+        ]
+        for m in others { assert !w.callback_matches(when_fields(m.clone()), window) }
+        w.cause = .Startup
+        assert w.callback_matches(when_fields(WindowMatcher { during_startup: .Some(true) }), window)
+    }
+}
+
+test "a title that can't be read matches no pattern" {
+    provide { FakeMac } {
+        let w = world_with_callbacks([])
+        FakeCtl.set_hung(TEST_PID, true)
+        let any = when_fields(WindowMatcher { window_title_regex: .Some(".*") })
+        assert !w.callback_matches(any, w.test_window(1))
+    }
+}

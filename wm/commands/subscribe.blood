@@ -1,7 +1,8 @@
-/// The `subscribe` command.
+/// The `subscribe` command. The server handles it before it runs commands, because the connection
+/// stays open. Inside a config or `eval`, `parse_shell` already refuses it with this message.
 namespace wm
 
-pub fn run_subscribe(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
+pub fn run_subscribe(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
     let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("subscribe: not implemented yet")
+    io.fail("subscribe is not supported in the eval")
 }

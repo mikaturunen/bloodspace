@@ -1,7 +1,49 @@
-/// The `debug-windows` command.
+/// The `debug-windows` command. The first call starts a recording and the second one prints it.
 namespace wm
 
+const DEBUG_DISCLAIMER: str = "!!! DISCLAIMER !!!\n!!! 'debug-windows' command is not stable API. Please don't rely on the command existence and output format !!!\n!!! The only intended use case is to report bugs about incorrect windows handling !!!"
+const DEBUG_STARTED: str = "Debug windows session has started\n1. Focus the problematic window\n2. Run 'bloodspace debug-windows' once again to finish the session and get the results"
+
 pub fn run_debug_windows(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("debug-windows: not implemented yet")
+    if cmd.window_id is .Some(id) { return w.print_debug_window(id, mut io) }
+    match w.debug_windows.state {
+        .Recording => w.finish_debug_session(mut io),
+        .NotRecording => w.start_debug_session(cmd, env, mut io),
+        .Aborted => {
+            w.debug_windows = DebugWindows {}
+            io.out.push("Recording of the previous session was aborted after $DEBUG_WINDOWS_LIMIT windows has been focused\nRun the command one more time to start new debug session")
+            common.EXIT_FAIL
+        },
+    }
+}
+
+priv fn World.print_debug_window(mut w: World, id: common.WindowId, mut io: CmdIo) -> i32 needs { Mac } {
+    let window = w.window(id) ?? {
+        return io.fail("Can't find window with the specified window-id: ${id.raw}")
+    }
+    // Uninterrupted reads always answer.
+    let text = w.dump_window(window, .Uninterrupted) ?? ""
+    io.out.push("$text\n")
+    io.out.push(DEBUG_DISCLAIMER.clone())
+    common.EXIT_OK
+}
+
+priv fn World.finish_debug_session(mut w: World, mut io: CmdIo) -> i32 {
+    let session = std.mem.replace(mut w.debug_windows, DebugWindows {})
+    let texts: Vec<str> = []
+    for entry in session.log { texts.push(entry.2.clone()) }
+    io.out.push(std.text.join(texts, "\n\n"))
+    io.out.push("\n$DEBUG_DISCLAIMER\n")
+    io.out.push("Debug session finished\n")
+    common.EXIT_OK
+}
+
+priv fn World.start_debug_session(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo)
+    -> i32 needs { Mac } {
+    w.debug_windows = DebugWindows { state: .Recording }
+    io.out.push(DEBUG_STARTED.clone())
+    // The terminal that started the recording is recorded first.
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    if target.window is .Some(window) { w.record_debug_window(window, .Uninterrupted) }
+    common.EXIT_OK
 }

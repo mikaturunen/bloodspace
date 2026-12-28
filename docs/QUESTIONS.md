@@ -100,3 +100,15 @@ Format:
 - Answer: The layer `wm.ReadOnlyMac` drops the calls that upstream guards. The server wraps its macOS layer in it.
 - Based on: the `isReadOnly` checks upstream
 - Changed: nothing yet
+
+## Q15: May a command interrupt another command?
+- Asked by: 3c, 2026-12-28
+- Answer: No. Only a refresh in the background can be interrupted; it stays pending and runs again. A command always finishes and gives its answer. Only the layout after it can be cut short, because the waiting command or the pending refresh lays out the windows again. While the server is disabled no refresh runs, so there the layout always finishes.
+- Based on: `runLightSession` in `refresh.swift`, which cancels only `activeRefreshTask`; `wm/session.blood`
+- Changed: the layout while disabled, in phase 2
+
+## Q16: Who answers what in a client's request?
+- Asked by: 3c, 2026-12-28
+- Answer: `World.run_request` runs a parsed command. The server decodes the request, handles `subscribe` first, then asks `World.error_when_disabled`, and only then answers `--help` and wrong arguments. The answer goes out before the server quits.
+- Based on: `newConnection` in `server.swift`
+- Changed: nothing

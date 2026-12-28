@@ -1,7 +1,31 @@
 /// The `run-callback` command.
 namespace wm
 
+/// AeroSpace's `Int32ExitCode.succ` is 2, so that is the exit code if no callback ran.
 pub fn run_run_callback(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("run-callback: not implemented yet")
+    let .RunCallback { callback, for_every_window } = cmd.args else {
+        return io.fail("run-callback: wrong arguments")
+    }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    match callback {
+        .OnWindowDetected if for_every_window => w.detect_every_window(env, mut io),
+        .OnWindowDetected => match target.window {
+            .Some(window) => w.on_window_detected(window, env, mut io),
+            .None => io.fail(NO_WINDOW_IS_FOCUSED),
+        },
+        .OnFocusChanged => w.on_focus_changed(target, env, mut io),
+        .OnFocusedMonitorChanged => w.on_focused_monitor_changed(target, env, mut io),
+    }
+}
+
+/// Returns the exit code of the last window.
+priv fn World.detect_every_window(mut w: World, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
+    let last = common.EXIT_FAIL
+    for id in w.windows.keys() {
+        // An earlier callback can have closed it.
+        if w.window(common.WindowId { raw: id }) is .Some(window) {
+            last = w.on_window_detected(window, env, mut io)
+        }
+    }
+    last
 }

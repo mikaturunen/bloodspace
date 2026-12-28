@@ -1,0 +1,20 @@
+/// The active binding mode. A port of `activateMode_nonCancellable` in `HotkeyBinding.swift`.
+namespace wm
+
+const MAIN_MODE: str = "main"
+
+/// Registers the hotkeys of the mode, in the order of its bindings. `.None` is for the disabled
+/// server, which has no hotkeys. `on-mode-changed` runs only if the mode is another one.
+pub fn World.activate_mode(mut w: World, name: Option<str>) needs { Mac } {
+    Mac.set_hotkeys(w.hotkeys_of_mode(name))
+    let old = std.mem.replace(mut w.mode, name.clone())
+    if old == name { return }
+    w.outbox.push(.ModeChanged { mode: name.clone() })
+    let io = CmdIo {}
+    let commands = w.config.on_mode_changed.clone()
+    let _ = run_shell(mut w, commands, CmdEnv {}, mut io)
+}
+
+priv fn World.hotkeys_of_mode(w: World, name: Option<str>) -> Vec<Hotkey> {
+    if name is .Some(n) && w.config.modes.get_view(n) is .Some(mode) { mode.hotkeys() } else { [] }
+}

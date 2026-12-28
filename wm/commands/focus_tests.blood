@@ -1,0 +1,275 @@
+/// Ported from FocusCommandTest.swift, with tests for floating windows and several monitors.
+namespace wm.tests
+
+/// Tells macOS that window `id` of the test app is in native fullscreen.
+priv fn set_native_state(id: u64, state: wm.NativeState) needs { wm.FakeCtl } {
+    let at = wm.NativeWindow { pid: wm.TEST_PID, id: id.to_u32() }
+    wm.FakeCtl.put_window(wm.FakeWindow { at, state })
+}
+
+/// Runs `line` and then compares the focused window.
+priv fn assert_focus_after(mut w: wm.World, line: str, id: u64) needs { wm.Mac } {
+    let _ = run_tree_cmd(mut w, line)
+    assert w.focused_id() == .Some(id)
+}
+
+test "focus: fail if fullscreen" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        w.tree.edit(w.test_window(1), { mut n => n.window.fullscreen = true })
+        assert run_tree_cmd(mut w, "focus --fail-if-fullscreen right").code == 2
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "focus: fail if macos native fullscreen" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        set_native_state(1, .Fullscreen)
+        assert run_tree_cmd(mut w, "focus --fail-if-macos-native-fullscreen right").code == 2
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "focus: fail if fullscreen allows regular windows" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "focus --fail-if-fullscreen --fail-if-macos-native-fullscreen right")
+        assert w.focused_id() == .Some(2)
+    }
+}
+
+test "focus" {
+    provide { wm.FakeMac } {
+        let empty = wm.test_world()
+        assert empty.focused_id() == .None
+        let w = world_with([.Window(1), .Window(2), .Window(3)], 2)
+        assert w.focused_id() == .Some(2)
+    }
+}
+
+priv fn square(x: f64, y: f64) -> Option<common.Rect> {
+    .Some(common.Rect { x, y, width: 100.0, height: 100.0 })
+}
+
+test "focus over floating windows" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let floating = w.floating_container(w.workspace_or_create("a"))
+        for id in 1..=3 {
+            let at = id.to_f64() * 10.0
+            let _ = w.test_add_window(floating, wm.TestWindow { id, rect: square(at, at) })
+        }
+        assert w.focus_window(w.test_window(2))
+        assert_focus_after(mut w, "focus right", 3)
+        assert floating_ids(w, "a").len() == 3
+        assert w.broken() == .None
+    }
+}
+
+/// Tiles 1 and 2 side by side after a layout, and window 3 floating at `x`.
+priv fn world_with_floating(x: f64) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = world_with([.Window(1), .Window(2)], 1)
+    let a = w.workspace_or_create("a")
+    let laid_out = try w.layout_workspace(a)
+    assert laid_out is .Ok
+    let _ = w.test_add_window(w.floating_container(a), wm.TestWindow { id: 3, rect: square(x, 500.0) })
+    assert w.focus_window(w.test_window(1))
+    w
+}
+
+test "focus sees a floating window next to the tile under its center" {
+    provide { wm.FakeMac } {
+        // Right of the center of tile 1.
+        let w = world_with_floating(700.0)
+        assert_focus_after(mut w, "focus right", 3)
+        assert_focus_after(mut w, "focus right", 2)
+        assert_focus_after(mut w, "focus left", 3)
+        assert_focus_after(mut w, "focus left", 1)
+        assert floating_ids(w, "a") == [3]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+    provide { wm.FakeMac } {
+        // Left of the center of tile 1.
+        let w = world_with_floating(100.0)
+        assert_focus_after(mut w, "focus left", 3)
+        assert_focus_after(mut w, "focus --window-id 1", 1)
+        assert_focus_after(mut w, "focus right", 2)
+    }
+}
+
+test "focus can ignore floating windows" {
+    provide { wm.FakeMac } {
+        let w = world_with_floating(700.0)
+        assert_focus_after(mut w, "focus --ignore-floating right", 2)
+        assert floating_ids(w, "a") == [3]
+    }
+}
+
+test "focus along the container orientation" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        assert_focus_after(mut w, "focus right", 2)
+    }
+}
+
+test "focus across the container orientation" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 2)
+        assert_focus_after(mut w, "focus up", 2)
+        assert_focus_after(mut w, "focus down", 2)
+    }
+}
+
+test "focus no wrapping" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        assert_focus_after(mut w, "focus left", 1)
+    }
+}
+
+test "focus wrapping" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        let wrap = "--boundaries workspace --boundaries-action wrap-around-the-workspace"
+        assert_focus_after(mut w, "focus $wrap left", 2)
+    }
+}
+
+test "focus find mru leaf" {
+    provide { wm.FakeMac } {
+        let nested: wm.LayoutDescription =
+            .VTiles([.HTiles([.Window(2), .Window(5)]), .Window(3)])
+        let w = world_with([.Window(1), nested], 1)
+        assert_focus_after(mut w, "focus right", 3)
+
+        w.tree.mark_recent(w.test_window(2))
+        assert w.focus_window(w.test_window(1))
+        assert_focus_after(mut w, "focus right", 2)
+
+        w.tree.mark_recent(w.test_window(3))
+        w.tree.mark_recent(w.test_window(5))
+        assert w.focus_window(w.test_window(1))
+        assert_focus_after(mut w, "focus right", 2)
+    }
+}
+
+test "focus outside of the container" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .VTiles([.Window(2)])], 2)
+        assert_focus_after(mut w, "focus left", 1)
+    }
+}
+
+test "focus outside of the container 2" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .HTiles([.Window(2)])], 2)
+        assert_focus_after(mut w, "focus left", 1)
+    }
+}
+
+test "focus dfs relative" {
+    provide { wm.FakeMac } {
+        let nested: wm.LayoutDescription =
+            .VTiles([.Window(1), .HTiles([.Window(2), .Window(3)])])
+        let w = world_with([nested, .Window(4)], 1)
+        for id in 2..=4 { assert_focus_after(mut w, "focus dfs-next", id) }
+        for back in 1..=3 { assert_focus_after(mut w, "focus dfs-prev", 4 - back) }
+    }
+}
+
+test "focus skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = world_with([
+            .Window(1)
+            .Window(2)
+            .VTiles([.Window(3)])
+            .VTiles([.Window(4), .Window(5), .Window(6)])
+            .Window(7)
+        ], 1)
+        w.test_set_status(2, .Dead)
+        w.test_set_status(3, .Invisible)
+        set_parent_status(mut w, 3, .DeadOrInvisible)
+        w.test_set_status(4, .Invisible)
+        w.test_set_status(6, .Dead)
+
+        // Directional.
+        assert_focus_after(mut w, "focus right", 5)
+        assert_focus_after(mut w, "focus down", 5)
+        assert_focus_after(mut w, "focus up", 5)
+        assert_focus_after(mut w, "focus right", 7)
+        assert_focus_after(mut w, "focus left", 5)
+        assert_focus_after(mut w, "focus left", 1)
+        let wrap = "--boundaries-action wrap-around-the-workspace"
+        assert_focus_after(mut w, "focus $wrap left", 7)
+        assert_focus_after(mut w, "focus $wrap right", 1)
+
+        // DFS relative.
+        assert_focus_after(mut w, "focus dfs-next", 5)
+        assert_focus_after(mut w, "focus dfs-next", 7)
+        assert_focus_after(mut w, "focus $wrap dfs-next", 1)
+        assert_focus_after(mut w, "focus $wrap dfs-prev", 7)
+        assert_focus_after(mut w, "focus dfs-prev", 5)
+
+        // DFS index.
+        assert_focus_after(mut w, "focus --dfs-index 0", 1)
+        assert_focus_after(mut w, "focus --dfs-index 1", 5)
+        assert_focus_after(mut w, "focus --dfs-index 2", 7)
+        let r = run_tree_cmd(mut w, "focus --dfs-index 3")
+        assert r.code == 2
+        assert r.err == ["Can't find window with DFS index 3"]
+        assert w.focused_id() == .Some(7)
+
+        // --window-id still focuses tombstones.
+        assert_focus_after(mut w, "focus --window-id 2", 2)
+    }
+}
+
+test "focus dfs relative wrapping" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        let steps: Vec<(str, i32, u64)> = [
+            ("stop dfs-prev", 0, 1)
+            ("fail dfs-prev", 2, 1)
+            ("wrap-around-the-workspace dfs-prev", 0, 2)
+            ("stop dfs-next", 0, 2)
+            ("fail dfs-next", 2, 2)
+            ("wrap-around-the-workspace dfs-next", 0, 1)
+        ]
+        for step in steps {
+            assert run_tree_cmd(mut w, "focus --boundaries-action ${step.0}").code == step.1
+            assert w.focused_id() == .Some(step.2)
+        }
+    }
+}
+
+test "focus reports a window that doesn't exist" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let r = run_tree_cmd(mut w, "focus --window-id 9")
+        assert r.code == 2
+        assert r.err == ["Invalid <window-id> 9 passed to --window-id"]
+    }
+}
+
+test "focus stops, fails or wraps at the outer frame of all monitors" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        w.test_add(w.test_root("main"), [.Window(1), .Window(2)])
+        w.test_add(w.test_root("left"), [.Window(3), .Window(4)])
+        assert w.focus_window(w.test_window(1))
+        let outer = "focus --boundaries all-monitors-outer-frame --boundaries-action"
+        // The other monitor gets the focus on its most recent window, not on the closest one.
+        assert_focus_after(mut w, "$outer stop left", 4)
+        w.tree.mark_recent(w.test_window(3))
+        assert w.focus_window(w.test_window(3))
+        assert run_tree_cmd(mut w, "$outer stop left").code == 0
+        assert run_tree_cmd(mut w, "$outer fail left").code == 2
+        assert w.focused_id() == .Some(3)
+        assert_focus_after(mut w, "$outer wrap-around-the-workspace left", 4)
+        assert w.focus_window(w.test_window(3))
+        assert_focus_after(mut w, "$outer wrap-around-all-monitors left", 2)
+        assert_focus_after(mut w, "$outer wrap-around-all-monitors right", 3)
+        assert w.broken() == .None
+    }
+}

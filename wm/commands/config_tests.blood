@@ -1,0 +1,103 @@
+namespace wm.tests
+
+/// `modes` are empty except for `main`, which has alt-h if `bind` is true.
+priv fn world_with_config(modes: Vec<str>, bind: bool) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    w.config.modes = Map.new()
+    for m in modes { w.config.modes.insert(m.clone(), wm.Mode {}) }
+    if bind {
+        let parsed = wm.parse_config("[mode.main.binding]\nalt-h = 'focus left'", Map.new())
+        w.config.modes = parsed.config.modes.clone()
+    }
+    w
+}
+
+const COMPLICATED: str = "Complicated objects can be printed only with --json flag. Alternatively, you can try to inspect keys of the object with --keys flag"
+
+test "ConfigCommandTest: config path" {
+    provide { wm.FakeMac } {
+        let w = world_with_config(["main"], false)
+        w.config_path = .Some("/tmp/x.toml")
+        assert run_line(mut w, "config --config-path") == printed(["/tmp/x.toml"])
+        w.config_path = .None
+        assert run_line(mut w, "config --config-path")
+            == failed("There is no config file. Bloodspace uses its built-in default config")
+    }
+}
+
+test "ConfigCommandTest: major keys" {
+    provide { wm.FakeMac } {
+        let w = world_with_config(["main", "service"], false)
+        assert run_line(mut w, "config --major-keys")
+            == printed([".\nmode\nmode.main.binding\nmode.service.binding"])
+    }
+}
+
+test "ConfigCommandTest: all keys" {
+    provide { wm.FakeMac } {
+        let w = world_with_config([], true)
+        assert run_line(mut w, "config --all-keys")
+            == printed([".\nmode\nmode.main\nmode.main.binding\nmode.main.binding.alt-h"])
+    }
+}
+
+test "ConfigCommandTest: get root" {
+    provide { wm.FakeMac } {
+        let w = world_with_config(["main"], false)
+        assert run_line(mut w, "config --get .") == failed(COMPLICATED)
+        assert run_line(mut w, "config --get . --keys") == printed(["mode"])
+        assert run_line(mut w, "config --get . --keys --json") == printed(["[\n  \"mode\"\n]"])
+        let binding = "      \"binding\" : {\n\n      }"
+        assert run_line(mut w, "config --get . --json")
+            == printed(["{\n  \"mode\" : {\n    \"main\" : {\n$binding\n    }\n  }\n}"])
+    }
+}
+
+test "ConfigCommandTest: get mode keys sorted output" {
+    provide { wm.FakeMac } {
+        let w = world_with_config(["service", "main"], false)
+        assert run_line(mut w, "config --get mode --keys") == printed(["main\nservice"])
+    }
+}
+
+test "ConfigCommandTest: get scalar" {
+    provide { wm.FakeMac } {
+        let w = world_with_config([], true)
+        assert run_line(mut w, "config --get mode.main.binding.alt-h") == printed(["focus left"])
+        assert run_line(mut w, "config --get mode.main.binding.alt-h --json")
+            == printed(["\"focus left\""])
+    }
+}
+
+test "ConfigCommandTest: get scalar keys fails" {
+    provide { wm.FakeMac } {
+        let w = world_with_config([], true)
+        assert run_line(mut w, "config --get mode.main.binding.alt-h --keys")
+            == failed("--keys flag cannot be applied to scalar object 'string(\"focus left\")'")
+    }
+}
+
+test "ConfigCommandTest: get scalar dereference fails" {
+    provide { wm.FakeMac } {
+        let w = world_with_config([], true)
+        assert run_line(mut w, "config --get mode.main.binding.alt-h.foo")
+            == failed("Can't dereference scalar value 'focus left'")
+    }
+}
+
+test "ConfigCommandTest: get missing key fails" {
+    provide { wm.FakeMac } {
+        let w = world_with_config(["main"], false)
+        assert run_line(mut w, "config --get nonExistent")
+            == failed("No value at key token 'nonExistent'")
+    }
+}
+
+test "ConfigCommandTest: get invalid path" {
+    provide { wm.FakeMac } {
+        let w = world_with_config(["main"], false)
+        assert run_line(mut w, "config --get ''") == failed("Invalid empty key")
+        assert run_line(mut w, "config --get a..b") == failed("Invalid key 'a..b'")
+        assert run_line(mut w, "config --get a.") == failed("Invalid key 'a.'")
+    }
+}

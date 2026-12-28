@@ -1,0 +1,18 @@
+/// macOS's own fullscreen and minimised states.
+namespace wm
+
+/// False if the window is gone or its app doesn't answer.
+pub fn World.is_in_native_state(w: World, window: NodeId, state: NativeState) -> bool needs { Mac } {
+    let replies = Mac.read([.State(w.native_window(window))], .Uninterrupted) ?? { return false }
+    replies[0] == .State(state)
+}
+
+/// `--fail-if-fullscreen` and `--fail-if-macos-native-fullscreen`.
+@derive(Copy)
+pub struct FailIf { pub fullscreen: bool, pub native_fullscreen: bool }
+
+pub fn World.should_fail_because_fullscreen(w: World, window: NodeId, flags: FailIf) -> bool
+    needs { Mac } {
+    if flags.fullscreen && w.tree.at(window).window.fullscreen { return true }
+    flags.native_fullscreen && w.is_in_native_state(window, .Fullscreen)
+}

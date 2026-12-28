@@ -1,0 +1,317 @@
+/// Ported from FormatTest.swift and from the format part of ListWindowsTest.swift.
+namespace wm
+
+priv fn tokens(format: str) -> Vec<common.FormatToken> {
+    let parsed = common.parse_format(format)
+    assert parsed.is_ok()
+    match parsed { .Ok(t) => t.clone(), .Err(_) => [] }
+}
+
+/// A window on workspace `a`.
+priv fn window_object(mut w: World, id: u64, title: str) -> FormatObject needs { FakeCtl } {
+    let root = w.test_root("a")
+    .Window { node: w.test_add_window(root, TestWindow { id }), title: title.clone() }
+}
+
+priv fn two_windows(mut w: World, a: (u64, str), b: (u64, str)) -> Vec<FormatObject>
+    needs { FakeCtl } {
+    let first = window_object(mut w, a.0, a.1)
+    let second = window_object(mut w, b.0, b.1)
+    [first, second]
+}
+
+priv fn expanded(mut w: World, name: str, o: FormatObject) -> Primitive {
+    let format = tokens("%{$name}")
+    let v: common.FormatVar = match format[0] { .Var(v) => v, _ => .WindowId }
+    match w.expand_format_var(v, o) { .Ok(p) => p.clone(), .Err(e) => .Str("error: ${e.message}") }
+}
+
+test "FormatTest: aero obj kind" {
+    provide { FakeMac } {
+        let w = test_world()
+        let window = window_object(mut w, 1, "")
+        assert window.kind() == .Window
+        assert FormatObject.Workspace(w.focus_workspace_node()).kind() == .Workspace
+        assert FormatObject.App(test_app()).kind() == .App
+        assert FormatObject.Monitor(w.main_screen()).kind() == .Monitor
+    }
+}
+
+priv fn World.focus_workspace_node(mut w: World) -> NodeId { w.global_focus().workspace }
+
+test "FormatTest: titles are read only when needed" {
+    provide { FakeMac } {
+        let w = test_world()
+        let rect = common.Rect { x: 0.0, y: 0.0, width: 9.0, height: 9.0 }
+        let root = w.test_root("a")
+        let x = w.test_add_window(root, TestWindow { id: 7, rect: .Some(rect) })
+        assert w.with_titles([x], tokens("foo%{window-title}"))
+            == [.Window { node: x, title: "TestWindow(7)" }]
+        assert w.with_titles([x], tokens("%{window-id}%{newline}")) == [.Window { node: x, title: "" }]
+    }
+}
+
+test "FormatTest: format empty input" {
+    provide { FakeMac } {
+        let w = test_world()
+        assert w.format([], tokens("%{window-id}")) == .Ok([])
+        assert w.format_to_json([], tokens("%{window-id}"), true) == .Ok("[\n\n]")
+    }
+}
+
+test "FormatTest: format with newline and tab" {
+    provide { FakeMac } {
+        let w = test_world()
+        let x = window_object(mut w, 42, "")
+        assert w.format([x.clone()], tokens("%{window-id}%{tab}X%{newline}end")) == .Ok(["42\tX\nend"])
+    }
+}
+
+test "FormatTest: format multiple right padding columns" {
+    provide { FakeMac } {
+        let w = test_world()
+        let objects = two_windows(mut w, (2, "a"), (100, "bb"))
+        let format = "%{window-id}%{right-padding} | %{window-title}%{right-padding} END"
+        assert w.format(objects, tokens(format)) == .Ok(["2   | a  END", "100 | bb END"])
+    }
+}
+
+test "ListWindowsTest: format" {
+    provide { FakeMac } {
+        let w = test_world()
+        let first = two_windows(mut w, (2, "non-empty"), (10, ""))
+        assert w.format(first, tokens("%{window-title}")) == .Ok(["non-empty", ""])
+        assert w.format(first, tokens("%{window-id}%{right-padding}%{window-title}"))
+            == .Ok(["2 non-empty", "10"])
+        let second = two_windows(mut w, (3, "title1"), (11, "title2"))
+        assert w.format(second, tokens("%{window-id}%{right-padding} | %{window-title}"))
+            == .Ok(["3  | title1", "11 | title2"])
+    }
+}
+
+test "padding counts what a reader sees as one character" {
+    provide { FakeMac } {
+        let w = test_world()
+        let objects = two_windows(mut w, (1, "e\u{301}👨‍👩‍👧"), (2, "abc"))
+        assert w.format(objects, tokens("%{window-title}%{right-padding}|"))
+            == .Ok(["e\u{301}👨‍👩‍👧 |", "abc|"])
+    }
+}
+
+test "FormatTest: format failure accumulates errors" {
+    provide { FakeMac } {
+        let w = test_world()
+        let o: FormatObject = .Workspace(w.focus_workspace_node())
+        let r = w.format([o.clone()], tokens("%{window-id}%{right-padding}%{window-title}"))
+        assert r.is_err()
+        if r is .Err(errors) {
+            assert errors.len() == 2 && errors[0].unknown_variable
+            assert errors[0].message.contains("Unknown interpolation variable 'window-id'")
+            assert errors[1].message.contains("Unknown interpolation variable 'window-title'")
+        }
+    }
+}
+
+test "FormatTest: primitives" {
+    assert Primitive.Bool(true).kind() == "Bool" && Primitive.Bool(true).text() == "true"
+    assert Primitive.Bool(false).text() == "false"
+    assert Primitive.Int(-3).kind() == "Int" && Primitive.Int(-3).text() == "-3"
+    assert Primitive.Str("x").kind() == "String" && Primitive.Str("hello").text() == "hello"
+    assert json_of(.Bool(false)).pretty() == "false"
+    assert json_of(.Int(42)).pretty() == "42" && json_of(.Str("hi")).pretty() == "\"hi\""
+}
+
+test "FormatTest: expand window id and is fullscreen" {
+    provide { FakeMac } {
+        let w = test_world()
+        let o = window_object(mut w, 9, "title-x")
+        w.tree.edit(w.test_window(9), { mut n => n.window.fullscreen = true })
+        assert expanded(mut w, "window-id", o) == .Int(9)
+        assert expanded(mut w, "window-id-native", o) == .Int(9)
+        assert expanded(mut w, "window-is-fullscreen", o) == .Bool(true)
+        assert expanded(mut w, "window-title", o) == .Str("title-x")
+    }
+}
+
+test "FormatTest: expand window layout tiling" {
+    provide { FakeMac } {
+        let w = test_world()
+        let o = window_object(mut w, 1, "")
+        let root = w.test_root("a")
+        let shapes: Vec<(TilingData, str)> = [
+            (TilingData { orientation: .H, layout: .Tiles }, "h_tiles"),
+            (TilingData { orientation: .H, layout: .Accordion }, "h_accordion"),
+            (TilingData { orientation: .V, layout: .Accordion }, "v_accordion"),
+            (TilingData { orientation: .V, layout: .Tiles }, "v_tiles"),
+        ]
+        for s in shapes {
+            w.tree.edit(root, { mut n => n.tiling = s.0 })
+            assert expanded(mut w, "window-layout", o).text() == s.1
+            assert expanded(mut w, "window-parent-container-layout", o).text() == s.1
+        }
+    }
+}
+
+test "FormatTest: expand window layout outside of the tiling tree" {
+    provide { FakeMac } {
+        let w = test_world()
+        let ws = w.focus_workspace_node()
+        let floating = w.floating_container(ws)
+        let fullscreen = w.fullscreen_container(ws)
+        let hidden = w.hidden_apps_container(ws)
+        let parents: Vec<(NodeId, str)> = [
+            (floating, "floating"), (fullscreen, "macos_native_fullscreen"),
+            (hidden, "macos_native_window_of_hidden_app"),
+            (w.minimized, "macos_native_minimized"),
+            (w.popups, "NULL-WINDOW-LAYOUT"),
+        ]
+        for i in 0..parents.len() {
+            let node = w.test_add_window(parents[i].0, TestWindow { id: i + 1 })
+            let o: FormatObject = .Window { node, title: "" }
+            assert expanded(mut w, "window-layout", o).text() == parents[i].1
+        }
+    }
+}
+
+test "FormatTest: expand window to workspace and monitor" {
+    provide { FakeMac } {
+        let w = test_world()
+        let o = window_object(mut w, 1, "")
+        assert expanded(mut w, "workspace", o) == .Str("a")
+        assert expanded(mut w, "monitor-name", o) == .Str("Test Monitor 1")
+        let _ = w.tree.unbind(w.test_window(1))
+        assert expanded(mut w, "workspace", o) == .Str("NULL-WORKSPACE")
+        assert expanded(mut w, "monitor-name", o) == .Str("NULL-MONITOR")
+        assert expanded(mut w, "window-layout", o) == .Str("NULL-PARENT")
+    }
+}
+
+test "FormatTest: expand app vars" {
+    provide { FakeMac } {
+        let w = test_world()
+        let window = window_object(mut w, 1, "")
+        for o in [window.clone(), FormatObject.App(test_app())] {
+            assert expanded(mut w, "app-pid", o) == .Int(0)
+            assert expanded(mut w, "app-bundle-id", o) == .Str("bobko.AeroSpace.test-app")
+            assert expanded(mut w, "app-name", o) == .Str("bobko.AeroSpace.test-app")
+            assert expanded(mut w, "app-exec-path", o) == .Str("NULL-APP-EXEC-PATH")
+            assert expanded(mut w, "app-bundle-path", o) == .Str("NULL-APP-BUNDLE-PATH")
+        }
+    }
+}
+
+test "FormatTest: expand workspace vars" {
+    provide { FakeMac } {
+        let w = test_world()
+        let here: FormatObject = .Workspace(w.focus_workspace_node())
+        assert expanded(mut w, "workspace", here) == .Str("setUpWorkspacesForTests")
+        assert expanded(mut w, "workspace-is-focused", here) == .Bool(true)
+        assert expanded(mut w, "workspace-is-visible", here) == .Bool(true)
+        assert expanded(mut w, "workspace-root-container-layout", here) == .Str("h_tiles")
+        assert expanded(mut w, "monitor-name", here) == .Str("Test Monitor 1")
+        assert expanded(mut w, "monitor-is-main", here) == .Bool(true)
+        let other: FormatObject = .Workspace(w.workspace_or_create("other"))
+        assert expanded(mut w, "workspace-is-focused", other) == .Bool(false)
+        assert expanded(mut w, "workspace-is-visible", other) == .Bool(false)
+    }
+}
+
+test "FormatTest: expand monitor vars" {
+    provide { FakeMac } {
+        let w = test_world()
+        let o: FormatObject = .Monitor(w.main_screen())
+        assert expanded(mut w, "monitor-appkit-nsscreen-screens-id", o) == .Int(1)
+        assert expanded(mut w, "monitor-name", o) == .Str("Test Monitor 1")
+        assert expanded(mut w, "monitor-is-main", o) == .Bool(true)
+        assert expanded(mut w, "monitor-id", o) == .Int(1)
+        assert expanded(mut w, "monitor-id", .Monitor(fake_screen(9, 5000.0, 1.0)))
+            == .Str("NULL-MONITOR-ID")
+    }
+}
+
+test "FormatTest: unknown interpolation variable message" {
+    provide { FakeMac } {
+        let w = test_world()
+        let message = unknown_interpolation_variable("bogus", .Workspace(w.focus_workspace_node()))
+        assert message.starts_with("Unknown interpolation variable 'bogus'. Possible values:\n  ")
+        for name in ["  workspace\n", "  monitor-name\n", "  right-padding"] {
+            assert message.contains(name)
+        }
+    }
+}
+
+test "FormatTest: format to json" {
+    provide { FakeMac } {
+        let w = test_world()
+        let one = window_object(mut w, 1, "hello")
+        let two = window_object(mut w, 2, "")
+        w.tree.edit(w.test_window(1), { mut n => n.window.fullscreen = true })
+        assert w.format_to_json([one.clone()], tokens("%{window-title}%{window-is-fullscreen}"), true)
+            == .Ok("[\n  {\n    \"window-is-fullscreen\" : true,\n    \"window-title\" : \"hello\"\n  }\n]")
+        let both: Vec<FormatObject> = [one.clone(), two.clone()]
+        assert w.format_to_json(both, tokens("x%{window-id}  "), true)
+            == .Ok("[\n  {\n    \"window-id\" : 1\n  },\n  {\n    \"window-id\" : 2\n  }\n]")
+    }
+}
+
+test "FormatTest: format to json right padding, newline and tab" {
+    provide { FakeMac } {
+        let w = test_world()
+        let o = window_object(mut w, 8, "")
+        let padded = tokens("%{window-id}%{right-padding}")
+        assert w.format_to_json([o.clone()], padded, true) == .Ok("[\n  {\n    \"window-id\" : 8\n  }\n]")
+        assert w.format_to_json([o.clone()], padded, false)
+            == .Err("'right-padding' interpolation variable cannot be expanded")
+        assert w.format_to_json([o.clone()], tokens("%{newline}%{tab}"), true)
+            == .Ok("[\n  {\n    \"newline\" : \"\\n\",\n    \"tab\" : \"\\t\"\n  }\n]")
+    }
+}
+
+test "FormatTest: format to json fails on unknown interpolation variable" {
+    provide { FakeMac } {
+        let w = test_world()
+        let here: FormatObject = .Workspace(w.focus_workspace_node())
+        let r = w.format_to_json([here.clone(), here.clone()], tokens("%{window-id}"), true)
+        assert r.is_err()
+        if r is .Err(e) { assert e.starts_with("Unknown interpolation variable 'window-id'.") }
+    }
+}
+
+test "FormatTest: format to json overlapping keys keep last value" {
+    provide { FakeMac } {
+        let w = test_world()
+        let o = window_object(mut w, 5, "")
+        let twice = tokens("%{window-is-fullscreen} between literals %{window-is-fullscreen}")
+        assert w.format_to_json([o.clone()], twice, true)
+            == .Ok("[\n  {\n    \"window-is-fullscreen\" : false\n  }\n]")
+    }
+}
+
+const FORMAT_PIECES: Vec<str> = [
+    "%{window-id}", "%{window-title}", "%{window-layout}", "%{workspace}", "%{app-name}",
+    "%{workspace-root-container-layout}", "%{monitor-id}", "%{monitor-is-main}", "%{newline}",
+    "%{tab}", "%{right-padding}", " | ", "é", "%", "{", "}", "%{nope}",
+]
+
+test "formatting any format that parses gives a line for each object or an error" {
+    provide { FakeMac } {
+        verify.property(seed: 11, trials: 300) { mut d =>
+            let w = test_world()
+            let text: str = ""
+            for _ in 0..d.pick(8) { text.push(FORMAT_PIECES[d.pick(FORMAT_PIECES.len())]) }
+            let objects = two_windows(mut w, (1, "a"), (2, "日本"))
+            objects.push(.Workspace(w.focus_workspace_node()))
+            objects.push(.App(test_app()))
+            objects.push(.Monitor(w.main_screen()))
+            let some: Vec<FormatObject> = [objects[d.pick(objects.len())].clone(), objects[d.pick(objects.len())].clone()]
+            if common.parse_format(text) is .Ok(format) {
+                let lines = w.format(some, format)
+                let ok = match lines { .Ok(l) => l.len() == 2, .Err(e) => !e.is_empty() }
+                let json = w.format_to_json(some, format, true)
+                ok && json.is_ok() == lines.is_ok()
+            } else {
+                true
+            }
+        }
+    }
+}

@@ -165,9 +165,9 @@ void bs_unhide_app(int32_t pid) {
   }
 }
 
-void bs_terminate_app(int32_t pid) {
+bool bs_terminate_app(int32_t pid) {
   @autoreleasepool {
-    [app_of(pid) terminate];
+    return [app_of(pid) terminate];
   }
 }
 

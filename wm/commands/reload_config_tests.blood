@@ -1,0 +1,197 @@
+/// Tests of `World.load_config` and `reload-config`.
+namespace wm.tests
+
+const HOME_CONFIG: str = "/h/.bloodspace.toml"
+const GOOD_CONFIG: str = "config-version = 2\n[mode.main.binding]\nalt-h = 'focus left'\n"
+
+/// A world that loaded `text` from the home directory, or the default config if there is none.
+priv fn loaded(text: Option<str>) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    wm.FakeCtl.set_file(HOME_CONFIG, text)
+    w.load_config("/h", .None, .None, Map.new())
+    w
+}
+
+/// What the message window shows last. Each call to `show_message` is one entry in the log.
+priv fn last_message() -> str needs { wm.FakeCtl } {
+    let last = ""
+    for line in wm.FakeCtl.log() {
+        if line.starts_with("message Bloodspace Config Diagnostics: ") { last = line.clone() }
+    }
+    last.replace("message Bloodspace Config Diagnostics: ", "")
+}
+
+test "load_config reads the config and applies it" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some("start-at-login = true\nfocus-follows-mouse.enabled = true\nauto-reload-config = true\n$GOOD_CONFIG"
+            .replace("config-version = 2\n", "")))
+        assert w.config_path == .Some(HOME_CONFIG)
+        assert wm.FakeCtl.hotkeys().len() == 1
+        assert w.native_tabs_at_start == .Some(false)
+        assert w.watching_mouse
+        let log = wm.FakeCtl.log()
+        assert log.contains("start-at-login true") && log.contains("watch-mouse true")
+        assert std.text.join(log, "\n").contains(HOME_CONFIG)
+    }
+}
+
+test "without a file the default config is used" {
+    provide { wm.FakeMac } {
+        let w = loaded(.None)
+        assert w.config_path is .None && last_message() == ""
+        assert w.config.modes.contains("service") && !w.config_has_warnings
+        assert !wm.FakeCtl.hotkeys().is_empty()
+        assert run_line(mut w, "reload-config") == printed([])
+    }
+}
+
+test "load_config: a broken config starts the default one and says why" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some("a = = 1"))
+        assert w.config_path is .None && w.config.modes.contains("service")
+        assert last_message().starts_with("Failed to parse '$HOME_CONFIG'. 1 error(s). 1 warning(s)\n\n[ERROR] ")
+        // Fixing the file and reloading is enough.
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some(GOOD_CONFIG))
+        assert run_line(mut w, "reload-config") == printed([])
+        assert w.config_path == .Some(HOME_CONFIG) && last_message() == ""
+        assert !w.config.modes.contains("service")
+    }
+}
+
+test "reload-config keeps the old config if the new one is broken" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("[["))
+        wm.FakeCtl.clear_log()
+        let r = run_line(mut w, "reload-config")
+        assert r.code == 2 && r.out.len() == 1 && r.out[0].starts_with("[ERROR] ")
+        assert r.err.len() == 1 && r.err[0].starts_with("[WARNING] ")
+        assert w.config_path == .Some(HOME_CONFIG) && wm.FakeCtl.hotkeys().len() == 1
+        assert last_message() != ""
+        // Nothing but the message happened.
+        assert wm.FakeCtl.log().len() == 1
+    }
+}
+
+test "reload-config applies a config with errors that don't prevent it" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("nope = 1\nstart-at-login = true\n$GOOD_CONFIG"))
+        let r = run_line(mut w, "reload-config")
+        assert r.code == 2 && r.out.len() == 1 && r.out[0].contains("nope")
+        assert w.config.start_at_login
+    }
+}
+
+test "reload-config: a file that isn't UTF-8" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        wm.FakeCtl.set_unreadable(HOME_CONFIG)
+        assert run_line(mut w, "reload-config") == CmdResult {
+            code: 2
+            out: ["[ERROR] Can't read contents of '$HOME_CONFIG' as a utf8 string: not UTF-8"]
+        }
+    }
+}
+
+test "reload-config: two files are ambiguous" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        let other = "/h/.config/bloodspace/bloodspace.toml"
+        wm.FakeCtl.set_file(other, .Some(GOOD_CONFIG))
+        assert run_line(mut w, "reload-config") == CmdResult {
+            code: 2
+            out: ["[ERROR] Ambiguous config error. Several configs found:\n$HOME_CONFIG\n$other"]
+        }
+        assert last_message().starts_with("Failed to parse the config. 1 error(s)")
+        assert w.config_path == .Some(HOME_CONFIG)
+    }
+}
+
+test "a forced path is the only place to look" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("[["))
+        wm.FakeCtl.set_file("/x.toml", .Some(GOOD_CONFIG))
+        w.load_config("/h", .None, .Some("/x.toml"), Map.new())
+        assert w.config_path == .Some("/x.toml") && last_message() == ""
+        wm.FakeCtl.set_file("/x.toml", .None)
+        assert run_line(mut w, "reload-config") == printed([])
+        assert w.config_path is .None
+    }
+}
+
+test "the config directory of XDG_CONFIG_HOME and the config of AeroSpace" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        wm.FakeCtl.set_file("/h/.aerospace.toml", .Some(GOOD_CONFIG))
+        w.load_config("/h", .Some("/xdg"), .None, Map.new())
+        assert w.config_path == .Some("/h/.aerospace.toml")
+        wm.FakeCtl.set_file("/xdg/bloodspace/bloodspace.toml", .Some(GOOD_CONFIG))
+        assert run_line(mut w, "reload-config") == printed([])
+        assert w.config_path == .Some("/xdg/bloodspace/bloodspace.toml")
+    }
+}
+
+test "reload-config: warnings go to stderr, or are errors on request" {
+    provide { wm.FakeMac } {
+        // A config without `config-version` gives a warning.
+        let w = loaded(.Some("[mode.main.binding]\nalt-h = 'focus left'\n"))
+        assert w.config_has_warnings && last_message() == ""
+        let lenient = run_line(mut w, "reload-config")
+        assert lenient.code == 0 && lenient.out.is_empty() && lenient.err.len() == 1
+        assert lenient.err[0].starts_with("[WARNING] ")
+        let strict = run_line(mut w, "reload-config --warnings-as-errors")
+        assert strict.code == 2 && strict.err.is_empty() && strict.out == lenient.err
+        assert last_message().starts_with("Parsed '$HOME_CONFIG' with 1 warning(s). Feel free to close this window.\n\n[WARNING] ")
+    }
+}
+
+test "reload-config: --dry-run changes nothing and --no-gui shows nothing" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("start-at-login = true\n$GOOD_CONFIG"))
+        wm.FakeCtl.clear_log()
+        assert run_line(mut w, "reload-config --dry-run --no-gui") == printed([])
+        assert !w.config.start_at_login && wm.FakeCtl.log().is_empty()
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("[["))
+        assert run_line(mut w, "reload-config --no-gui").code == 2
+        assert wm.FakeCtl.log().is_empty()
+        assert run_line(mut w, "reload-config --dry-run").code == 2
+        assert last_message() != ""
+    }
+}
+
+test "reload-config stays in the mode, also when disabled" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some("$GOOD_CONFIG[mode.other.binding]\nh = 'focus left'\nj = 'focus down'\n"))
+        assert run_line(mut w, "mode other; reload-config").code == 0
+        assert w.mode == .Some("other") && wm.FakeCtl.hotkeys().len() == 2
+        assert run_line(mut w, "enable off; reload-config").code == 0
+        assert w.mode is .None && wm.FakeCtl.hotkeys().is_empty()
+    }
+}
+
+test "reload-config: the mouse is watched only while the config says so" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        assert !std.text.join(wm.FakeCtl.log(), "\n").contains("watch-mouse")
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("focus-follows-mouse.enabled = true\n$GOOD_CONFIG"))
+        wm.FakeCtl.clear_log()
+        assert run_line(mut w, "reload-config; reload-config").code == 0
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some(GOOD_CONFIG))
+        assert run_line(mut w, "reload-config").code == 0
+        let watched = wm.FakeCtl.log().filter({ line => line.starts_with("watch-mouse") })
+        assert watched == ["watch-mouse true", "watch-mouse false"]
+    }
+}
+
+test "native tabs can't change while the server runs" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("experimental-native-tabs = true\n$GOOD_CONFIG"))
+        let r = run_line(mut w, "reload-config")
+        assert r.code == 0
+        assert r.err == ["[WARNING] experimental-native-tabs: Restart Bloodspace to change it from false to true"]
+    }
+}

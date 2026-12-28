@@ -1,0 +1,104 @@
+/// Finding windows and monitors by direction or by depth-first order.
+namespace wm
+
+/// The inhabited window at the edge of `id` that `direction` points to. Across a container's
+/// orientation the most recent child counts.
+pub fn Tree.window_snapped_to(t: Tree, id: NodeId, direction: common.Direction) -> Option<NodeId> {
+    let node = id
+    while t.is_tiling(node) {
+        node = if t.at(node).tiling.orientation == direction.orientation() {
+            let children = t.inhabited_children(node)
+            if children.is_empty() { return .None }
+            if direction.is_positive() { children[children.len() - 1] } else { children[0] }
+        } else {
+            t.most_recent_inhabited_child(node)?
+        }
+    }
+    if t.is_inhabited(node) { .Some(node) } else { .None }
+}
+
+/// The window that the `focus` and `swap` commands find in `direction` without wrapping.
+pub fn Tree.window_in_direction(t: Tree, from: Neighbor, direction: common.Direction)
+    -> Option<NodeId> {
+    t.window_snapped_to(t.at(from.parent).children[from.neighbor_index], direction.opposite())
+}
+
+/// The result of one step in the depth-first order.
+@derive(Copy, Eq, Show)
+pub enum DfsStep { NotListed, Inside(NodeId), Wrapped(NodeId) }
+
+/// The inhabited tile before or after `window`. `NotListed` if `window` isn't one of the tiles.
+pub fn World.dfs_step(
+    mut w: World, ws: NodeId, window: Option<NodeId>, step: common.DfsNextPrev,
+) -> DfsStep {
+    let windows = w.tree.inhabited_windows(w.root_tiling_container(ws))
+    let from = window ?? { return .NotListed }
+    let current = windows.find_index({ x => x == from }) ?? { return .NotListed }
+    let last = windows.len() - 1
+    match step {
+        .DfsNext if current < last => .Inside(windows[current + 1]),
+        .DfsPrev if current > 0 => .Inside(windows[current - 1]),
+        .DfsNext => .Wrapped(windows[0]),
+        .DfsPrev => .Wrapped(windows[last]),
+    }
+}
+
+/// `items[index]`, or `.None` outside the list. With `wrap` the list is a ring.
+priv fn pick<T: std.Clone>(items: Vec<T>, index: i64, wrap: bool) -> Option<T> {
+    let count = items.len().to_i64()
+    if count == 0 { return .None }
+    let at = if wrap { (index % count + count) % count } else { index }
+    if at < 0 { .None } else { items.get_cloned(at.to_u64()) }
+}
+
+/// Whether two monitors are next to each other or above each other.
+priv fn relation(a: common.Rect, b: common.Rect) -> common.Orientation {
+    if a.height <= 0.0 || b.height <= 0.0 { return .H }
+    if a.y < b.max_y() && b.y < a.max_y() { .H } else { .V }
+}
+
+/// The monitors in line with `current`, and the index next to `current`, which can be outside.
+@derive(Eq, Show)
+pub struct RelativeMonitor { pub monitors: Vec<Screen>, pub index: i64 }
+
+pub fn RelativeMonitor.found(r: RelativeMonitor) -> Option<Screen> { pick(r.monitors, r.index, false) }
+
+/// `.None` if `current` isn't connected any more.
+pub fn World.find_relative_monitor(w: World, current: Screen, direction: common.Direction)
+    -> Option<RelativeMonitor> {
+    let monitors = w.sorted_screens().filter { s =>
+        s.origin() == current.origin() || relation(s.rect, current.rect) == direction.orientation()
+    }
+    let at = monitors.find_index({ s => s.origin() == current.origin() })?
+    .Some(RelativeMonitor { monitors, index: at.to_i64() + direction.focus_offset() })
+}
+
+/// The monitor that a command names, or an error message.
+pub fn World.resolve_monitor_target(
+    w: World, target: common.MonitorTarget, current: Screen, wrap_around: bool,
+) -> Result<Screen, str> {
+    let (found, problem) = match target {
+        .Direction(d) => {
+            let line = w.find_relative_monitor(current, d) ?? {
+                return .Err("Should never happen. Can't find the current monitor")
+            }
+            (pick(line.monitors, line.index, wrap_around), "No monitors in direction ${d.raw()}")
+        }
+        .Relative(step) => {
+            let at = w.monitor_id(current) ?? { return .Err("Can't find current monitor") }
+            // `monitor_id` counts from 1.
+            let index = match step { .Next => at.to_i64(), .Prev => at.to_i64() - 2 }
+            (pick(w.sorted_screens(), index, wrap_around), "Can't find target monitor")
+        }
+        .Patterns(patterns) => {
+            (w.first_matching_monitor(patterns), "None of the monitors match the pattern(s)")
+        }
+    }
+    match found { .Some(s) => .Ok(s), .None => .Err(problem) }
+}
+
+priv fn World.first_matching_monitor(w: World, patterns: Vec<common.MonitorDescription>)
+    -> Option<Screen> {
+    for p in patterns { if w.resolve_monitor(p) is .Some(s) { return .Some(s) } }
+    .None
+}

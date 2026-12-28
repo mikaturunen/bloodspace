@@ -1,0 +1,99 @@
+/// The JSON that commands print. A port of `Json.swift` and of `JSONEncoder` with the options
+/// `prettyPrinted`, `sortedKeys` and `withoutEscapingSlashes`, whose output scripts already read.
+namespace wm
+
+/// `Dict` keeps the order in which keys were added. Printing sorts them.
+@derive(Eq, Show)
+pub enum Json {
+    Null
+    Bool(bool)
+    Int(i64)
+    Str(str)
+    Array(Vec<Json>)
+    Dict(Vec<JsonField>)
+}
+
+@derive(Eq, Show)
+pub struct JsonField { pub key: str, pub value: Json }
+
+pub fn json_field(key: str, move value: Json) -> JsonField { JsonField { key: key.clone(), value } }
+
+pub fn Json.str_or_null(s: Option<str>) -> Json {
+    match s { .Some(text) => .Str(text.clone()), .None => .Null }
+}
+
+/// Reads JSON text that the macOS layer wrote. Numbers that aren't integers become text.
+pub fn Json.parse(text: str) -> Option<Json> {
+    .Some(json_from_value((try std.json.Value.parse(text)).ok()?))
+}
+
+priv fn json_from_value(v: std.json.Value) -> Json {
+    match v {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Number(_) => match v.as_i64() { .Some(n) => .Int(n), .None => .Str(v.encode()) },
+        .Str(s) => .Str(s.clone()),
+        .List { items } => {
+            let out: Vec<Json> = []
+            for i in 0..items.len() { out.push(json_from_value(items.get(i))) }
+            .Array(out)
+        },
+        .Object { keys, values } => {
+            let out: Vec<JsonField> = []
+            for i in 0..keys.len() { out.push(json_field(keys.get(i), json_from_value(values.get(i)))) }
+            .Dict(out)
+        },
+    }
+}
+
+pub fn Json.pretty(j: Json) -> str {
+    let out: str = ""
+    write_json(j, 0, mut out)
+    out
+}
+
+priv fn write_json(j: Json, depth: u64, mut out: str) {
+    match j {
+        .Null => out.push("null"),
+        .Bool(b) => out.push("$b"),
+        .Int(n) => out.push_i64(n),
+        .Str(s) => out.push(std.json.encode(s)),
+        .Array(items) => {
+            out.push("[")
+            for i in 0..items.len() {
+                start_item(i, depth + 1, mut out)
+                write_json(items[i], depth + 1, mut out)
+            }
+            end_items(items.is_empty(), depth, mut out)
+            out.push("]")
+        },
+        .Dict(fields) => {
+            let sorted = fields.clone()
+            sorted.sort_by { a, b => a.key.cmp(b.key) }
+            out.push("{")
+            for i in 0..sorted.len() {
+                start_item(i, depth + 1, mut out)
+                out.push("${std.json.encode(sorted[i].key)} : ")
+                write_json(sorted[i].value, depth + 1, mut out)
+            }
+            end_items(sorted.is_empty(), depth, mut out)
+            out.push("}")
+        },
+    }
+}
+
+priv fn start_item(index: u64, depth: u64, mut out: str) {
+    if index > 0 { out.push(",") }
+    new_line(depth, mut out)
+}
+
+/// Swift puts an empty line into an empty array or dictionary.
+priv fn end_items(empty: bool, depth: u64, mut out: str) {
+    if empty { out.push("\n") }
+    new_line(depth, mut out)
+}
+
+priv fn new_line(depth: u64, mut out: str) {
+    out.push("\n")
+    for _ in 0..depth { out.push("  ") }
+}

@@ -22,6 +22,8 @@ pub struct FakeState {
     pub frontmost: Option<i32> = .None
     /// Apps that don't answer.
     pub hung: Set<i32> = Set.new()
+    /// Apps that can't be asked to quit.
+    pub refuses_to_quit: Set<i32> = Set.new()
     pub locked: bool = false
     pub mouse: common.Point = common.Point { x: 0.0, y: 0.0 }
     pub mouse_down: bool = false
@@ -57,6 +59,7 @@ pub shareable service FakeCtl {
     fn remove_window(w: NativeWindow)
     fn set_screens(screens: Vec<Screen>)
     fn set_hung(pid: i32, on: bool)
+    fn set_refuses_to_quit(pid: i32)
     fn set_locked(on: bool)
     fn set_interrupt(on: bool)
     fn set_mouse(at: common.Point, down: bool)
@@ -201,11 +204,15 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         }
     }
     fn unhide_app(pid: i32) { st.with_mutex { mut s => s.log.push("unhide $pid") } }
-    fn terminate_app(pid: i32) {
+    fn terminate_app(pid: i32) -> bool {
         st.with_mutex { mut s =>
-            s.log.push("terminate $pid")
-            s.apps.retain { a => a.pid != pid }
-            s.windows.retain { x => x.at.pid != pid }
+            let quits = !s.refuses_to_quit.contains(pid)
+            if quits {
+                s.log.push("terminate $pid")
+                s.apps.retain { a => a.pid != pid }
+                s.windows.retain { x => x.at.pid != pid }
+            }
+            quits
         }
     }
     fn set_hotkeys(keys: Vec<Hotkey>) { st.with_mutex { mut s => s.hotkeys = keys.clone() } }
@@ -289,6 +296,9 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
     fn file(path: str) -> Option<str> { st.with_mutex { mut s => s.files.lookup(path) } }
     fn set_unreadable(path: str) {
         st.with_mutex { mut s => { let _ = s.unreadable.insert(path.clone()) } }
+    }
+    fn set_refuses_to_quit(pid: i32) {
+        st.with_mutex { mut s => { let _ = s.refuses_to_quit.insert(pid) } }
     }
     fn set_secure_input(on: bool) { st.with_mutex { mut s => s.secure_input = on } }
     fn set_window_is_at(answer: Option<bool>) { st.with_mutex { mut s => s.window_is_at = answer } }

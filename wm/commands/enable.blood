@@ -2,6 +2,32 @@
 namespace wm
 
 pub fn run_enable(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("enable: not implemented yet")
+    let _ = env.window
+    let .Enable { target, fail_if_noop } = cmd.args else {
+        return io.fail("enable: wrong arguments")
+    }
+    let enable = match target { .On => true, .Off => false, .Toggle => !w.enabled }
+    if enable == w.enabled {
+        if fail_if_noop { return common.EXIT_FAIL }
+        let state = if enable { "enabled" } else { "disabled" }
+        io.err.push("Already $state. Tip: use --fail-if-noop to exit with non-zero code")
+        return common.EXIT_OK
+    }
+    w.enabled = enable
+    if enable { w.remember_floating_sizes() }
+    w.activate_mode(if enable { .Some(MAIN_MODE.clone()) } else { .None })
+    common.EXIT_OK
+}
+
+/// The user could resize floating windows while the server was disabled.
+priv fn World.remember_floating_sizes(mut w: World) needs { Mac } {
+    let floating: Vec<NodeId> = []
+    for ws in w.all_workspaces() { floating.append_move(w.floating_windows(ws)) }
+    let rects = w.ax_rects(floating, .Uninterrupted) ?? []
+    for i in 0..rects.len() {
+        if rects[i] is .Some(r) {
+            let size = common.Size { width: r.width, height: r.height }
+            w.tree.edit(floating[i], { mut n => n.window.last_floating_size = .Some(size) })
+        }
+    }
 }

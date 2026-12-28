@@ -1,0 +1,285 @@
+/// The tests of all `list-*` commands.
+namespace wm.tests
+
+/// Each pair is a workspace and a window on it.
+priv fn world_listing(windows: Vec<(str, u64)>) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    for x in windows {
+        let root = w.test_root(x.0)
+        w.test_add(root, [.Window(x.1)])
+    }
+    w
+}
+
+/// Monitor 1 shows `setUpWorkspacesForTests` and has the focus. Monitor 2 is right of it.
+priv fn world_with_two_monitors() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world_on([wm.fake_screen(1, 0.0, 1920.0), wm.fake_screen(2, 1920.0, 800.0)])
+    // Asking for it creates it, as the layout does in the server.
+    let _ = w.visible_workspace(wm.fake_screen(2, 1920.0, 800.0))
+    w
+}
+
+test "ListWindowsTest: run focused no window" {
+    provide { wm.FakeMac } {
+        let w = world_listing([])
+        assert run_line(mut w, "list-windows --focused --format '%{window-id}'")
+            == failed("No window is focused")
+    }
+}
+
+test "ListWindowsTest: run focused happy" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("a", 2)])
+        assert w.focus_window(w.test_window(1))
+        assert run_line(mut w, "list-windows --focused --format '%{window-id}'") == printed(["1"])
+    }
+}
+
+test "ListWindowsTest: run all" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("b", 2)])
+        assert run_line(mut w, "list-windows --all --format '%{window-id}'") == printed(["1", "2"])
+    }
+}
+
+test "ListWindowsTest: run count" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("a", 2), ("b", 3)])
+        assert run_line(mut w, "list-windows --all --count") == printed(["3"])
+    }
+}
+
+test "ListWindowsTest: run all skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("a", 2), ("a", 3), ("b", 4)])
+        w.test_set_status(2, .Dead)
+        w.test_set_status(3, .Invisible)
+        w.test_set_status(4, .Invisible)
+        assert run_line(mut w, "list-windows --all --format '%{window-id}'") == printed(["1"])
+        assert run_line(mut w, "list-windows --all --count") == printed(["1"])
+    }
+}
+
+test "ListWindowsTest: run json" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 7)])
+        assert run_line(mut w, "list-windows --all --format '%{window-id}' --json")
+            == printed(["[\n  {\n    \"window-id\" : 7\n  }\n]"])
+    }
+}
+
+test "ListWindowsTest: run filter by workspace name" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("b", 2)])
+        assert run_line(mut w, "list-windows --workspace a --format '%{window-id}'") == printed(["1"])
+    }
+}
+
+test "ListWindowsTest: run filter by workspace focused and visible" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("b", 2)])
+        let ws = w.workspace_or_create("a")
+        assert w.focus_workspace(ws)
+        assert run_line(mut w, "list-windows --workspace focused --format '%{window-id}'")
+            == printed(["1"])
+        assert run_line(mut w, "list-windows --workspace visible --format '%{window-id}'")
+            == printed(["1"])
+        // Nothing is listed twice.
+        assert run_line(mut w, "list-windows --workspace visible focused a --count") == printed(["1"])
+    }
+}
+
+test "ListWindowsTest: run filter by monitor" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        assert run_line(mut w, "list-windows --monitor focused --format '%{window-id}'")
+            == printed(["1"])
+    }
+}
+
+test "ListWindowsTest: run invalid monitor" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        assert run_line(mut w, "list-windows --monitor 99 --format '%{window-id}'")
+            == failed("Invalid monitor ID: 99")
+    }
+}
+
+test "ListWindowsTest: run filter by pid" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        assert run_line(mut w, "list-windows --monitor all --pid 0 --format '%{window-id}'")
+            == printed(["1"])
+        assert run_line(mut w, "list-windows --monitor all --pid 9999 --format '%{window-id}'")
+            == printed([])
+    }
+}
+
+test "ListWindowsTest: run filter by app bundle id" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        let line = "list-windows --monitor all --format '%{window-id}' --app-bundle-id"
+        assert run_line(mut w, "$line bobko.AeroSpace.test-app") == printed(["1"])
+        assert run_line(mut w, "$line com.unknown.app") == printed([])
+    }
+}
+
+test "list-windows sorts by app and title" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("b", 1), ("a", 2), ("a", 3)])
+        let titles: Vec<str> = ["z", "b", "a"]
+        for i in 0..3 {
+            let at = wm.NativeWindow { pid: wm.TEST_PID, id: i.to_u32() + 1 }
+            wm.FakeCtl.add_window(wm.FakeWindow { at, title: titles[i].clone() })
+        }
+        let app = "bobko.AeroSpace.test-app"
+        assert run_line(mut w, "list-windows --all")
+            == printed(["3 | $app | a", "2 | $app | b", "1 | $app | z"])
+        // Titles that aren't printed aren't read either, so the order is the one of the workspaces.
+        assert run_line(mut w, "list-windows --all --format '%{window-id}'")
+            == printed(["2", "3", "1"])
+    }
+}
+
+test "list-windows prints an empty title for an app that doesn't answer" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        wm.FakeCtl.set_hung(wm.TEST_PID, true)
+        assert run_line(mut w, "list-windows --all --format '[%{window-title}]'") == printed(["[]"])
+    }
+}
+
+test "ListWorkspacesTest: run all, count and json" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("b", 2)])
+        assert run_line(mut w, "list-workspaces --all")
+            == printed(["a", "b", "setUpWorkspacesForTests"])
+        assert run_line(mut w, "list-workspaces --all --count") == printed(["3"])
+        assert run_line(mut w, "list-workspaces --focused --format '%{workspace}' --json")
+            == printed(["[\n  {\n    \"workspace\" : \"setUpWorkspacesForTests\"\n  }\n]"])
+    }
+}
+
+test "ListWorkspacesTest: run visible and invisible" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1), ("b", 2)])
+        assert run_line(mut w, "list-workspaces --monitor all --visible")
+            == printed(["setUpWorkspacesForTests"])
+        assert run_line(mut w, "list-workspaces --monitor all --visible no") == printed(["a", "b"])
+    }
+}
+
+test "ListWorkspacesTest: run empty and non empty" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        // An empty workspace lives only until the next command.
+        let _ = w.workspace_or_create("b")
+        assert run_line(mut w, "list-workspaces --monitor all --empty")
+            == printed(["b", "setUpWorkspacesForTests"])
+        assert run_line(mut w, "list-workspaces --monitor all --empty no") == printed(["a"])
+    }
+}
+
+test "ListWorkspacesTest: run focused alias" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        assert run_line(mut w, "list-workspaces --focused") == printed(["setUpWorkspacesForTests"])
+    }
+}
+
+test "ListWorkspacesTest: run monitor focused" {
+    provide { wm.FakeMac } {
+        let w = world_listing([("a", 1)])
+        assert run_line(mut w, "list-workspaces --monitor focused")
+            == printed(["a", "setUpWorkspacesForTests"])
+    }
+}
+
+test "ListWorkspacesTest: run invalid monitor" {
+    provide { wm.FakeMac } {
+        let w = world_listing([])
+        assert run_line(mut w, "list-workspaces --monitor 99") == failed("Invalid monitor ID: 99")
+        // One wrong id spoils the right ones.
+        assert run_line(mut w, "list-workspaces --monitor 1 3") == failed("Invalid monitor ID: 3")
+    }
+}
+
+test "lists of workspaces by monitor" {
+    provide { wm.FakeMac } {
+        let w = world_with_two_monitors()
+        let one = run_line(mut w, "list-workspaces --monitor 1")
+        let two = run_line(mut w, "list-workspaces --monitor 2")
+        assert one == printed(["setUpWorkspacesForTests"])
+        assert two.out.len() == 1 && two.out != one.out
+        wm.FakeCtl.set_mouse(common.Point { x: 2000.0, y: 5.0 }, false)
+        assert run_line(mut w, "list-workspaces --monitor mouse") == two
+        assert run_line(mut w, "list-workspaces --monitor focused") == one
+        assert run_line(mut w, "list-workspaces --monitor all --count") == printed(["2"])
+    }
+}
+
+test "list-monitors" {
+    provide { wm.FakeMac } {
+        let w = world_with_two_monitors()
+        assert run_line(mut w, "list-monitors")
+            == printed(["1 | Test Monitor 1", "2 | Test Monitor 2"])
+        assert run_line(mut w, "list-monitors --count") == printed(["2"])
+        assert run_line(mut w, "list-monitors --focused --format '%{monitor-id}'") == printed(["1"])
+        assert run_line(mut w, "list-monitors --focused no --format '%{monitor-id}'")
+            == printed(["2"])
+        wm.FakeCtl.set_mouse(common.Point { x: 2000.0, y: 5.0 }, false)
+        assert run_line(mut w, "list-monitors --mouse --format '%{monitor-id}'") == printed(["2"])
+        assert run_line(mut w, "list-monitors --mouse no --format '%{monitor-id}'") == printed(["1"])
+        assert run_line(mut w, "list-monitors --mouse --focused --count") == printed(["0"])
+    }
+}
+
+test "list-apps" {
+    provide { wm.FakeMac } {
+        let w = world_listing([])
+        let hidden = wm.RunningApp { pid: 12, bundle_id: .None, name: .None, hidden: true, ..wm.test_app() }
+        w.apps.insert(12, hidden.clone())
+        let app = "bobko.AeroSpace.test-app"
+        assert run_line(mut w, "list-apps")
+            == printed(["0  | $app | $app", "12 | NULL-APP-BUNDLE-ID       | NULL-APP-NAME"])
+        assert run_line(mut w, "list-apps --count") == printed(["2"])
+        assert run_line(mut w, "list-apps --macos-native-hidden --format '%{app-pid}'")
+            == printed(["12"])
+        assert run_line(mut w, "list-apps --macos-native-hidden no --format '%{app-pid}'")
+            == printed(["0"])
+        // macOS knows better than the model.
+        wm.FakeCtl.add_app(wm.RunningApp { hidden: false, ..hidden })
+        assert run_line(mut w, "list-apps --macos-native-hidden --count") == printed(["0"])
+    }
+}
+
+test "ListModesTest: list modes output" {
+    provide { wm.FakeMac } {
+        let w = world_listing([])
+        w.config.modes.insert("service", wm.Mode {})
+        w.config.modes.insert("resize", wm.Mode {})
+        assert run_line(mut w, "list-modes") == printed(["main", "resize", "service"])
+        assert run_line(mut w, "list-modes --current") == printed(["main"])
+        assert run_line(mut w, "list-modes --count") == printed(["3"])
+        let main = "  {\n    \"mode-id\" : \"main\"\n  }"
+        let others = "  {\n    \"mode-id\" : \"resize\"\n  },\n  {\n    \"mode-id\" : \"service\"\n  }"
+        assert run_line(mut w, "list-modes --json") == printed(["[\n$main,\n$others\n]"])
+        assert run_line(mut w, "list-modes --current --json") == printed(["[\n$main\n]"])
+    }
+}
+
+test "a disabled server says that the mode is main" {
+    provide { wm.FakeMac } {
+        let w = world_listing([])
+        w.mode = .None
+        assert run_line(mut w, "list-modes --current") == printed(["main"])
+    }
+}
+
+test "a format with a variable that the objects don't have" {
+    provide { wm.FakeMac } {
+        let w = world_listing([])
+        let r = run_line(mut w, "list-workspaces --all --format '%{window-id}'")
+        assert r.code == 2 && r.out.is_empty() && r.err.len() == 1
+    }
+}

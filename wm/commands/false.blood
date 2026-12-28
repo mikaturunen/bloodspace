@@ -1,7 +1,7 @@
 /// The `false` command.
 namespace wm
 
-pub fn run_false(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("false: not implemented yet")
+pub fn run_false(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let _ = (w.enabled, cmd.stdin, env.window, io.out.len())
+    common.EXIT_FALSE
 }
