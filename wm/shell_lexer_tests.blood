@@ -1,0 +1,284 @@
+/// Ported from ShellLexerTest.swift.
+namespace wm.tests
+
+priv fn lex(text: str) -> Result<Vec<wm.LexerToken>, str> {
+    match try wm.shell_tokens(text) { .Ok(t) => .Ok(t.clone()), .Err(e) => .Err(e.message.clone()) }
+}
+
+priv fn tok(line: u64, column: u64, lexeme: wm.Lexeme) -> wm.LexerToken {
+    wm.LexerToken { at: wm.Location { line, column }, lexeme: lexeme.clone() }
+}
+
+test "lexer" {
+    assert lex("echo foo") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(1, 9, .End),
+    ])
+    assert lex("echo  foo") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 7, .Word("foo")),
+        tok(1, 10, .End),
+    ])
+    assert lex("echo 'foo' &&") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(1, 12, .Op(.And)),
+        tok(1, 14, .End),
+    ])
+    assert lex("echo 'foo' \\ \n&&") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(2, 1, .Op(.And)),
+        tok(2, 3, .End),
+    ])
+    assert lex("echo 'foo'\n &&")
+        == .Err("Line 1 Column 11: Please escape newline with backslash character.")
+    assert lex("echo 'foo' \n &&")
+        == .Err("Line 1 Column 12: Please escape newline with backslash character.")
+    assert lex("echo ''") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("")),
+        tok(1, 8, .End),
+    ])
+}
+
+test "lexer: empty" {
+    assert lex("") == .Ok([
+        tok(1, 1, .End),
+    ])
+    assert lex("   ") == .Ok([
+        tok(1, 4, .End),
+    ])
+    assert lex("\t") == .Ok([
+        tok(1, 2, .End),
+    ])
+}
+
+test "lexer: leading whitespace" {
+    assert lex("  echo") == .Ok([
+        tok(1, 3, .Word("echo")),
+        tok(1, 7, .End),
+    ])
+    assert lex("\techo\tfoo") == .Ok([
+        tok(1, 2, .Word("echo")),
+        tok(1, 7, .Word("foo")),
+        tok(1, 10, .End),
+    ])
+}
+
+test "lexer: comments" {
+    assert lex("# hello") == .Ok([
+        tok(1, 8, .End),
+    ])
+    assert lex("echo # comment") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 15, .End),
+    ])
+    assert lex("echo#nospace") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 13, .End),
+    ])
+    assert lex("echo # hi\nfoo") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 10, .Newline),
+        tok(2, 1, .Word("foo")),
+        tok(2, 4, .End),
+    ])
+}
+
+test "lexer: single quotes" {
+    assert lex("echo 'hello world'") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("hello world")),
+        tok(1, 19, .End),
+    ])
+    assert lex("'foo'") == .Ok([
+        tok(1, 1, .Word("foo")),
+        tok(1, 6, .End),
+    ])
+    assert lex("echo 'a\"b'") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("a\"b")),
+        tok(1, 11, .End),
+    ])
+}
+
+test "lexer: double quotes" {
+    assert lex("echo \"hello world\"") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("hello world")),
+        tok(1, 19, .End),
+    ])
+    assert lex("\"foo\"") == .Ok([
+        tok(1, 1, .Word("foo")),
+        tok(1, 6, .End),
+    ])
+    assert lex("echo \"it's\"") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("it's")),
+        tok(1, 12, .End),
+    ])
+}
+
+test "lexer: quoted newline" {
+    assert lex("echo 'foo\nbar'") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo\nbar")),
+        tok(2, 5, .End),
+    ])
+}
+
+test "lexer: pipe and or" {
+    assert lex("echo foo | bar") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(1, 10, .Op(.Pipe)),
+        tok(1, 12, .Word("bar")),
+        tok(1, 15, .End),
+    ])
+    assert lex("echo foo || bar") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(1, 10, .Op(.Or)),
+        tok(1, 13, .Word("bar")),
+        tok(1, 16, .End),
+    ])
+    assert lex("a|b") == .Ok([
+        tok(1, 1, .Word("a")),
+        tok(1, 2, .Op(.Pipe)),
+        tok(1, 3, .Word("b")),
+        tok(1, 4, .End),
+    ])
+    assert lex("a||b") == .Ok([
+        tok(1, 1, .Word("a")),
+        tok(1, 2, .Op(.Or)),
+        tok(1, 4, .Word("b")),
+        tok(1, 5, .End),
+    ])
+    assert lex("a&&b") == .Ok([
+        tok(1, 1, .Word("a")),
+        tok(1, 2, .Op(.And)),
+        tok(1, 4, .Word("b")),
+        tok(1, 5, .End),
+    ])
+}
+
+test "lexer: semicolon" {
+    assert lex("echo a;b") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("a")),
+        tok(1, 7, .Op(.Seq)),
+        tok(1, 8, .Word("b")),
+        tok(1, 9, .End),
+    ])
+    assert lex("echo foo; echo bar") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(1, 9, .Op(.Seq)),
+        tok(1, 11, .Word("echo")),
+        tok(1, 16, .Word("bar")),
+        tok(1, 19, .End),
+    ])
+}
+
+test "lexer: parens" {
+    assert lex("(echo)") == .Ok([
+        tok(1, 1, .LeftParen),
+        tok(1, 2, .Word("echo")),
+        tok(1, 6, .RightParen),
+        tok(1, 7, .End),
+    ])
+    assert lex("( echo foo )") == .Ok([
+        tok(1, 1, .LeftParen),
+        tok(1, 3, .Word("echo")),
+        tok(1, 8, .Word("foo")),
+        tok(1, 12, .RightParen),
+        tok(1, 13, .End),
+    ])
+}
+
+test "lexer: backslash line continuation" {
+    assert lex("echo \\\n foo") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(2, 2, .Word("foo")),
+        tok(2, 5, .End),
+    ])
+    assert lex("echo \\\nfoo") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(2, 1, .Word("foo")),
+        tok(2, 4, .End),
+    ])
+    assert lex("echo \\ \nfoo") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(2, 1, .Word("foo")),
+        tok(2, 4, .End),
+    ])
+}
+
+test "lexer: multiple newlines" {
+    assert lex("\n\n\n") == .Ok([
+        tok(1, 1, .Newline),
+        tok(2, 1, .Newline),
+        tok(3, 1, .Newline),
+        tok(4, 1, .End),
+    ])
+    assert lex("echo foo\necho bar") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(1, 9, .Newline),
+        tok(2, 1, .Word("echo")),
+        tok(2, 6, .Word("bar")),
+        tok(2, 9, .End),
+    ])
+    assert lex("echo foo\n") == .Ok([
+        tok(1, 1, .Word("echo")),
+        tok(1, 6, .Word("foo")),
+        tok(1, 9, .Newline),
+        tok(2, 1, .End),
+    ])
+}
+
+test "lexer: fail unclosed quote" {
+    assert lex("echo 'foo")
+        == .Err("Line 1 Column 10: Last quote ' isn't closed.")
+    assert lex("echo \"foo")
+        == .Err("Line 1 Column 10: Last quote \" isn't closed.")
+}
+
+test "lexer: fail quote in middle of word" {
+    assert lex("echo foo'bar'")
+        == .Err("Line 1 Column 9: Please put a space in front of the quote character.")
+}
+
+test "lexer: fail missing space after closing quote" {
+    assert lex("echo 'foo'bar")
+        == .Err("Line 1 Column 11: Please put a space after closing quote.")
+}
+
+test "lexer: fail reserved char" {
+    assert lex("echo $$foo")
+        == .Err("Line 1 Column 6: Bare word '$$foo' contains reserved character: $$. Please quote the bare word if you want to use the character.")
+    assert lex("echo *")
+        == .Err("Line 1 Column 6: Bare word '*' contains reserved character: *. Please quote the bare word if you want to use the character.")
+    assert lex("echo ~")
+        == .Err("Line 1 Column 6: Bare word '~' contains reserved character: ~. Please quote the bare word if you want to use the character.")
+}
+
+test "lexer: fail backslash followed by non whitespace" {
+    assert lex("echo \\a")
+        == .Err("Line 1 Column 7: backslash can be followed only by whitespaces, newlines and comments, but it is followed by 'a'.")
+}
+
+test "lexer: fail backslash followed by comment" {
+    assert lex("echo \\#foo")
+        == .Err("Line 1 Column 6: Please put a space between backslash and a comment start")
+}
+
+test "lexer: a carriage return with a newline is white space, as in Swift" {
+    assert lex("a\r\nb") == .Ok([tok(1, 1, .Word("a")), tok(1, 3, .Word("b")), tok(1, 4, .End)])
+}
+
+test "lexer: columns count characters, not bytes" {
+    assert lex("é👨‍👩‍👧 x") == .Ok([tok(1, 1, .Word("é👨‍👩‍👧")), tok(1, 4, .Word("x")), tok(1, 5, .End)])
+}

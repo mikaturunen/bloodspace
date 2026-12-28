@@ -1,0 +1,87 @@
+/// Turns tokens into a `Shell` of word lists.
+///
+/// ```text
+/// Root = Seq? End
+/// Seq  = Or ((";" | "\n")+ Or?)*
+/// Or   = And ("||" And)*
+/// And  = Pipe ("&&" Pipe)*
+/// Pipe = "(" Seq ")" | Cmd ("|" Cmd)*
+/// Cmd  = Word+
+/// ```
+namespace wm
+
+priv struct TokenReader { tokens: Vec<LexerToken>, index: u64 = 0, depth: u64 = 0 }
+
+/// Deeper nesting is refused, so that no input can use up the stack.
+const MAX_PAREN_DEPTH: u64 = 100
+
+pub fn parse_shell_words(text: str) -> Shell<Vec<str>> fails { ShellError } {
+    let r = TokenReader { tokens: shell_tokens(text)? }
+    if peek(r) is .End { return .Empty }
+    let result = parse_seq(mut r)?
+    if !(peek(r) is .End) { fail error_here(r, "Unexpected token '${peek(r).text()}'") }
+    result
+}
+
+/// The last token is always `End` and nothing moves past it.
+priv fn peek(r: TokenReader) -> view Lexeme { r.tokens[r.index].lexeme }
+
+priv fn error_here(r: TokenReader, message: str) -> ShellError {
+    ShellError.at(r.tokens[r.index].at, message)
+}
+
+priv fn parse_seq(mut r: TokenReader) -> Shell<Vec<str>> fails { ShellError } {
+    let parts: Vec<Shell<Vec<str>>> = [parse_chain(mut r, .Or)?]
+    while peek(r) is .Newline | .Op(.Seq) {
+        let semicolon = false
+        while peek(r) is .Newline | .Op(.Seq) {
+            if peek(r) is .Op(_) { semicolon = true }
+            r.index += 1
+        }
+        if !(peek(r) is .Word(_) | .LeftParen) { break }
+        if !semicolon { fail error_here(r, "Please use explicit semicolon in place of a newline") }
+        parts.push(parse_chain(mut r, .Or)?)
+    }
+    Shell.join(.Seq, move parts)
+}
+
+/// Parses operands of `op` with the next tighter rule.
+priv fn parse_chain(mut r: TokenReader, op: ShellOp) -> Shell<Vec<str>> fails { ShellError } {
+    let parts: Vec<Shell<Vec<str>>> = [parse_operand(mut r, op)?]
+    while peek(r) == Lexeme.Op(op) {
+        r.index += 1
+        parts.push(parse_operand(mut r, op)?)
+    }
+    Shell.join(op, move parts)
+}
+
+priv fn parse_operand(mut r: TokenReader, op: ShellOp) -> Shell<Vec<str>> fails { ShellError } {
+    match op {
+        .Seq | .Or => parse_chain(mut r, .And)?,
+        .And => if peek(r) is .LeftParen { parse_group(mut r)? } else { parse_chain(mut r, .Pipe)? },
+        .Pipe => .Cmd(parse_words(mut r)?),
+    }
+}
+
+priv fn parse_group(mut r: TokenReader) -> Shell<Vec<str>> fails { ShellError } {
+    if r.depth == MAX_PAREN_DEPTH { fail error_here(r, "Too many nested parentheses") }
+    r.index += 1
+    r.depth += 1
+    let result = parse_seq(mut r)?
+    r.depth -= 1
+    if !(peek(r) is .RightParen) { fail error_here(r, "Expected ')'. Got: '${peek(r).text()}'") }
+    r.index += 1
+    result
+}
+
+priv fn parse_words(mut r: TokenReader) -> Vec<str> fails { ShellError } {
+    let words: Vec<str> = []
+    while peek(r) is .Word(w) {
+        words.push(w.clone())
+        r.index += 1
+    }
+    if words.is_empty() {
+        fail error_here(r, "Expected at least one word. Got: ${peek(r).text()}")
+    }
+    words
+}
