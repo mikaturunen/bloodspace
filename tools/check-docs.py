@@ -5,7 +5,8 @@ Usage: tools/check-docs.py [--self-test] [DOCUMENT]...   (default: the documents
 
 It reads the text in backticks, code blocks and links:
 - a path such as `wm/tree.blood` has to exist
-- a name such as `World.refresh`, `bs_post` or `run_core` has to be defined in the sources
+- a name such as `World.refresh`, `bs_core` or `run_core` has to be defined in the sources
+- a name of macOS such as `NSStatusItem` has to be used in the packages that talk to macOS
 - a name followed by "in" or a parenthesis and a path has to be defined in that file. The same holds
   for the names and paths in one table row or one line of a code block
 - a link needs its file and its heading. This one holds for every document in docs/
@@ -29,11 +30,12 @@ NAME = re.compile(r"\.?_?[A-Za-z]\w*(?:\.\w+)*(?:\(\))?")
 NAME_IN_CODE_BLOCK = re.compile(r"\bbs_\w+|\b(?:[a-z_]+\.)?[A-Z]\w+\.[a-z]\w*")
 SPAN = re.compile(r"`([^`]+)`")
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
-# Names of macOS. They only have to appear in the Objective-C code.
+# Names of macOS. They only have to appear in the code of the packages that talk to it.
 APPLE = re.compile(r"_?(?:NS|CF|AX|CG|SM|IO|kAX)[A-Z]\w+|application[A-Z]\w+|Register\w+")
+MACOS_PACKAGES = ("mac/", "app/", "login_item/")
 
 MODIFIERS = r"(?:(?:pub|priv|shareable|linear|extern) )*"
-DEFINITION = re.compile(rf"^(\s*){MODIFIERS}(fn|struct|enum|service|layer|const) ([\w.]+)")
+DEFINITION = re.compile(rf"^(\s*){MODIFIERS}(fn|struct|enum|service|layer|bundle|const) ([\w.]+)")
 
 
 def sources():
@@ -53,6 +55,9 @@ def members(kind, text):
 
 
 def read_blood(path, text, define):
+    # What macOS calls by its C name.
+    for name in re.findall(r'^@export\("(\w+)"\)', text, re.M):
+        define(name)
     lines = text.split("\n")
     package = path.split("/")[0]
     owner = None
@@ -81,19 +86,6 @@ def read_blood(path, text, define):
                 define(f"{name}.{member}")
 
 
-def read_objective_c(path, text, define):
-    for name in re.findall(r"^(?![#/@\s]|typedef|extern)[^\n;={}]*?\b(\w+)\([^;{}]*\)\s*\{", text, re.M):
-        define(name)
-    for name in re.findall(r"^@(?:interface|implementation) (\w+)|^- \([^)]*\)(\w+)", text, re.M):
-        define(name[0] or name[1])
-    # Also what Blood exports to C.
-    for name in re.findall(r"^#define (\w+)|^extern .*?(\w+)\(", text, re.M):
-        define(name[0] or name[1])
-    if path.endswith(".h"):
-        for name in re.findall(r"\b(bs_\w+)\(|\b(BS_\w+)\b", text):
-            define(name[0] or name[1])
-
-
 class Sources:
     def __init__(self, files):
         self.files = set(files)
@@ -101,11 +93,10 @@ class Sources:
         self.names = defaultdict(set)
         self.code = {}
         for f in files:
-            if not re.search(r"\.(blood|m|h)$", f) or f.startswith("."):
+            if not f.endswith(".blood") or f.startswith("."):
                 continue
             self.code[f] = text = (ROOT / f).read_text()
-            read = read_blood if f.endswith(".blood") else read_objective_c
-            read(f, text, lambda name, f=f: self.names[name].add(f))
+            read_blood(f, text, lambda name, f=f: self.names[name].add(f))
 
     def has_path(self, path):
         path = path.rstrip("/")
@@ -123,8 +114,10 @@ class Sources:
         # A case of an enum, such as `Quit` of `MacEvent`.
         return self.files_of("." + name)
 
-    def mentions(self, word, suffix):
-        return any(re.search(rf"\b{re.escape(word)}\b", t) for f, t in self.code.items() if f.endswith(suffix))
+    def mentions(self, word, packages=("",)):
+        """Whether the code of `packages` has the word outside of comments. The default is all code."""
+        word = re.compile(rf"^(?:(?!\s//|^//).)*\b{re.escape(word)}\b", re.M)
+        return any(word.search(t) for f, t in self.code.items() if f.startswith(packages))
 
 
 def is_code_name(text):
@@ -139,10 +132,10 @@ def problem_with_name(src, name):
     if name.startswith(".") and any(f.endswith(name) for f in src.files):
         return None
     if APPLE.fullmatch(name):
-        return None if src.mentions(name, (".m", ".h")) else f"macOS's `{name}` isn't used in the Objective-C code"
+        return None if src.mentions(name, MACOS_PACKAGES) else f"macOS's `{name}` isn't used in {', '.join(MACOS_PACKAGES)}"
     # Environment variables, keys of the config and keys in JSON. They are text in the code.
     if re.fullmatch(r"[A-Z][A-Z_]+|[a-z]+(\.[a-z]+)+|[a-z]+([A-Z][a-z]+)+", name):
-        if src.mentions(name, ".blood"):
+        if src.mentions(name):
             return None
     return f"`{name}` isn't defined anywhere"
 
@@ -271,13 +264,16 @@ def self_test(src):
         ("a path", "See `wm/no_such_file.blood`.", "doesn't exist"),
         ("a path in a code block", "```\nwm/no_such_file.blood\n```", "doesn't exist"),
         ("a function", "`World.no_such_function` does it", "isn't defined"),
-        ("a C function in a code block", "```\nbs_no_such_function\n```", "isn't defined"),
+        ("an exported function in a code block", "```\nbs_no_such_function\n```", "isn't defined"),
         ("a function in another file", "`World.light_session` in `wm/tree.blood`", "is defined in wm/session.blood"),
         ("a function on the line before its file", "`World.light_session`\nin `wm/tree.blood`", "is defined in wm/session.blood"),
         ("a function in a table", "| `World.light_session` | `wm/tree.blood` |", "is defined in wm/session.blood"),
+        ("a name of macOS", "`NSNoSuchClass`", "isn't used in"),
+        ("a name of macOS that only another package has", "`AXSystemDialog`", "isn't used in"),
+        ("a file of another language", "`mac/shim.h`", "doesn't exist"),
         ("a link", "[x](NO_SUCH_FILE.md)", "leads to no file"),
         ("a heading", "[x](CHECKS.md#no-such-heading)", "leads to no heading"),
-        ("correct text", "`World.light_session` in `wm/session.blood`, `Mac.read`, `bs_post`, `focus`, [x](CHECKS.md#setup)", None),
+        ("correct text", "`World.light_session` in `wm/session.blood`, `Mac.read`, `bs_core`, `NSScreen`, `focus`, [x](CHECKS.md#setup)", None),
     ]
     failed = 0
     for name, text, expected in cases:
