@@ -1,0 +1,254 @@
+// Draws docs/hero.gif, the picture at the top of the README: blood behind three tiled windows, while the
+// frame of the active one goes around. The loop has no seam. After a change, run
+//
+//     blood run --release tools/hero.blood -- docs/hero.gif
+
+const WIDE: u64 = 240
+const HIGH: u64 = 80
+/// The size of one pixel of the picture in the file.
+const SCALE: u64 = 4
+const FRAMES: u64 = 96
+/// Hundredths of a second.
+const DELAY: u8 = 7
+const TAU: f64 = 6.283185307179586
+
+// The palette. The last color is transparent: the pixel stays as it was in the frame before.
+const GAP: u8 = 0
+const GLASS: u8 = 1
+const CRIMSON: u8 = 4
+const BONE: u8 = 6
+const SAME: u8 = 7
+const PALETTE: [u8; 24] = [
+    5, 2, 3, 22, 8, 12, 66, 10, 20, 128, 12, 30, 200, 16, 46, 255, 74, 88, 248, 234, 226, 0, 0, 0,
+]
+
+@derive(Copy)
+struct Tile { x: u64, y: u64, wide: u64, high: u64 }
+
+/// A master window and a stack.
+const TILES: [Tile; 3] = [
+    Tile { x: 3, y: 3, wide: 152, high: 74 }
+    Tile { x: 158, y: 3, wide: 79, high: 36 }
+    Tile { x: 158, y: 42, wide: 79, high: 35 }
+]
+
+/// The path of a drop. Whole numbers of turns per loop make it end where it began.
+@derive(Copy)
+struct Drop { x: f64, y: f64, far_x: f64, far_y: f64, turns_x: f64, turns_y: f64, phase: f64, radius: f64 }
+
+const DROPS: [Drop; 9] = [
+    Drop { x: 60.0, y: 40.0, far_x: 48.0, far_y: 22.0, turns_x: 1.0, turns_y: 1.0, phase: 0.0, radius: 15.0 }
+    Drop { x: 100.0, y: 36.0, far_x: 60.0, far_y: 26.0, turns_x: 1.0, turns_y: 2.0, phase: 1.3, radius: 11.0 }
+    Drop { x: 130.0, y: 46.0, far_x: 70.0, far_y: 20.0, turns_x: 1.0, turns_y: 1.0, phase: 2.9, radius: 13.0 }
+    Drop { x: 190.0, y: 40.0, far_x: 34.0, far_y: 26.0, turns_x: 1.0, turns_y: 1.0, phase: 4.2, radius: 14.0 }
+    Drop { x: 205.0, y: 30.0, far_x: 24.0, far_y: 30.0, turns_x: 2.0, turns_y: 1.0, phase: 0.8, radius: 8.0 }
+    Drop { x: 30.0, y: 50.0, far_x: 22.0, far_y: 26.0, turns_x: 1.0, turns_y: 2.0, phase: 3.6, radius: 8.0 }
+    Drop { x: 120.0, y: 40.0, far_x: 104.0, far_y: 30.0, turns_x: 1.0, turns_y: 1.0, phase: 5.4, radius: 7.0 }
+    Drop { x: 80.0, y: 62.0, far_x: 50.0, far_y: 14.0, turns_x: 2.0, turns_y: 1.0, phase: 2.1, radius: 6.0 }
+    Drop { x: 165.0, y: 60.0, far_x: 40.0, far_y: 16.0, turns_x: 1.0, turns_y: 2.0, phase: 0.4, radius: 9.0 }
+]
+
+/// The letters of the name, five bits for each of seven rows.
+const LETTERS: [[u8; 7]; 10] = [
+    [30, 17, 17, 30, 17, 17, 30],
+    [16, 16, 16, 16, 16, 16, 31],
+    [14, 17, 17, 17, 17, 17, 14],
+    [14, 17, 17, 17, 17, 17, 14],
+    [30, 17, 17, 17, 17, 17, 30],
+    [15, 16, 16, 14, 1, 1, 30],
+    [30, 17, 17, 30, 16, 16, 16],
+    [14, 17, 17, 31, 17, 17, 17],
+    [14, 17, 16, 16, 16, 17, 14],
+    [31, 16, 16, 30, 16, 16, 31],
+]
+const NAME_X: u64 = 20
+const NAME_Y: u64 = 33
+
+/// Ordered dithering, which gives the picture its texture.
+const BAYER: [f64; 16] = [
+    0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+]
+
+fn is_ink(x: u64, y: u64) -> bool {
+    if x < NAME_X || y < NAME_Y { return false }
+    let column = (x - NAME_X) / 2
+    let row = (y - NAME_Y) / 2
+    if row >= 7 || column / 6 >= 10 || column % 6 == 5 { return false }
+    (LETTERS[column / 6][row].to_u32() >> (4 - column % 6).to_u32()) & 1 == 1
+}
+
+fn touches_ink(x: u64, y: u64) -> bool {
+    for dy in 0..3u64 { for dx in 0..3u64 { if is_ink(x + dx - 1, y + dy - 1) { return true } } }
+    false
+}
+
+/// From the dark of the window (1) to the highlight on the blood (5).
+fn blood(x: f64, y: f64, drops: Vec<(f64, f64, f64)>) -> f64 {
+    let sum = 0.0
+    let slope_x = 0.0
+    let slope_y = 0.0
+    for d in drops {
+        let dx = x - d.0
+        let dy = y - d.1
+        let square = dx * dx + dy * dy + 0.5
+        let part = d.2 * d.2 / square
+        sum += part
+        slope_x += part * dx / square
+        slope_y += part * dy / square
+    }
+    // The glow around it.
+    if sum < 1.0 { return 1.0 + std.f64.max(0.0, (sum - 0.62) * 2.2) }
+    // A round edge in the light from the upper left.
+    let depth = std.f64.min(1.0, (sum - 1.0) / 1.6)
+    let steep = (slope_x * slope_x + slope_y * slope_y).sqrt() + 0.0001
+    let light = 0.0 - (slope_x + slope_y * 1.4) / steep / 1.72
+    std.f64.max(2.2, std.f64.min(5.0, 3.5 + light * (1.0 - depth) * 1.7 + depth * 0.45))
+}
+
+fn draw(frame: u64) -> Vec<u8> {
+    let turn = TAU * frame.to_f64() / FRAMES.to_f64()
+    let drops: Vec<(f64, f64, f64)> = [
+        (d.x + d.far_x * std.f64.cos(turn * d.turns_x + d.phase), d.y + d.far_y * std.f64.sin(turn * d.turns_y + d.phase * 1.7), d.radius * 1.2)
+        for d in DROPS
+    ]
+    let active = frame * 3 / FRAMES
+    let out: Vec<u8> = Vec.filled<u8>(WIDE * HIGH, GAP)
+    for i in 0..TILES.len() {
+        let t = TILES[i]
+        for y in t.y..t.y + t.high {
+            for x in t.x..t.x + t.wide {
+                let at_x = x == t.x || x + 1 == t.x + t.wide
+                let at_y = y == t.y || y + 1 == t.y + t.high
+                // The corner stays open, so that it looks round.
+                if at_x && at_y { continue }
+                out[y * WIDE + x] = if at_x || at_y {
+                    if i == active { CRIMSON } else { GLASS + 1 }
+                } else if is_ink(x, y) {
+                    BONE
+                } else if touches_ink(x, y) {
+                    GAP
+                } else {
+                    let shade = blood(x.to_f64(), y.to_f64(), drops)
+                    (shade + (BAYER[y % 4 * 4 + x % 4] + 0.5) / 16.0).floor().to_i64().to_u8()
+                }
+            }
+        }
+    }
+    for i in 0..out.len() { if out[i] > 5 && out[i] != BONE { out[i] = 5 } }
+    out
+}
+
+// ---- GIF ----
+
+struct Bits { bytes: Vec<u8> = [], value: u32 = 0, count: u32 = 0 }
+
+fn Bits.put(mut b: Bits, code: u32, size: u32) {
+    b.value = b.value | (code << b.count)
+    b.count += size
+    while b.count >= 8 {
+        b.bytes.push((b.value & 0xff).to_u8())
+        b.value = b.value >> 8
+        b.count -= 8
+    }
+}
+
+const CLEAR: u32 = 8
+const END: u32 = 9
+const NONE: u32 = 0xffff
+
+/// LZW as in GIF, for eight colors.
+fn packed(pixels: Vec<u8>) -> Vec<u8> {
+    let bits = Bits {}
+    let table: Vec<u32> = Vec.filled<u32>(4096 * 8, NONE)
+    let next: u32 = END + 1
+    let size: u32 = 4
+    bits.put(CLEAR, size)
+    let code = pixels[0].to_u32()
+    for i in 1..pixels.len() {
+        let at = (code * 8 + pixels[i].to_u32()).to_u64()
+        if table[at] != NONE {
+            code = table[at]
+            continue
+        }
+        bits.put(code, size)
+        code = pixels[i].to_u32()
+        if next < 4096 {
+            table[at] = next
+            if next == 1 << size { size += 1 }
+            next += 1
+        } else {
+            bits.put(CLEAR, size)
+            table = Vec.filled<u32>(4096 * 8, NONE)
+            next = END + 1
+            size = 4
+        }
+    }
+    bits.put(code, size)
+    bits.put(END, size)
+    if bits.count > 0 { bits.put(0, 8 - bits.count) }
+    bits.bytes.clone()
+}
+
+fn put_number(mut out: Vec<u8>, n: u64) {
+    out.push((n & 0xff).to_u8())
+    out.push((n >> 8).to_u8())
+}
+
+fn put_all(mut out: Vec<u8>, bytes: [u8]) { for b in bytes { out.push(b) } }
+
+fn put_frame(mut out: Vec<u8>, pixels: Vec<u8>) {
+    // Shown for DELAY, then kept, with SAME as the transparent color.
+    put_all(mut out, [0x21, 0xf9, 4, 5, DELAY, 0, SAME, 0, 0x2c, 0, 0, 0, 0])
+    put_number(mut out, WIDE * SCALE)
+    put_number(mut out, HIGH * SCALE)
+    out.push(0)
+    let large: Vec<u8> = []
+    for y in 0..HIGH * SCALE {
+        for x in 0..WIDE * SCALE { large.push(pixels[y / SCALE * WIDE + x / SCALE]) }
+    }
+    out.push(3)
+    let data = packed(large)
+    let from_: u64 = 0
+    while from_ < data.len() {
+        let to = std.num.min(from_ + 255, data.len())
+        out.push((to - from_).to_u8())
+        for i in from_..to { out.push(data[i]) }
+        from_ = to
+    }
+    out.push(0)
+}
+
+fn gif() -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("GIF89a")
+    put_number(mut out, WIDE * SCALE)
+    put_number(mut out, HIGH * SCALE)
+    // A palette of 8 colors.
+    put_all(mut out, [0xf2, 0, 0])
+    for b in PALETTE { out.push(b) }
+    // Forever.
+    put_all(mut out, [0x21, 0xff, 11])
+    put_all(mut out, std.bytes.of_str("NETSCAPE2.0"))
+    put_all(mut out, [3, 1, 0, 0, 0])
+    let before: Vec<u8> = Vec.filled<u8>(WIDE * HIGH, SAME)
+    for frame in 0..FRAMES {
+        let now = draw(frame)
+        let changed: Vec<u8> = Vec.with_capacity<u8>(now.len())
+        for i in 0..now.len() { changed.push(if now[i] == before[i] { SAME } else { now[i] }) }
+        put_frame(mut out, changed)
+        before = now.clone()
+    }
+    out.push(0x3b)
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("Usage: blood run --release tools/hero.blood -- FILE.gif")
+            return 2
+        }
+        std.sys.Fs.write(args[0], gif()) catch { _ => return 1 }
+    }
+    0
+}
