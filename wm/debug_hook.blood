@@ -1,0 +1,141 @@
+/// Records windows for `debug-windows`. A port of `debugWindowsIfRecording` and
+/// `dumpWindowDebugInfo` in `DebugWindowsCommand.swift`.
+namespace wm
+
+const DEBUG_WINDOWS_LIMIT: u64 = 10
+
+/// Call it for each window that gets the focus. Does nothing unless `debug-windows` is recording.
+pub fn World.debug_window_seen(mut w: World, window: NodeId) needs { Mac } {
+    w.record_debug_window(window, .Cancellable)
+}
+
+/// Too many windows abort the recording. The window that was too much is still recorded, as in
+/// AeroSpace.
+pub fn World.record_debug_window(mut w: World, window: NodeId, mode: ReadMode) needs { Mac } {
+    if w.debug_windows.state != .Recording { return }
+    if w.debug_windows.log.len() > DEBUG_WINDOWS_LIMIT {
+        w.debug_windows = DebugWindows { state: .Aborted }
+    }
+    let id = w.window_id(window)
+    let native = w.native_window(window).id
+    for entry in w.debug_windows.log { if entry.0 == id && entry.1 == native { return } }
+    let text = w.dump_window(window, mode) ?? { return }
+    w.debug_windows.log.push((id, native, text))
+}
+
+/// JSON about the window, each line with the app and the window in front. `.None` if a command, a
+/// hotkey or quit interrupted the read.
+pub fn World.dump_window(mut w: World, window: NodeId, mode: ReadMode) -> Option<str> needs { Mac } {
+    let at = w.native_window(window)
+    let replies = Mac.read([.DumpWindow(at), .Level(at), .DumpApp { pid: at.pid }, .Snapshot(at)], mode)?
+    let fields = dumped_fields(replies[0])
+    fields.append_move(w.model_fields(window))
+    fields.push(json_field("Aero.AXApp", .Dict(dumped_fields(replies[2]))))
+    let level: Option<i64> = match replies[1] { .Level(n) => .Some(n), _ => .None }
+    fields.push(json_field("Aero.windowLevel", level_json(level)))
+    let app = w.app_or_unknown(window)
+    fields.append_move(window_type_fields(replies[3], app, level))
+    let id = w.window_id(window)
+    fields.push(json_field("Aero.on-window-detected", w.matching_callbacks(window)))
+    let owner = app.bundle_id.unwrap_or("nil-bundle-id")
+    .Some(common.prepend_lines(Json.Dict(fields).pretty(), "$owner.${id.raw} ||| "))
+}
+
+/// What the accessibility API says. Nothing if the app doesn't answer.
+priv fn dumped_fields(reply: AxReply) -> Vec<JsonField> {
+    match reply {
+        .Dump(text) => match Json.parse(text) { .Some(.Dict(fields)) => fields.clone(), _ => [] },
+        _ => [],
+    }
+}
+
+priv fn World.model_fields(w: World, window: NodeId) -> Vec<JsonField> needs { Mac } {
+    let app = w.app_or_unknown(window)
+    let version = Mac.app_version(app.pid)
+    let id = w.window_id(window).raw
+    let parent = if w.tree.parent_kind(window) is .Some(kind) { "$kind" } else { "nil" }
+    [
+        json_field("Aero.windowId_opaque", .Str("$id")),
+        json_field("Aero.windowId_native", .Int(w.native_window(window).id.to_i64())),
+        json_field("Aero.workspace", Json.str_or_null(w.name_of_workspace_of(window))),
+        json_field("Aero.treeNodeParent", .Str(parent)),
+        // Built-in apps behave differently depending on the version of macOS.
+        json_field("Aero.macOS.version", .Str(Mac.os_version())),
+        json_field("Aero.App.appBundleId", Json.str_or_null(app.bundle_id)),
+        json_field("Aero.App.pid", .Int(app.pid.to_i64())),
+        json_field("Aero.App.versionShort", Json.str_or_null(version.short)),
+        json_field("Aero.App.version", Json.str_or_null(version.build)),
+        json_field("Aero.App.nsApp.activationPolicy", .Str(policy_text(app.policy))),
+        json_field("Aero.App.nsApp.execPath", Json.str_or_null(app.exec_path)),
+        json_field("Aero.App.nsApp.appBundlePath", Json.str_or_null(app.bundle_path)),
+    ]
+}
+
+priv fn policy_text(p: ActivationPolicy) -> str {
+    match p { .Regular => "regular", .Accessory => "accessory", .Prohibited => "prohibited" }
+}
+
+priv fn level_json(level: Option<i64>) -> Json {
+    match level {
+        .Some(0) => .Str("normalWindow"),
+        .Some(3) => .Str("alwaysOnTopWindow"),
+        .Some(n) => .Int(n),
+        .None => .Null,
+    }
+}
+
+priv fn window_type_fields(reply: AxReply, app: RunningApp, level: Option<i64>) -> Vec<JsonField> {
+    let kind: Json = .Str("timeout")
+    let is_dialog: Json = .Str("timeout")
+    if snapshot_of(reply) is .Some(s) {
+        if is_window_heuristic(s, app, level) is .Some(window)
+            && is_dialog_heuristic(s, app, level) is .Some(dialog) {
+            kind = .Str(if !window { "popup" } else if dialog { "dialog" } else { "window" })
+            is_dialog = .Bool(dialog)
+        }
+    }
+    [
+        json_field("Aero.AxUiElementWindowType", kind),
+        json_field("Aero.AxUiElementWindowType_isDialogHeuristic", is_dialog),
+    ]
+}
+
+/// `.None` if the app doesn't answer. A window that is gone has no attributes.
+priv fn snapshot_of(reply: AxReply) -> Option<AxSnapshot> {
+    match reply {
+        .Timeout => .None,
+        .Snapshot(s) => .Some(s.clone()),
+        _ => .Some(AxSnapshot {}),
+    }
+}
+
+priv fn World.matching_callbacks(mut w: World, window: NodeId) -> Json needs { Mac } {
+    let out: Vec<Json> = []
+    for c in w.config.on_window_detected.clone() {
+        // A condition can close the window.
+        if !w.tree.has(window) { break }
+        if w.callback_matches(c, window) { out.push(callback_json(c)) }
+    }
+    .Array(out)
+}
+
+priv fn callback_json(c: WindowDetectedCallback) -> Json {
+    let matcher = match c.condition {
+        .Command(sh) => sh.describe({ x => x.text() }),
+        .Fields(m) => matcher_text(m),
+    }
+    .Dict([
+        json_field("matcher", .Str(matcher)),
+        json_field("commands", .Str(c.run.describe({ x => x.text() }))),
+    ])
+}
+
+priv fn matcher_text(m: WindowMatcher) -> str {
+    let parts: Vec<str> = []
+    if m.app_id is .Some(s) { parts.push("appId=\"$s\"") }
+    if m.app_name_regex is .Some(s) { parts.push("appNameRegexSubstring=\"$s\"") }
+    if m.window_title_regex is .Some(s) { parts.push("windowTitleRegexSubstring=\"$s\"") }
+    if m.workspace is .Some(s) { parts.push("workspace=\"$s\"") }
+    if m.during_startup is .Some(b) { parts.push("duringBloodspaceStartup=$b") }
+    std.text.join(parts, ", ")
+}

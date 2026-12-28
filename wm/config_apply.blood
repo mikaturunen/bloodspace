@@ -1,0 +1,131 @@
+/// Finds, reads and applies the config, at startup and for `reload-config`. A port of
+/// `readConfig` in `parseConfig.swift` and of `ReloadConfigCommand.swift`.
+namespace wm
+
+const DIAGNOSTICS_TITLE: str = "Bloodspace Config Diagnostics"
+
+/// The flags of `reload-config`.
+@derive(Copy, Eq, Show)
+pub struct ReloadOptions {
+    pub no_gui: bool = false
+    pub dry_run: bool = false
+    pub warnings_as_errors: bool = false
+}
+
+/// The texts of all errors and of all warnings, `""` if there are none.
+@derive(Eq, Show)
+pub struct ReloadResult { pub errors: str, pub warnings: str }
+
+priv struct ReadConfig { path: Option<str>, parsed: ParsedConfig }
+
+/// Loads the first config. If it can't be used, Bloodspace starts with the built-in one, and a
+/// message says why. `forced_path` is the only place to look if it is given.
+pub fn World.load_config(
+    mut w: World,
+    home: str,
+    xdg: Option<str>,
+    forced_path: Option<str>,
+    env: Map<str, str>,
+) needs { Mac } {
+    w.home = home.clone()
+    w.xdg_config_home = xdg.clone()
+    w.forced_config_path = forced_path.clone()
+    w.process_env = env.clone()
+    let read = w.read_config()
+    let _ = w.reload(read, ReloadOptions {})
+    if !read.parsed.allows_reload() { w.apply_config(default_config(env), .None) }
+    w.native_tabs_at_start = .Some(w.config.experimental_native_tabs)
+}
+
+/// Keeps the old config if the new one can't be used.
+pub fn World.reload_config(mut w: World, options: ReloadOptions) -> ReloadResult needs { Mac } {
+    let read = w.read_config()
+    w.reload(read, options)
+}
+
+priv fn World.reload(mut w: World, read: ReadConfig, options: ReloadOptions) -> ReloadResult
+    needs { Mac } {
+    let errors = read.parsed.error_texts()
+    let warnings = read.parsed.warning_texts()
+    if !options.no_gui { show_diagnostics(read, options.warnings_as_errors) }
+    if read.parsed.allows_reload() && !options.dry_run {
+        w.config_has_warnings = !warnings.is_empty()
+        w.apply_config(read.parsed.config, read.path)
+    }
+    if options.warnings_as_errors { errors.append_move(std.mem.take(mut warnings)) }
+    ReloadResult { errors: std.text.join(errors, "\n\n"), warnings: std.text.join(warnings, "\n\n") }
+}
+
+priv fn World.apply_config(mut w: World, config: Config, path: Option<str>) needs { Mac } {
+    w.config = config.clone()
+    w.config_path = path.clone()
+    let mode = w.mode.clone()
+    w.activate_mode(mode)
+    Mac.set_start_at_login(w.config.start_at_login)
+    if w.config.focus_follows_mouse != w.watching_mouse {
+        w.watching_mouse = w.config.focus_follows_mouse
+        Mac.watch_mouse_moves(w.watching_mouse)
+    }
+    Mac.watch_file(if w.config.auto_reload { w.config_path.clone() } else { .None })
+}
+
+priv fn World.read_config(w: World) -> ReadConfig needs { Mac } {
+    let paths: Vec<str> = match w.forced_config_path {
+        .Some(p) => [p.clone()],
+        .None => config_paths(w.home, w.xdg_config_home),
+    }
+    let files: Map<str, FileText> = Map.new()
+    for p in paths { files.insert(p.clone(), Mac.read_file(p)) }
+    let found: ConfigFile = match w.forced_config_path {
+        .Some(p) => if is_there(files, p) { .Found(p.clone()) } else { .Missing },
+        .None => find_config(w.home, w.xdg_config_home, { p => is_there(files, p) }),
+    }
+    match found {
+        .Missing => {
+            ReadConfig { path: .None, parsed: ParsedConfig { config: default_config(w.process_env) } }
+        },
+        .Ambiguous(all) => {
+            let parsed = ParsedConfig.fatal(ambiguous_config_message(all), w.process_env)
+            ReadConfig { path: .None, parsed }
+        },
+        .Found(p) => {
+            let text = files.lookup(p) ?? .Missing
+            ReadConfig { path: .Some(p.clone()), parsed: w.parse_file(p, text) }
+        },
+    }
+}
+
+priv fn is_there(files: Map<str, FileText>, path: str) -> bool {
+    match files.get_view(path) { .None | .Some(.Missing) => false, _ => true }
+}
+
+priv fn World.parse_file(w: World, path: str, text: FileText) -> ParsedConfig {
+    let why = match text {
+        .Text(t) => {
+            let parsed = parse_config(t, w.process_env)
+            if w.native_tabs_at_start is .Some(running) { parsed.warn_about_native_tabs(running) }
+            return parsed
+        },
+        .Missing => "there is no such file",
+        .Unreadable(reason) => reason.clone(),
+    }
+    let message = "Can't read contents of '$path' as a utf8 string: $why"
+    ParsedConfig.fatal(message, w.process_env)
+}
+
+/// Shows what is wrong, or closes the message of an earlier reload.
+priv fn show_diagnostics(read: ReadConfig, warnings_as_errors: bool) needs { Mac } {
+    let lines = read.parsed.error_texts()
+    let errors = lines.len()
+    lines.append_move(read.parsed.warning_texts())
+    let warnings = lines.len() - errors
+    let file = if read.path is .Some(p) { "'$p'" } else { "the config" }
+    let header = if errors > 0 {
+        "Failed to parse $file. $errors error(s). $warnings warning(s)"
+    } else {
+        "Parsed $file with $warnings warning(s). Feel free to close this window."
+    }
+    let is_bad = errors > 0 || warnings_as_errors && warnings > 0
+    let body = if is_bad { "$header\n\n${std.text.join(lines, "\n\n")}" } else { "" }
+    Mac.show_message(DIAGNOSTICS_TITLE, body, warnings > 0)
+}
