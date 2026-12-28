@@ -35,6 +35,13 @@ test "load_config reads the config and applies it" {
     }
 }
 
+test "names in the config are the same however their accents are written" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some("config-version = 2\npersistent-workspaces = ['e\u{301}']\n"))
+        assert w.config.persistent_workspaces == ["é"]
+    }
+}
+
 test "without a file the default config is used" {
     provide { wm.FakeMac } {
         let w = loaded(.None)

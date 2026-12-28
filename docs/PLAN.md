@@ -1,8 +1,8 @@
 # Implementation plan
 
 Status: **in progress**. A context-free reviewer critiqued draft 1, all 15 findings were accepted (see
-"Critique log"), and a prototype settled the trap-recovery question (design item 8). Phase 0 is done
-and phase 1 is running. `git log` shows what is merged.
+"Critique log"), and a prototype settled the trap-recovery question (design item 8). Phases 0 to 3 are
+merged except for the server (3c), and the conformance review (4b) is running. `git log` shows the rest.
 
 ## Goal
 
@@ -149,6 +149,7 @@ Tests compare the documented commands and config keys with the ones the parsers 
 | `docs/ARCHITECTURE.md` | Where to start: packages, threads, how an event becomes a window move | 5b |
 | `docs/DESIGN.md` | Design decisions and their reasons, taken from this plan | 5b |
 | `docs/BEHAVIOR.md` | Observable behaviour and every deliberate difference from AeroSpace | 5b, from `docs/CONFORMANCE.md` |
+| `docs/BLOOD_REVIEW.md` | Where Blood helped this project and where it cost us, each with proof | orchestrator, from the workers' reports |
 | `README.md` | What Bloodspace is, its status, AeroSpace and the MIT license, links to the documents | 5b |
 
 ### Checklist of features that are easy to miss

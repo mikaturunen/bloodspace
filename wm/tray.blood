@@ -17,9 +17,7 @@ priv fn World.has_fullscreen_windows(w: World, ws: NodeId) -> bool {
 priv fn World.mode_letter(w: World) -> Option<str> {
     let mode = w.mode.clone()?
     if mode == "main" || mode == "" { return .None }
-    let end: u64 = 1
-    while !mode.is_char_boundary(end) { end += 1 }
-    .Some(std.text.upper(mode[0..end]))
+    .Some(std.text.upper(mode[0..std.text.next_grapheme(mode, 0)]))
 }
 
 pub fn World.tray_content(mut w: World) -> Tray {

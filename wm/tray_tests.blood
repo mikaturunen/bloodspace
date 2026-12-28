@@ -38,6 +38,17 @@ test "the menu bar text starts with the mode" {
     }
 }
 
+test "the letter of a mode can have several code points" {
+    provide { wm.FakeMac } {
+        let w = booted("""
+            [mode.main.binding]
+            [mode.'🇫🇮 x'.binding]
+            """)
+        assert request(mut w, "mode '🇫🇮 x'") == 0
+        assert wm.FakeCtl.tray().text == "(🇫🇮) 1"
+    }
+}
+
 test "the menu lists apps, or the monitor of an empty workspace" {
     provide { wm.FakeMac } {
         wm.FakeCtl.set_screens(two_screens())

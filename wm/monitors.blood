@@ -24,7 +24,11 @@ pub fn Screen.origin(s: Screen) -> common.Point { s.rect.top_left() }
 pub fn World.sync_screens(mut w: World) needs { Mac } {
     let screens: Vec<Screen> = []
     for s in Mac.screens() {
-        if screens.find_index({ x => x.origin() == s.origin() }) is .None { screens.push(s.clone()) }
+        if screens.find_index({ x => x.origin() == s.origin() }) is .Some(_) { continue }
+        let screen = s.clone()
+        // The patterns that it is compared with are composed too, see `World.parse_file`.
+        screen.name = Mac.composed(screen.name)
+        screens.push(screen)
     }
     if screens.is_empty() { return }
     // AeroSpace keeps the old size when a screen changes but its corner doesn't.
