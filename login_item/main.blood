@@ -1,0 +1,53 @@
+/// Removes "Open at Login" of Bloodspace.app. macOS lets only code inside the app's bundle do that, so the
+/// uninstaller runs this from there before it deletes the app. It is a program of its own because Bloodspace itself
+/// must not start, and an older version would ignore an unknown argument.
+namespace login_item
+
+@derive(Copy)
+@repr(transparent) priv struct Object { priv raw: u64 }
+
+priv extern service Kit {
+    @objc_class("SMAppService") fn app_service() -> Object
+    @objc("mainAppService") fn main_app(c: Object) -> Object
+    @objc("status") fn status(item: Object) -> i64
+    @objc("unregisterAndReturnError:") fn unregister(item: Object, mut error: u64) -> bool
+    @objc("localizedDescription") fn description(error: Object) -> Object
+    @objc("UTF8String") fn utf8(s: Object) -> Option<str>
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+}
+
+/// "Open at Login" of the app that this program is in.
+service LoginItem {
+    /// An `SMAppServiceStatus`.
+    fn status() -> i64
+    /// Returns the reason if it fails.
+    fn remove() -> Option<str>
+}
+
+priv const NOT_REGISTERED: i64 = 0
+priv const NOT_FOUND: i64 = 3
+
+priv layer LoginItem.Live: LoginItem needs { Kit } {
+    fn status() -> i64 { Kit.status(Kit.main_app(Kit.app_service())) }
+    fn remove() -> Option<str> {
+        let error: u64 = 0
+        if Kit.unregister(Kit.main_app(Kit.app_service()), mut error) { return .None }
+        .Some(if error == 0 { "" } else { Kit.utf8(Kit.description(Object { raw: error })) ?? "" })
+    }
+}
+
+/// Returns the exit status.
+fn remove_item() -> u8 needs { LoginItem, std.sys.Stdio } {
+    let status = LoginItem.status()
+    if status == NOT_REGISTERED || status == NOT_FOUND { return 0 }
+    let reason = LoginItem.remove() ?? { return 0 }
+    std.sys.Stdio.eprintln(reason)
+    1
+}
+
+pub fn main() -> u8 {
+    provide { Kit, std.sys.Host } {
+        let _ = Kit.pool_push()
+        provide { LoginItem.Live } { remove_item() }
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "app_test"
+    entry: "app_test.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
+    deps: [Dep { name: "common" }, Dep { name: "wm" }, Dep { name: "native", allow_ffi: true }]
+    ffi: Ffi { symbols: ["*"] }
+}

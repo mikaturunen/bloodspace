@@ -1,0 +1,221 @@
+/// The application object and the end of the app. AppKit has the main thread and the core one of its own.
+///
+/// Every way to quit goes through `terminate:`: the menu, signals and logout. It tells the core, which puts all windows
+/// back, and AppKit waits for that.
+namespace native
+
+pub shareable extern service HostKit {
+    @objc_class("NSApplication") priv fn ns_application() -> Class
+    @objc("sharedApplication") priv fn shared_app(c: Class) -> Obj
+    @objc("setActivationPolicy:") priv fn set_policy(app: Obj, policy: i64) -> bool
+    @objc("setDelegate:") priv fn set_delegate(app: Obj, delegate: Obj)
+    @objc("setMainMenu:") priv fn set_menu(app: Obj, menu: Obj)
+    @objc("run") priv fn run(app: Obj)
+    @objc("terminate:") priv fn terminate(app: Obj, sender: Option<Obj>)
+    @objc_super("terminate:") priv fn super_terminate(app: Obj, own: Class, sender: Option<Obj>)
+    @objc("replyToApplicationShouldTerminate:") priv fn reply(app: Obj, yes: bool)
+
+    @objc_class("NSTimer") priv fn ns_timer() -> Class
+    @objc("timerWithTimeInterval:target:selector:userInfo:repeats:")
+    priv fn timer(c: Class, seconds: f64, target: Obj, method: Sel, info: Option<Obj>, repeats: bool) -> Obj
+    @objc_class("NSRunLoop") priv fn ns_run_loop() -> Class
+    @objc("mainRunLoop") priv fn main_loop(c: Class) -> Obj
+    @objc("addTimer:forMode:") priv fn add_timer(run_loop: Obj, timer: Obj, mode: Obj)
+    @c_symbol("NSRunLoopCommonModes") priv fn common_modes() -> std.ffi.Ptr<u8>
+    priv fn load(mut to: u64, from: std.ffi.Ptr<u8>, size: u64) -> u64 = "memcpy"
+
+    /// Runs exit handlers. `exit_now` doesn't.
+    priv fn exit(status: i32) = "exit"
+    priv fn exit_now(status: i32) = "_exit"
+
+    @c_symbol("_dispatch_source_type_signal") priv fn signal_source() -> std.ffi.Ptr<u8>
+    priv fn queue(class: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    priv fn source(kind: std.ffi.Ptr<u8>, signal: u64, mask: u64, queue: u64) -> u64 = "dispatch_source_create"
+    priv fn set_context(source: u64, context: Obj) = "dispatch_set_context"
+    priv fn set_handler(source: u64, f: std.ffi.CFn<fn(Obj) -> ()>) = "dispatch_source_set_event_handler_f"
+    priv fn activate(source: u64) = "dispatch_activate"
+
+    @c_symbol("bs_host_terminate") priv fn on_terminate() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_host_should_terminate") priv fn on_should_terminate() -> std.ffi.CFn<fn(Obj, Sel, u64) -> u64>
+    @c_symbol("bs_host_quit") priv fn on_quit() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_host_limit") priv fn on_limit() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_host_core_returned") priv fn on_core_returned() -> std.ffi.CFn<fn(Obj, Sel, u64) -> ()>
+    @c_symbol("bs_host_signal") priv fn on_signal() -> std.ffi.CFn<fn(Obj) -> ()>
+}
+
+pub bundle HostFfi = { Rt, MainThread, Threads, CrashSys, HostKit, HostSys, LinkSys }
+
+/// How long quitting waits for the core.
+pub const QUIT_LIMIT_S: f64 = 10.0
+/// How long the end of the app waits for the pipe to the watchdog.
+priv const FAREWELL_LIMIT_MS: u64 = 2000
+
+priv const NO_DOCK_ICON: i64 = 1
+/// NSTerminateLater
+priv const TERMINATE_LATER: u64 = 2
+/// The handle of the application object from the first `terminate:` on.
+priv const TERMINATING: u64 = 1
+priv const QUEUE_USER_INITIATED: i64 = 0x19
+
+/// What the methods of the delegate use. Only the main thread touches it.
+priv struct HostState { hub: Hub, outbox: Outbox, status: Shared<Atomic<i32>>, limit_s: f64, quitting: bool }
+
+/// What the core's thread gets: `CoreStart.take` makes it from the thread's argument, and `finish` takes it.
+pub struct CoreStart { pub hub: Hub, pub outbox: Outbox, priv host: Obj, priv status: Shared<Atomic<i32>> }
+
+/// Runs the app and returns only if it can't start. `core` is the exported function for the core's thread.
+/// It needs the main thread.
+pub fn run_host(
+    hub: Hub, outbox: Outbox, core: std.ffi.CFn<fn(u64) -> u64>, menu: Option<Obj>, limit_s: f64,
+) needs { Rt, Threads, HostKit, HostSys, std.sys.Stdio } {
+    let _ = Rt.pool_push()
+    let app_class = define_class(c"NSApplication", c"BSApplication", [
+        Method { sel: c"terminate:", imp: HostKit.on_terminate().raw(), types: c"v@:@" }
+    ]) ?? { return }
+    let app = HostKit.shared_app(app_class)
+    let _ = HostKit.set_policy(app, NO_DOCK_ICON)
+    if menu is .Some(m) { HostKit.set_menu(app, m) }
+    // It lives as long as the process.
+    let host = Rt.make(define_delegate() ?? { return })
+    let status = Shared.new_atomic<i32>(0)
+    let start = CoreStart { hub: hub.share(), outbox: outbox.share(), host, status: status.share() }
+    let state = HostState { hub: hub.share(), outbox: outbox.share(), status: move status, limit_s, quitting: false }
+    set_handle(host, box_state(move state))
+    HostKit.set_delegate(app, host)
+    for signal in [SIGTERM, SIGINT, SIGHUP] { quit_on(signal, host) }
+    if start_core(core, move start) { HostKit.run(app) } else { std.sys.Stdio.eprintln("Can't start the core") }
+}
+
+priv fn define_delegate() -> Option<Class> needs { Rt, HostKit } {
+    define_class(c"NSObject", c"BSHost", [
+        Method { sel: c"applicationShouldTerminate:", imp: HostKit.on_should_terminate().raw(), types: c"Q@:@" }
+        Method { sel: c"quit:", imp: HostKit.on_quit().raw(), types: c"v@:@" }
+        Method { sel: c"limitReached:", imp: HostKit.on_limit().raw(), types: c"v@:@" }
+        Method { sel: c"coreReturned:", imp: HostKit.on_core_returned().raw(), types: c"v@:@" }
+    ])
+}
+
+priv fn box_state(move state: HostState) -> u64 {
+    match move std.hot.try_box_new_shared<HostState>(move state) {
+        .Ok(handle) => handle,
+        .Err(back) => {
+            let HostState { hub, outbox, status, .. } = back
+            Hub.release(move hub)
+            Outbox.release(move outbox)
+            Shared.release_atomic(move status)
+            0
+        }
+    }
+}
+
+// ---- The core's thread ----
+
+priv fn start_core(core: std.ffi.CFn<fn(u64) -> u64>, move start: CoreStart) -> bool needs { Threads } {
+    match move std.hot.try_box_new_shared<CoreStart>(move start) {
+        .Ok(handle) => start_thread(core, handle),
+        .Err(back) => {
+            release_start(move back)
+            false
+        }
+    }
+}
+
+pub fn CoreStart.take(handle: u64) -> Option<CoreStart> { std.hot.try_box_into_inner<CoreStart>(handle) }
+
+priv fn release_start(move start: CoreStart) {
+    let CoreStart { hub, outbox, status, .. } = start
+    Hub.release(move hub)
+    Outbox.release(move outbox)
+    Shared.release_atomic(move status)
+}
+
+/// Ends the app with the exit status of the core. The windows are where they belong.
+pub fn CoreStart.finish(move start: CoreStart, status: i32) needs { Rt, MainThread, std.sys.Clock } {
+    start.outbox.post(.Clean)
+    let _ = start.outbox.flush(FAREWELL_LIMIT_MS)
+    start.status.with { s => s.store(status, .Release) }
+    let host = start.host
+    release_start(move start)
+    on_main(host, "coreReturned:")
+}
+
+// ---- Quitting ----
+
+/// The signal ends the app like the menu does, also while a menu or an alert is open.
+priv fn quit_on(signal: i32, host: Obj) needs { HostKit, HostSys } {
+    // The dispatch source sees the signal anyway.
+    do_nothing_on(signal)
+    // Not the main queue: it stands still while an alert is open.
+    let queue = HostKit.queue(QUEUE_USER_INITIATED, 0)
+    let source = HostKit.source(HostKit.signal_source(), signal.to_u64(), 0, queue)
+    if source == 0 { return }
+    HostKit.set_context(source, host)
+    HostKit.set_handler(source, HostKit.on_signal())
+    HostKit.activate(source)
+}
+
+@export("bs_host_signal")
+fn on_signal_source(host: Obj) {
+    provide { Rt, MainThread } { with_pool() { on_main(host, "quit:") } }
+}
+
+priv fn this_app() -> Obj needs { HostKit } {
+    HostKit.shared_app(HostKit.ns_application())
+}
+
+@export("bs_host_quit")
+fn on_quit(_this: Obj, _cmd: Sel, _argument: u64) {
+    provide { Rt, HostKit } { HostKit.terminate(this_app(), .None) }
+}
+
+/// While AppKit waits for the core, another call would make it exit at once and leave the windows as they are.
+@export("bs_host_terminate")
+fn on_terminate(this: Obj, _cmd: Sel, _sender: u64) {
+    provide { Rt, HostKit } {
+        if handle_of(this) == TERMINATING { return }
+        set_handle(this, TERMINATING)
+        if Rt.class_named(c"BSApplication") is .Some(own) { HostKit.super_terminate(this, own, .None) }
+    }
+}
+
+@export("bs_host_should_terminate")
+fn on_should_terminate(this: Obj, _cmd: Sel, _app: u64) -> u64 {
+    provide { Rt, HostKit } {
+        let limit_s = std.hot.try_with_box_mut<HostState, f64>(handle_of(this)) { mut s =>
+            s.quitting = true
+            s.hub.quit()
+            s.limit_s
+        } ?? QUIT_LIMIT_S
+        let timer = HostKit.timer(HostKit.ns_timer(), limit_s, this, sel("limitReached:"), .None, false)
+        let mode: u64 = 0
+        let _ = HostKit.load(mut mode, HostKit.common_modes(), 8)
+        HostKit.add_timer(HostKit.main_loop(HostKit.ns_run_loop()), timer, Obj { raw: mode })
+    }
+    TERMINATE_LATER
+}
+
+/// The core hangs. Its threads could still move windows, so the watchdog starts once this process is gone.
+@export("bs_host_limit")
+fn on_limit(this: Obj, _cmd: Sel, _timer: u64) {
+    provide { Rt, HostKit, std.sys.Host } {
+        std.sys.Stdio.eprintln("The core didn't quit in time")
+        let outbox = std.hot.try_with_box<HostState, Outbox>(handle_of(this)) { s => s.outbox.share() }
+        if move outbox is .Some(o) {
+            o.post(.Restore)
+            let _ = o.flush(FAREWELL_LIMIT_MS)
+            Outbox.release(move o)
+        }
+        HostKit.exit_now(common.EXIT_OK)
+    }
+}
+
+@export("bs_host_core_returned")
+fn on_core_returned(this: Obj, _cmd: Sel, _argument: u64) {
+    provide { Rt, HostKit } {
+        let (quitting, status) = std.hot.try_with_box<HostState, (bool, i32)>(handle_of(this)) { s =>
+            (s.quitting, s.status.with { a => a.load(.Acquire) })
+        } ?? (false, common.EXIT_FAIL)
+        // Logout waits for the reply. AppKit then exits with status 0.
+        if quitting && status == common.EXIT_OK { HostKit.reply(this_app(), true) } else { HostKit.exit(status) }
+    }
+}

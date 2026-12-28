@@ -1,0 +1,184 @@
+/// The real host and the real watchdog around a fake core, to test how the app ends with real processes.
+/// `app_test/run.sh` drives it. It shows nothing on screen, calls no other app and is never part of the app.
+///
+/// Arguments: MODE, the path for the crash file, the path of the lock.
+namespace app_test
+
+extern service TestCalls {
+    fn usleep(us: u32) -> i32 = "usleep"
+    @objc_class("NSObject") fn ns_object() -> native.Class
+    @c_symbol("bs_app_test_core") fn on_core() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("bs_app_test_nested") fn on_nested() -> std.ffi.CFn<fn(native.Obj, native.Sel, u64) -> ()>
+    @c_symbol("NSModalPanelRunLoopMode") fn modal_mode() -> std.ffi.Ptr<u8>
+    fn load(mut to: u64, from: std.ffi.Ptr<u8>, size: u64) -> u64 = "memcpy"
+    fn run_loop(mode: u64, seconds: f64, once: u8) -> i32 = "CFRunLoopRunInMode"
+}
+
+/// Not to stderr, which only the watchdog shows, and only at the end.
+fn say(text: str) needs { std.sys.Stdio } { let _ = (try std.sys.Stdio.write_out("$text\n")).is_ok() }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, native.HostFfi, TestCalls } {
+        native.do_nothing_on(native.SIGPIPE)
+        let args = std.os.args()
+        if native.watchdog_args(args) is .Some(watchdog) { return be_watchdog(watchdog) }
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("Use app_test/run.sh")
+            return 2
+        }
+        if args[0] == "messages" { return print_messages() }
+        let hub = native.Hub.new()
+        let outbox = native.Outbox.new()
+        native.run_host(hub, outbox, TestCalls.on_core(), .None, 1.0)
+        native.Hub.release(move hub)
+        native.Outbox.release(move outbox)
+        1
+    }
+}
+
+// ---- The watchdog ----
+
+priv fn be_watchdog(args: native.WatchdogArgs) -> u8 needs {
+    native.CrashSys, native.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} {
+    std.sys.Stdio.eprintln("watchdog: pid ${std.sys.Process.pid()}")
+    if std.sys.Env.var("APP_TEST_WATCHDOG_DIES") is .Some(_) { return 1 }
+    let slow = std.sys.Env.var("APP_TEST_SLOW_RESTORE") is .Some(_)
+    provide { FakeRestorer(slow), FakeReport } { native.run_watchdog(args) }
+}
+
+layer FakeRestorer(slow: bool): native.Restorer needs { std.sys.Clock, std.sys.Stdio } {
+    fn found(home: native.Home) {
+        std.sys.Stdio.eprintln("restorer: found ${home.at.pid}/${home.at.id} ${home.size.width}x${home.size.height}")
+    }
+    fn gone(w: wm.NativeWindow) { std.sys.Stdio.eprintln("restorer: gone ${w.pid}/${w.id}") }
+    fn restore(areas: Vec<native.Area>, limit_ms: u64) {
+        std.sys.Stdio.eprintln("restorer: restore on ${areas.len()} screens within $limit_ms ms")
+        if slow { std.sys.Clock.sleep(std.time.millis(1500)) }
+        std.sys.Stdio.eprintln("restorer: done")
+    }
+}
+
+layer FakeReport: native.CrashReport needs { std.sys.Stdio } {
+    fn publish(report: str) { std.sys.Stdio.eprintln("report: ${report.replace("\n", " | ")}") }
+}
+
+/// What an app would send, for a test that cuts it off.
+priv fn print_messages() -> u8 needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.new()
+    for n in sample_notes("/nonexistent/world") { native.write_note(n, mut bytes) }
+    native.write_note(.Clean, mut bytes)
+    if (try std.sys.Stdio.write_out(bytes)).is_ok() { 0 } else { 1 }
+}
+
+// ---- The core ----
+
+priv fn sample_notes(crash_file: str) -> Vec<native.Note> {
+    let screen = common.Rect { x: 0.0, y: 0.0, width: 1000.0, height: 800.0 }
+    let size = common.Size { width: 640.0, height: 480.0 }
+    [
+        .Areas([native.Area { screen, usable: screen }])
+        .Found(native.Home { at: wm.NativeWindow { pid: 7, id: 1 }, size })
+        .Found(native.Home { at: wm.NativeWindow { pid: 7, id: 2 }, size })
+        .Gone(wm.NativeWindow { pid: 7, id: 1 })
+        .CrashFile { path: crash_file.clone(), text: "an old world" }
+        .CrashFile { path: crash_file.clone(), text: "saved world" }
+    ]
+}
+
+@export("bs_app_test_core")
+fn on_core(handle: u64) -> u64 {
+    provide { std.sys.Host, std.tasks.PoolTasks, native.HostFfi, TestCalls } {
+        if native.CoreStart.take(handle) is .Some(start) {
+            let args = std.os.args()
+            if args[0] != "read-only" {
+                native.start_watchdog(start.outbox, args[2], native.save_stderr())
+            }
+            for n in sample_notes(args[1]) { start.outbox.post(n) }
+            std.sys.Stdio.eprintln("core: a line on stderr")
+            let status = run_mode(args[0], start.hub)
+            native.CoreStart.finish(move start, status)
+        }
+    }
+    0
+}
+
+/// Returns the exit status.
+priv fn run_mode(mode: str, hub: native.Hub) -> i32 needs {
+    native.MainThread, native.Rt, TestCalls, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
+} {
+    match mode {
+        "exit-0" => 0,
+        "exit-2" => {
+            std.sys.Stdio.eprintln("core: can't start")
+            2
+        }
+        "trap" => {
+            // The watchdog must know the windows by then.
+            std.sys.Clock.sleep(std.time.millis(300))
+            trap()
+        }
+        "trap-in-task" => {
+            std.sys.Clock.sleep(std.time.millis(300))
+            scope {
+                let bad = fork { trap() }
+                let kick = fork { () }
+                kick.join_ok()
+                bad.join_ok()
+            }
+        }
+        "wait" | "read-only" => {
+            wait_for_quit(hub)
+            0
+        }
+        "trap-while-quitting" => {
+            wait_for_quit(hub)
+            trap()
+        }
+        "hang" => {
+            wait_for_quit(hub)
+            while true { std.sys.Clock.sleep(std.time.seconds(10)) }
+            0
+        }
+        "nested-loop" => {
+            start_nested_loop()
+            wait_for_quit(hub)
+            0
+        }
+        _ => {
+            say("unknown mode $mode")
+            3
+        }
+    }
+}
+
+priv fn trap() -> i32 {
+    let few: Vec<i32> = [1]
+    let sum: i32 = 0
+    for i in 0..few.len() + 1 { sum += few[i] }
+    sum
+}
+
+priv fn wait_for_quit(hub: native.Hub) needs { std.sys.Clock, std.sys.Stdio } {
+    say("core: waiting")
+    let event = hub.next(.None)
+    say("core: got ${event ?? .Request}, quitting ${hub.is_quitting()}")
+}
+
+/// Like an alert, which runs a loop of its own in this mode, but shows nothing.
+priv fn start_nested_loop() needs { native.MainThread, native.Rt, TestCalls } {
+    let nested = native.Method { sel: c"nested:", imp: TestCalls.on_nested().raw(), types: c"v@:@" }
+    if native.define_class(c"NSObject", c"BSTestNested", [nested]) is .Some(c) {
+        native.on_main(native.Rt.make(c), "nested:")
+    }
+}
+
+@export("bs_app_test_nested")
+fn on_nested(_this: native.Obj, _cmd: native.Sel, _argument: u64) {
+    provide { TestCalls, std.sys.Host } {
+        let mode: u64 = 0
+        let _ = TestCalls.load(mut mode, TestCalls.modal_mode(), 8)
+        say("main: in a nested loop")
+        while true { let _ = TestCalls.run_loop(mode, 0.2, 0) }
+    }
+}

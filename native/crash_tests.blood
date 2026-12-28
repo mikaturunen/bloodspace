@@ -1,0 +1,38 @@
+namespace native
+
+test "the last trap message is found at the start of a line" {
+    let trap = "blood trap: bounds_check in native:native.x at x.blood:4: index 7 out of bounds for len 1"
+    assert trap_message("") == .None
+    assert trap_message("a\nsaid blood trap: no") == .None
+    assert trap_message("$trap\n") == .Some(trap.clone())
+    assert trap_message("a\nblood trap: old\nb\n$trap\nbacktrace:\n  #0 0x1\n") == .Some("$trap\nbacktrace:\n  #0 0x1")
+    // The search goes on inside of a match.
+    assert trap_message("ä blood trap: \nblood trap: ä") == .Some("blood trap: ä")
+}
+
+test "a trap message is found in a long file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("log")?
+        for before in [0u64, 65_530, 65_536, 200_000] {
+            std.sys.write_text(path, "${std.text.repeat("x", before)}\nblood trap: here\n")?
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert trap_message_in(fd.borrow().raw_fd()) == .Some("blood trap: here")
+        }
+    }
+}
+
+test "the report names the version and the system" {
+    let report = crash_report("m", "d", "26.1")
+    assert report.starts_with("##### Bloodspace Runtime Error #####\n\nMessage: m\nVersion: ${common.VERSION}\n")
+    assert report.ends_with("\nDate: d\nmacOS version: 26.1\n")
+}
+
+test "the version of macOS is known" {
+    provide { CrashSys } {
+        let version = macos_version()
+        assert version.contains(".") && version.byte(version.len() - 1) != 0
+    }
+}
