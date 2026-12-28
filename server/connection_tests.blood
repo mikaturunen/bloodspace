@@ -131,6 +131,39 @@ test "a client that stopped sending still gets its answer" {
     assert c.is_done()
 }
 
+test "stopping answers a waiting client and lets it read" {
+    let c = connected()
+    c.receive(request_bytes(["a"]))
+    assert c.next_work() is .Some(_)
+    c.stop("the end")
+    assert !c.wants_input()
+    assert !c.is_done()
+    let a = sent_answer(mut c)
+    assert a.exit_code == common.EXIT_FAIL
+    assert a.stderr == "the end"
+    assert c.is_done()
+}
+
+test "stopping has nothing to say to an idle client" {
+    let c = connected()
+    c.stop("the end")
+    assert c.is_done()
+}
+
+test "only a client that nobody waits for is idle" {
+    let c = Connection {}
+    assert c.is_idle()
+    let c = connected()
+    assert c.is_idle()
+    c.receive(request_bytes(["a"]))
+    assert c.next_work() is .Some(_)
+    assert !c.is_idle()
+    c.finish(answer(0, "", ""))
+    assert c.is_idle()
+    c.subscribe([.ModeChanged], [])
+    assert !c.is_idle()
+}
+
 priv fn conversation() -> Vec<u8> {
     let out = common.encode_u32(common.PROTOCOL_VERSION)
     let requests: Vec<Vec<str>> = [["list-modes"], ["echo", "é"], ["subscribe", "--bad"], ["true"]]

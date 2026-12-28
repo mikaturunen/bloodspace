@@ -1,4 +1,4 @@
-/// The control channel: a second socket next to the server's, at `$BLOODSPACE_SOCKET.ctl`. A
+/// The control channel: a second socket at `$FAKE_CONTROL`, or else `$BLOODSPACE_SOCKET.ctl`. A
 /// connection sends one line with a command and gets the answer, so a script can use
 /// `echo "window 1 10 Notes" | nc -U path`. An error starts with `error: `.
 ///

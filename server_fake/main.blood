@@ -21,7 +21,7 @@ fn run_fake(socket: str) -> i32 needs {
     FakeAccess, Pending, server.Host, wm.FakeCtl, wm.Mac, wm.MacEvents, std.sys.Env, std.sys.Fs,
     std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks
 } {
-    let path = "$socket.ctl"
+    let path = std.sys.Env.var_non_empty("FAKE_CONTROL") ?? "$socket.ctl"
     let listener = std.sys.Unix.listen_with_mode(path, 16, 0o600) catch {
         e => {
             std.sys.Stdio.eprintln("The control channel failed: $e")
