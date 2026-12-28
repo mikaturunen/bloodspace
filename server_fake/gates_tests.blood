@@ -1,0 +1,366 @@
+/// The server under load, with real sockets and threads. The server runs on the thread of the test and
+/// a second task plays the clients, which wait for conditions and never for a fixed time.
+namespace server_fake
+
+/// Long enough for a busy machine. A test that gets here fails.
+priv const LIMIT_NS: u64 = 20_000_000_000
+
+@derive(Eq, Show)
+priv struct Failed { what: str }
+
+priv fn fail_if(bad: bool, what: str) fails { Failed } { if bad { fail Failed { what: what.clone() } } }
+
+/// A client of the server at `path`, after the handshake.
+priv fn connect(path: str) -> std.os.Fd needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let end = std.perf.now_ns() + LIMIT_NS
+    loop {
+        let ready = try {
+            let fd = std.sys.Unix.connect(path)?
+            errdefer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, common.encode_u32(common.PROTOCOL_VERSION))?
+            let _ = receive(fd, 4)?
+            fd
+        }
+        match move ready {
+            .Ok(fd) => { return fd }
+            // The server isn't there yet, or its backlog is full.
+            .Err(e) => fail_if(std.perf.now_ns() > end, "connect: $e")?
+        }
+    }
+}
+
+priv fn receive(fd: std.os.Fd, size: u64) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < size {
+        if std.sys.Net.recv_upto(fd, mut out, size - out.len())? == 0 {
+            fail std.sys.io(.UnexpectedEof, "")
+        }
+    }
+    out
+}
+
+priv fn receive_message(fd: std.os.Fd) -> str needs { std.sys.Net } fails { Failed } {
+    try {
+        let size = std.bytes.load_u32_le(receive(fd, 4)?, 0)
+        receive(fd, size.to_u64())?.to_str() ?? "?"
+    } catch { e => fail Failed { what: "receive: $e" } }
+}
+
+priv fn send_request(fd: std.os.Fd, args: Vec<str>) needs { std.sys.Net } fails { Failed } {
+    let request = common.ClientRequest { args: args.clone() }
+    try { std.sys.Net.send(fd, common.frame(request.encode()))? } catch {
+        e => fail Failed { what: "send: $e" }
+    }
+}
+
+priv fn receive_answer(fd: std.os.Fd) -> common.ServerAnswer needs { std.sys.Net } fails { Failed } {
+    match common.ServerAnswer.decode(std.bytes.of_str(receive_message(fd)?)) {
+        .Ok(a) => a.clone()
+        .Err(e) => fail Failed { what: "answer: $e" }
+    }
+}
+
+/// A command that prints `text`, because there is one monitor.
+priv fn echo(text: str) -> Vec<str> { ["list-monitors", "--format", text.clone()] }
+
+/// One command on a connection of its own. Returns its stdout.
+priv fn ask(path: str, args: Vec<str>) -> str needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let fd = connect(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    send_request(fd, args)?
+    let a = receive_answer(fd)?
+    fail_if(a.exit_code != 0, "$args: ${a.stderr}")?
+    a.stdout
+}
+
+priv fn hundred_clients(path: str) needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let clients = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move clients) { move fd => std.sys.Net.close_quiet(move fd) }
+    for _ in 0..100 { clients.push_linear(connect(path)?) }
+    for i in 0..100 { send_request(clients[i], echo("$i"))? }
+    // The other way round, so that the first ones wait longest.
+    for k in 0..100 {
+        let i = 99 - k
+        let got = receive_answer(clients[i])?.stdout
+        fail_if(got != "$i", "client $i got '$got'")?
+    }
+}
+
+/// Clients that connect and say nothing, or stop in the middle of a frame.
+priv fn silent_clients(path: str) needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let silent = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move silent) { move fd => std.sys.Net.close_quiet(move fd) }
+    for i in 0..30 {
+        let fd = connect(path)?
+        if i % 2 == 0 { let _ = try std.sys.Net.send(fd, common.encode_u32(100)) }
+        silent.push_linear(move fd)
+    }
+    fail_if(ask(path, echo("x"))? != "x", "echo")?
+}
+
+/// More clients than the server keeps. The ones above the limit get their turn once others left.
+priv fn too_many_clients(path: str) needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let clients = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move clients) { move fd => std.sys.Net.close_quiet(move fd) }
+    for _ in 0..server.MAX_CLIENTS { clients.push_linear(connect(path)?) }
+    if clients.try_remove(0) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    fail_if(ask(path, echo("x"))? != "x", "echo")?
+    // Nobody who was there before lost the connection.
+    for i in 0..clients.len() {
+        send_request(clients[i], echo("$i"))?
+        fail_if(receive_answer(clients[i])?.stdout != "$i", "client $i")?
+    }
+}
+
+/// Clients that leave after half a request, or before they read the answer.
+priv fn leaving_clients(path: str) needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let whole = common.frame(common.ClientRequest { args: echo("x") }.encode())
+    for i in 0..40 {
+        let fd = connect(path)?
+        let bytes = if i % 2 == 0 { whole.view_of()[..10] } else { whole.view_of()[..] }
+        let _ = try std.sys.Net.send(fd, bytes)
+        std.sys.Net.close_quiet(move fd)
+    }
+    fail_if(ask(path, echo("x"))? != "x", "echo")?
+}
+
+/// A client that ends its side of the connection still gets the answer.
+priv fn half_closed_client(path: str) needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let fd = connect(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    send_request(fd, echo("x"))?
+    let _ = try std.sys.Net.shutdown_write(fd)
+    fail_if(receive_answer(fd)?.stdout != "x", "echo")?
+}
+
+priv fn huge_frame(path: str) needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let fd = connect(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = try std.sys.Net.send(fd, common.encode_u32(std.u32.MAX))
+    let a = receive_answer(fd)?
+    fail_if(a.exit_code != 2 || !a.stderr.contains("longer than"), "answer ${a.stderr}")?
+    fail_if((try receive(fd, 1)).is_ok(), "the connection is still open")?
+    fail_if(ask(path, echo("x"))? != "x", "echo")?
+}
+
+priv fn subscriber(path: str, args: Vec<str>) -> std.os.Fd needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let fd = connect(path)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    send_request(fd, args)?
+    fd
+}
+
+/// Two subscribers, one of which never reads.
+priv fn stalled_subscriber(path: str) needs { std.sys.Net, std.sys.Unix } fails { Failed } {
+    let stalled = subscriber(path, ["subscribe", "focused-workspace-changed"])?
+    defer std.sys.Net.close_quiet(move stalled)
+    let reader = subscriber(path, ["subscribe", "focused-workspace-changed"])?
+    defer std.sys.Net.close_quiet(move reader)
+    let _ = receive_message(reader)?
+    // Long names fill the queue sooner. Names go back and forth, because a workspace has to change.
+    let long = std.text.repeat("x", 20_000)
+    let worker = connect(path)?
+    defer std.sys.Net.close_quiet(move worker)
+    for i in 0..100 {
+        let name = "$long${i % 2}"
+        send_request(worker, ["workspace", name.clone()])?
+        let a = receive_answer(worker)?
+        fail_if(a.exit_code != 0, "workspace: ${a.stderr}")?
+        fail_if(!receive_message(reader)?.contains("\"workspace\":\"$name\""), "event $i")?
+    }
+    // What was sent before is still readable, and then comes the end.
+    let got = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv(stalled, mut got) ?? 0
+        if n == 0 { break }
+        fail_if(got.len() > 4_000_000, "the stalled subscriber wasn't dropped")?
+    }
+    fail_if(got.len() > 100 * 20_000, "the stalled subscriber got everything")?
+}
+
+/// Runs `action` in the middle of a refresh that waits for a hung app, and returns the milliseconds.
+priv fn while_waiting(action: () -> () fails E) -> u64 needs { Pending, wm.MacEvents } fails E {
+    let before = Pending.slow_reads()
+    wm.MacEvents.post(.Notification("test"))
+    let _ = wait_until({ => Pending.slow_reads() > before })
+    let start = std.perf.now_ns()
+    action()?
+    (std.perf.now_ns() - start) / 1_000_000
+}
+
+priv const LAYOUT: str = "%{window-parent-container-layout}"
+
+/// Keys and commands while the server waits for an app that hangs.
+priv fn hung_app(path: str) needs {
+    Pending, wm.FakeCtl, wm.Mac, wm.MacEvents, std.sys.Net, std.sys.Unix
+} fails { Failed } {
+    open_window(wm.NativeWindow { pid: 2, id: 20 }, "Hangs")
+    open_window(wm.NativeWindow { pid: 1, id: 10 }, "Fine")
+    let count: Vec<str> = ["list-windows", "--all", "--count"]
+    fail_if(!wait_until({ => ask(path, count.clone())? == "2" })?, "waited for 2 windows")?
+    wm.FakeCtl.set_hung(2, true)
+    let layout: Vec<str> = ["list-windows", "--focused", "--format", LAYOUT]
+    for i in 0..6 {
+        let (key, wanted) = if i % 2 == 0 { ("alt-comma", "h_accordion") } else { ("alt-slash", "h_tiles") }
+        let ms = while_waiting({ =>
+            fail_if(!press_key(key), "no hotkey $key")?
+            fail_if(!wait_until({ => ask(path, layout.clone())? == wanted })?, "waited for $wanted")?
+        })?
+        fail_if(ms >= HANG_MS, "$key took $ms ms")?
+        let ms = while_waiting({ => { let _ = ask(path, ["list-workspaces", "--all"])? } })?
+        fail_if(ms >= HANG_MS, "a command took $ms ms")?
+    }
+    // As in AeroSpace, hiding a window needs its frame, so this waits for the app once. The refresh
+    // would wait for it several times.
+    let ms = while_waiting({ => { let _ = ask(path, ["workspace", "2"])? } })?
+    fail_if(ms >= 2 * HANG_MS, "workspace took $ms ms")?
+}
+
+/// False if it takes too long.
+priv fn wait_until(done: () -> bool fails E) -> bool fails E {
+    let end = std.perf.now_ns() + LIMIT_NS
+    while !done()? { if std.perf.now_ns() > end { return false } }
+    true
+}
+
+/// The server gets `quit-server`, or `Quit` while a client's command waits for a hung app.
+priv fn quit(path: str, by_client: bool) needs {
+    Pending, wm.FakeCtl, wm.Mac, wm.MacEvents, std.sys.Net, std.sys.Unix
+} fails { Failed } {
+    let at = wm.NativeWindow { pid: 1, id: 10 }
+    open_window(at, "Notes")
+    fail_if(!wait_until({ => ask(path, ["list-windows", "--all", "--count"])? == "1" })?, "waited for a window")?
+    let listener = subscriber(path, ["subscribe", "mode-changed"])?
+    defer std.sys.Net.close_quiet(move listener)
+    let _ = receive_message(listener)?
+    let _ = ask(path, ["workspace", "2"])?
+    let client = connect(path)?
+    defer std.sys.Net.close_quiet(move client)
+    if by_client {
+        send_request(client, ["quit-server"])?
+        fail_if(receive_answer(client)?.exit_code != 0, "quit-server")?
+    } else {
+        wm.FakeCtl.set_hung(1, true)
+        let before = Pending.slow_reads()
+        send_request(client, echo("x"))?
+        fail_if(!wait_until({ => Pending.slow_reads() > before }), "waited for a slow command")?
+        let late = connect(path)?
+        defer std.sys.Net.close_quiet(move late)
+        wm.MacEvents.post(.Quit)
+        send_request(late, echo("x"))?
+        fail_if(receive_answer(client)?.stdout != "x", "the waiting client")?
+        // Quitting comes first, so nobody works on this one.
+        fail_if(receive_answer(late)?.stderr != "Bloodspace is quitting", "the late client")?
+        wm.FakeCtl.set_hung(1, false)
+    }
+    // The subscriber sees the end.
+    fail_if((try receive(listener, 1)).is_ok(), "an event after the end")?
+    let frame = wm.FakeCtl.frame(at)
+    fail_if(!(frame is .Some(f) && f.x >= 0.0 && f.x < 1900.0), "the window is at $frame")?
+}
+
+priv enum Gate {
+    HundredClients
+    SilentClients
+    TooManyClients
+    LeavingClients
+    HalfClosedClient
+    HugeFrame
+    StalledSubscriber
+    HungApp
+    QuitByClient
+    QuitByEvent
+}
+
+priv fn play(g: Gate, path: str) needs {
+    Pending, wm.FakeCtl, wm.Mac, wm.MacEvents, std.sys.Net, std.sys.Unix
+} fails { Failed } {
+    match g {
+        .HundredClients => hundred_clients(path)?
+        .SilentClients => silent_clients(path)?
+        .TooManyClients => too_many_clients(path)?
+        .LeavingClients => leaving_clients(path)?
+        .HalfClosedClient => half_closed_client(path)?
+        .HugeFrame => huge_frame(path)?
+        .StalledSubscriber => stalled_subscriber(path)?
+        .HungApp => hung_app(path)?
+        .QuitByClient => quit(path, true)?
+        .QuitByEvent => quit(path, false)?
+    }
+}
+
+/// Plays one gate against a server of its own.
+priv fn run_gate(g: Gate) needs {
+    wm.FakeCtl, wm.Mac, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio,
+    std.sys.Unix, std.tasks.Tasks
+} fails { Failed, std.sys.IoError, std.Malformed } {
+    // Not in $TMPDIR, which is almost too long for a socket's path.
+    let dir = std.r#test.TempDir.new_in("/tmp", "bs")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let home = dir.path().clone()
+    let path = dir.join("s")?
+    let env = std.sys.EnvMap.from([("HOME", home.clone()), ("USER", "gate"), (common.ENV_SOCKET, path.clone())])?
+    let code: i32 = -1
+    let result: Result<(), Failed> = .Ok(())
+    provide { std.sys.Env.Fixed(move env), FakeEvents, TestMac(home.clone()), FakeHost(HostSetup {}) } {
+        scope {
+            let clients = fork {
+                let r = try play(g, path)
+                wm.MacEvents.post(.Quit)
+                r
+            }
+            // See `server.run_core`.
+            let kick = fork { () }
+            code = server.run()
+            kick.join_ok()
+            result = clients.join_ok()
+        }
+    }
+    if result is .Err(e) {
+        // A failed test shows only the type of its error.
+        std.sys.Stdio.eprintln("The gate failed: ${e.what}")
+        fail e.clone()
+    }
+    fail_if(code != 0, "exit status $code")?
+    fail_if(std.sys.Fs.exists(path)?, "the socket is still there")?
+}
+
+test "a hundred clients at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.HundredClients)? }
+}
+
+test "silent clients hold nobody up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.SilentClients)? }
+}
+
+test "more clients than there is room for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.TooManyClients)? }
+}
+
+test "clients that leave midway" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.LeavingClients)? }
+}
+
+test "a client that stops sending gets its answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.HalfClosedClient)? }
+}
+
+test "a frame that claims a huge size" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.HugeFrame)? }
+}
+
+test "a stalled subscriber is dropped and the others get their events" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.StalledSubscriber)? }
+}
+
+test "keys and commands work while an app hangs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.HungApp)? }
+}
+
+test "quit-server answers, restores and cleans up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.QuitByClient)? }
+}
+
+test "quitting while clients wait" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } { run_gate(.QuitByEvent)? }
+}

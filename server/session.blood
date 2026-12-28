@@ -1,11 +1,11 @@
 /// The only calls of the session API of `World`.
 namespace server
 
-fn load_config(mut w: wm.World, forced_path: Option<str>) needs { std.sys.Env } {
-    w.home = std.sys.Env.var("HOME") ?? ""
-    w.xdg_config_home = std.sys.Env.var("XDG_CONFIG_HOME")
-    w.forced_config_path = forced_path.clone()
-    for (name, value) in std.sys.Env.vars() { w.process_env.insert(name.clone(), value.clone()) }
+fn load_config(mut w: wm.World, forced_path: Option<str>) needs { wm.Mac, std.sys.Env } {
+    let env: Map<str, str> = Map.new()
+    for (name, value) in std.sys.Env.vars() { env.insert(name.clone(), value.clone()) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    w.load_config(home, std.sys.Env.var("XDG_CONFIG_HOME"), forced_path, env)
 }
 
 fn start_session(mut w: wm.World, _user: str) needs { wm.Mac } { let _ = w.sync_screens() }
