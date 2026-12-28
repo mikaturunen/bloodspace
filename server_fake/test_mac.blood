@@ -36,6 +36,9 @@ layer TestMac(move home: str): wm.Mac needs { wm.Mac, Pending, std.sys.Clock, st
     fn write_file(path: str, text: str) -> bool {
         (try std.sys.write_text(real_path(home, path), text)).is_ok()
     }
-    fn remove_file(path: str) { let _ = try std.sys.Fs.remove(real_path(home, path)) }
+    fn remove_file(path: str) {
+        // It may be missing.
+        let _ = (try std.sys.Fs.remove(real_path(home, path))).is_ok()
+    }
     ..
 }

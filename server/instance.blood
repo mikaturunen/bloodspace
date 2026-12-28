@@ -45,7 +45,9 @@ priv fn answers(socket: str) -> bool needs { std.sys.Net, std.sys.Unix } {
 
 /// Starts listening. Only for the holder of the lock, because it replaces the file of a server that
 /// crashed.
-fn open_socket(socket: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Net, std.sys.Unix } fails { Exit } {
+fn open_socket(socket: str) -> std.os.Fd needs {
+    std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix
+} fails { Exit } {
     remove_socket(socket)
     try {
         let fd = std.sys.Unix.listen_with_mode(socket, BACKLOG, 0o600)?
@@ -57,4 +59,8 @@ fn open_socket(socket: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Net, std.sy
     }
 }
 
-fn remove_socket(socket: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(socket) }
+fn remove_socket(socket: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.remove(socket)? } catch {
+        e => if !(e.kind is .NotFound) { std.sys.Stdio.eprintln("Can't remove $socket: $e") }
+    }
+}

@@ -77,14 +77,14 @@ fn serve(
 priv fn close_all(move s: Sockets) needs { std.sys.Net, std.sys.Poll } {
     let Sockets { poller, listener, clients, .. } = move s
     Vec.drain_with(move clients) { move c => close_client(move c) }
-    std.sys.Net.close_quiet(move listener)
-    let _ = try std.sys.Poll.close(mut poller)
+    close_endpoint(Endpoint { poller: move poller, listener: move listener })
 }
 
 fn close_endpoint(move e: Endpoint) needs { std.sys.Net, std.sys.Poll } {
     let Endpoint { poller, listener } = move e
     std.sys.Net.close_quiet(move listener)
-    let _ = try std.sys.Poll.close(mut poller)
+    // The poller is gone either way.
+    let _ = (try std.sys.Poll.close(mut poller)).is_ok()
 }
 
 priv fn close_client(move c: Client) needs { std.sys.Net } {
@@ -129,8 +129,10 @@ priv fn Sockets.advance_clients(mut s: Sockets, link: Link) needs { std.sys.Net,
 }
 
 priv fn Sockets.drop_client(mut s: Sockets, i: u64) needs { std.sys.Net, std.sys.Poll } {
-    let raw = s.clients[i].fd.borrow().raw_fd()
-    let _ = try std.sys.Poll.deregister(mut s.poller, raw)
+    if s.clients[i].reads || s.clients[i].writes {
+        // If it fails, closing the socket ends the watch too.
+        let _ = (try std.sys.Poll.deregister(mut s.poller, s.clients[i].fd.borrow().raw_fd())).is_ok()
+    }
     if s.clients.try_remove(i) is .Some(c) { close_client(move c) }
 }
 

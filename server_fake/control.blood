@@ -172,7 +172,8 @@ fn serve_control(listener: std.os.Fd) needs {
         }
         let words = (read_line(client) ?? "").split(" ")
         let reply = execute(words, mut windows) catch { BadCommand { message } => "error: $message" }
-        let _ = try std.sys.Net.send(client, "$reply\n")
+        // The script may have gone already.
+        let _ = (try std.sys.Net.send(client, "$reply\n")).is_ok()
         std.sys.Net.close_quiet(move client)
     }
 }

@@ -259,6 +259,7 @@ priv fn quit(path: str, by_client: bool) needs {
     fail_if(!(frame is .Some(f) && f.x >= 0.0 && f.x < 1900.0), "the window is at $frame")?
 }
 
+@derive(Copy)
 priv enum Gate {
     HundredClients
     SilentClients

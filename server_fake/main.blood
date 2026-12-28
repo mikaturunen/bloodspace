@@ -38,6 +38,8 @@ fn run_fake(socket: str) -> i32 needs {
         control.cancel()
     }
     std.sys.Net.close_quiet(move listener)
-    let _ = try std.sys.Fs.remove(path)
+    try { std.sys.Fs.remove(path)? } catch {
+        e => std.sys.Stdio.eprintln("Can't remove $path: $e")
+    }
     code
 }

@@ -12,7 +12,11 @@ pub fn run() -> i32 needs {
 } {
     try { start()? } catch {
         Exit { code, out, err } => {
-            if out != "" { let _ = try std.sys.Stdio.write_out("$out\n") }
+            if out != "" {
+                try { std.sys.Stdio.write_out("$out\n")? } catch {
+                    std.sys.IoError { .. } => return common.EXIT_FAIL
+                }
+            }
             if err != "" { std.sys.Stdio.eprintln(err) }
             code
         }
