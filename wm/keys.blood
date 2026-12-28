@@ -1,0 +1,119 @@
+/// Key names, keyboard layouts and hotkey notation such as `alt-shift-h`.
+namespace wm
+
+/// The names of the physical keys on a QWERTY keyboard with their virtual key codes, which are the
+/// `kVK_*` constants of Carbon's `Events.h`.
+const KEYS: [(str, u16); 100] = [
+    ("sectionSign", 0x0A), ("0", 0x1D), ("1", 0x12), ("2", 0x13), ("3", 0x14), ("4", 0x15),
+    ("5", 0x17), ("6", 0x16), ("7", 0x1A), ("8", 0x1C), ("9", 0x19), ("minus", 0x1B),
+    ("equal", 0x18), ("q", 0x0C), ("w", 0x0D), ("e", 0x0E), ("r", 0x0F), ("t", 0x11), ("y", 0x10),
+    ("u", 0x20), ("i", 0x22), ("o", 0x1F), ("p", 0x23), ("leftSquareBracket", 0x21),
+    ("rightSquareBracket", 0x1E), ("backslash", 0x2A), ("a", 0x00), ("s", 0x01), ("d", 0x02),
+    ("f", 0x03), ("g", 0x05), ("h", 0x04), ("j", 0x26), ("k", 0x28), ("l", 0x25),
+    ("semicolon", 0x29), ("quote", 0x27), ("z", 0x06), ("x", 0x07), ("c", 0x08), ("v", 0x09),
+    ("b", 0x0B), ("n", 0x2D), ("m", 0x2E), ("comma", 0x2B), ("period", 0x2F), ("slash", 0x2C),
+    ("keypad0", 0x52), ("keypad1", 0x53), ("keypad2", 0x54), ("keypad3", 0x55), ("keypad4", 0x56),
+    ("keypad5", 0x57), ("keypad6", 0x58), ("keypad7", 0x59), ("keypad8", 0x5B), ("keypad9", 0x5C),
+    ("keypadClear", 0x47), ("keypadDecimalMark", 0x41), ("keypadDivide", 0x4B),
+    ("keypadEnter", 0x4C), ("keypadEqual", 0x51), ("keypadMinus", 0x4E), ("keypadMultiply", 0x43),
+    ("keypadPlus", 0x45), ("pageUp", 0x74), ("pageDown", 0x79), ("home", 0x73), ("end", 0x77),
+    ("forwardDelete", 0x75), ("f1", 0x7A), ("f2", 0x78), ("f3", 0x63), ("f4", 0x76), ("f5", 0x60),
+    ("f6", 0x61), ("f7", 0x62), ("f8", 0x64), ("f9", 0x65), ("f10", 0x6D), ("f11", 0x67),
+    ("f12", 0x6F), ("f13", 0x69), ("f14", 0x6B), ("f15", 0x71), ("f16", 0x6A), ("f17", 0x40),
+    ("f18", 0x4F), ("f19", 0x50), ("f20", 0x5A), ("backtick", 0x32), ("space", 0x31),
+    ("enter", 0x24), ("esc", 0x35), ("backspace", 0x33), ("tab", 0x30), ("left", 0x7B),
+    ("down", 0x7D), ("up", 0x7E), ("right", 0x7C),
+]
+
+/// The names that differ from `KEYS`, each with the physical key it stands for.
+const DVORAK: [(str, str); 33] = [
+    ("leftSquareBracket", "minus"), ("rightSquareBracket", "equal"), ("quote", "q"),
+    ("comma", "w"), ("period", "e"), ("p", "r"), ("y", "t"), ("f", "y"), ("g", "u"), ("c", "i"),
+    ("r", "o"), ("l", "p"), ("slash", "leftSquareBracket"), ("equal", "rightSquareBracket"),
+    ("o", "s"), ("e", "d"), ("u", "f"), ("i", "g"), ("d", "h"), ("h", "j"), ("t", "k"),
+    ("n", "l"), ("s", "semicolon"), ("minus", "quote"), ("semicolon", "z"), ("q", "x"),
+    ("j", "c"), ("k", "v"), ("x", "b"), ("b", "n"), ("w", "comma"), ("v", "period"),
+    ("z", "slash"),
+]
+
+const COLEMAK: [(str, str); 17] = [
+    ("f", "e"), ("p", "r"), ("g", "t"), ("j", "y"), ("l", "u"), ("u", "i"), ("y", "o"),
+    ("semicolon", "p"), ("r", "s"), ("s", "d"), ("t", "f"), ("d", "g"), ("n", "j"), ("e", "k"),
+    ("i", "l"), ("o", "semicolon"), ("k", "n"),
+]
+
+@derive(Copy, Eq, Show)
+pub enum KeyPreset { Qwerty, Dvorak, Colemak }
+
+pub fn KeyPreset.all() -> Vec<KeyPreset> { [.Qwerty, .Dvorak, .Colemak] }
+pub fn KeyPreset.raw(p: KeyPreset) -> str {
+    match p { .Qwerty => "qwerty", .Dvorak => "dvorak", .Colemak => "colemak" }
+}
+
+/// The key code of a physical key by its QWERTY name.
+pub fn key_code(name: str) -> Option<u16> {
+    for k in KEYS { if k.0 == name { return .Some(k.1) } }
+    .None
+}
+
+/// The QWERTY name of a key code.
+pub fn key_name(code: u16) -> Option<str> {
+    for k in KEYS { if k.1 == code { return .Some(k.0.clone()) } }
+    .None
+}
+
+/// What each key name in the config means.
+pub fn KeyPreset.keys(p: KeyPreset) -> Map<str, u16> {
+    let out: Map<str, u16> = Map.new()
+    for k in KEYS { out.insert(k.0.clone(), k.1) }
+    match p {
+        .Qwerty => {},
+        .Dvorak => for k in DVORAK { rename_key(mut out, k) },
+        .Colemak => for k in COLEMAK { rename_key(mut out, k) },
+    }
+    out
+}
+
+priv fn rename_key(mut keys: Map<str, u16>, k: (str, str)) {
+    if key_code(k.1) is .Some(code) { keys.insert(k.0.clone(), code) }
+}
+
+/// Reads `alt-shift-h`. The error is a message for the user.
+pub fn parse_hotkey(notation: str, keys: Map<str, u16>) -> Result<Hotkey, str> {
+    let parts = notation.split("-").filter { p => p != "" }
+    let key = parts.pop() ?? ""
+    let modifiers = Modifiers {}
+    for p in parts {
+        match p {
+            "alt" => modifiers.option = true,
+            "ctrl" => modifiers.control = true,
+            "cmd" => modifiers.command = true,
+            "shift" => modifiers.shift = true,
+            _ => return .Err("Can't parse modifiers in '$notation' binding"),
+        }
+    }
+    let .Some(code) = keys.lookup(key) else {
+        return .Err("Can't parse the key in '$notation' binding")
+    }
+    .Ok(Hotkey { key_code: code, modifiers })
+}
+
+/// The one text for each hotkey, whatever layout and order of modifiers the config used.
+pub fn Hotkey.text(k: Hotkey) -> str {
+    let parts: Vec<str> = []
+    if k.modifiers.option { parts.push("alt") }
+    if k.modifiers.control { parts.push("ctrl") }
+    if k.modifiers.command { parts.push("cmd") }
+    if k.modifiers.shift { parts.push("shift") }
+    parts.push(key_name(k.key_code) ?? "${k.key_code}")
+    std.text.join(parts, "-")
+}
+
+/// The keys to give to `Mac.set_hotkeys`. `KeyPressed(i)` then means `mode.bindings[i]`.
+pub fn Mode.hotkeys(m: Mode) -> Vec<Hotkey> { [b.hotkey for b in m.bindings] }
+
+/// The binding with this text in the config, such as for `trigger-binding`.
+pub fn Mode.find_notation(m: Mode, notation: str) -> Option<view HotkeyBinding> {
+    for b in m.bindings { if b.notation == notation { return .Some(b) } }
+    .None
+}

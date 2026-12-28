@@ -1,0 +1,71 @@
+namespace wm.tests
+
+test "key codes and names are one to one" {
+    let keys = wm.KeyPreset.Qwerty.keys()
+    assert keys.len() == 100
+    for name in keys.keys() {
+        let .Some(code) = wm.key_code(name) else { fail NotFound {} }
+        assert wm.key_name(code) == .Some(name.clone())
+    }
+}
+
+/// Every pair of the upstream table, not only the ones that differ from QWERTY.
+priv fn check_layout(preset: wm.KeyPreset, pairs: Vec<(str, str)>) {
+    let keys = preset.keys()
+    for p in pairs { assert keys.lookup(p.0) == wm.key_code(p.1) }
+}
+
+test "dvorak" {
+    check_layout(.Dvorak, [
+        ("leftSquareBracket", "minus"), ("rightSquareBracket", "equal"), ("quote", "q"),
+        ("comma", "w"), ("period", "e"), ("p", "r"), ("y", "t"), ("f", "y"), ("g", "u"), ("c", "i"),
+        ("r", "o"), ("l", "p"), ("slash", "leftSquareBracket"), ("equal", "rightSquareBracket"),
+        ("backslash", "backslash"), ("a", "a"), ("o", "s"), ("e", "d"), ("u", "f"), ("i", "g"),
+        ("d", "h"), ("h", "j"), ("t", "k"), ("n", "l"), ("s", "semicolon"), ("minus", "quote"),
+        ("semicolon", "z"), ("q", "x"), ("j", "c"), ("k", "v"), ("x", "b"), ("b", "n"), ("m", "m"),
+        ("w", "comma"), ("v", "period"), ("z", "slash"),
+    ])
+}
+
+test "colemak" {
+    check_layout(.Colemak, [
+        ("q", "q"), ("w", "w"), ("f", "e"), ("p", "r"), ("g", "t"), ("j", "y"), ("l", "u"),
+        ("u", "i"), ("y", "o"), ("semicolon", "p"), ("leftSquareBracket", "leftSquareBracket"),
+        ("rightSquareBracket", "rightSquareBracket"), ("backslash", "backslash"), ("a", "a"),
+        ("r", "s"), ("s", "d"), ("t", "f"), ("d", "g"), ("h", "h"), ("n", "j"), ("e", "k"),
+        ("i", "l"), ("o", "semicolon"), ("quote", "quote"), ("z", "z"), ("x", "x"), ("c", "c"),
+        ("v", "v"), ("b", "b"), ("k", "n"), ("m", "m"), ("comma", "comma"), ("period", "period"),
+        ("slash", "slash"),
+    ])
+}
+
+test "hotkey notation" {
+    let keys = wm.KeyPreset.Qwerty.keys()
+    let alt_shift_h = wm.Hotkey { key_code: 4, modifiers: wm.Modifiers { option: true, shift: true } }
+    assert wm.parse_hotkey("alt-shift-h", keys) == .Ok(alt_shift_h)
+    assert wm.parse_hotkey("shift-alt-h", keys) == .Ok(alt_shift_h)
+    assert wm.parse_hotkey("-alt--shift-h", keys) == .Ok(alt_shift_h)
+    assert alt_shift_h.text() == "alt-shift-h"
+    assert wm.parse_hotkey("esc", keys) == .Ok(wm.Hotkey { key_code: 53, modifiers: wm.Modifiers {} })
+    assert wm.parse_hotkey("alt-hh", keys) == .Err("Can't parse the key in 'alt-hh' binding")
+    assert wm.parse_hotkey("aalt-j", keys) == .Err("Can't parse modifiers in 'aalt-j' binding")
+    assert wm.parse_hotkey("aalt-hh", keys) == .Err("Can't parse modifiers in 'aalt-hh' binding")
+    assert wm.parse_hotkey("alt-", keys) == .Err("Can't parse the key in 'alt-' binding")
+    assert wm.parse_hotkey("", keys) == .Err("Can't parse the key in '' binding")
+}
+
+test "the text of any hotkey parses back to it" {
+    let keys = wm.KeyPreset.Qwerty.keys()
+    for name in keys.keys() {
+        for bits in 0u64..16 {
+            let modifiers = wm.Modifiers {
+                command: bits & 1 != 0
+                option: bits & 2 != 0
+                control: bits & 4 != 0
+                shift: bits & 8 != 0
+            }
+            let hotkey = wm.Hotkey { key_code: wm.key_code(name) ?? 0, modifiers }
+            assert wm.parse_hotkey(hotkey.text(), keys) == .Ok(hotkey)
+        }
+    }
+}
