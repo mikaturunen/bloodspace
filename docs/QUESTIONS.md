@@ -75,7 +75,7 @@ Format:
 - Asked by: 1e, 2026-12-28
 - Answer: After each session the core gives the host a snapshot marked as a crash (`World.keep_world_for_crash`). The host writes it only after a trap, once the windows are back on screen. The next start then asks whether to restore it, as AeroSpace does.
 - Based on: `dieT` in `commonUtil.swift`, `beforeTermination` in `appBundleUtil.swift`
-- Changed: `write_file_on_crash` in `wm/mac.blood`, `mac/shim_ui_app.m`, `app/main.m`
+- Changed: `write_file_on_crash` in `wm/mac.blood`; since phase 6 the watchdog writes it, `mac/watchdog.blood`
 
 ## Q11: Who writes the callbacks such as `on-window-detected`?
 - Asked by: 3b, 2026-12-28
@@ -122,8 +122,8 @@ Format:
 ## Q18: How long may a slow app take?
 - Asked by: 4b, 2026-12-28
 - Answer: One second for all requests of a read, and ten for the first look at the start, so that its windows find their old places. A late answer isn't lost: it counts for the next look. A hung app can't hold up the start for long, because subscribing to it already fails after a second.
-- Based on: `MacApp.swift` and `initAppBundle.swift`, where every request has one second and the sum has no limit; the tests of `mac/shim_ax_jobs.m`
-- Changed: `ReadMode.Startup` in `wm/mac.blood`; the queue in the shim
+- Based on: `MacApp.swift` and `initAppBundle.swift`, where every request has one second and the sum has no limit; `mac/jobs_tests.blood`
+- Changed: `ReadMode.Startup` in `wm/mac.blood`; `mac/jobs.blood`
 
 ## Q19: Does a pattern match a title that can't be read?
 - Asked by: 4b, 2026-12-28

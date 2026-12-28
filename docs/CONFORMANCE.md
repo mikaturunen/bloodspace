@@ -199,6 +199,7 @@ the file" means that the rest of the file is the same.
 | `AppBundle/util/appBundleUtil.swift` | Quitting waits for each window, without a limit | `mac/host.blood`, `mac/ax.blood` | deliberate difference: at most 3 s per window, and a hung app is waited for once. After 10 s the app ends without its core, and the watchdog puts the windows back |
 | `AppBundle/util/appBundleUtil.swift` | Saves the layout while crashing | `mac/watchdog.blood` | deliberate difference: saves the one from after the last session, because the core can't run after a trap |
 | `AppBundle/util/appBundleUtil.swift` | Puts windows back when there is no core | `mac/ax_restore.blood` | deliberate difference: centred on the window's own monitor at the size it had when found |
+| `AppBundle/util/appBundleUtil.swift` | SIGHUP | `mac/host.blood` | deliberate difference: quits like SIGTERM. Upstream handles only SIGTERM and SIGINT, so a closed terminal would leave windows hidden |
 | `AppBundle/util/appBundleUtil.swift` | everything else | `wm/quit.blood`, `mac/host.blood`, `mac/ui_app.blood` | same |
 | `AppBundle/util/AwaitableOneTimeBroadcastLatch.swift` | everything in the file | `mac/jobs.blood` | deliberate difference: not needed; a read is a batch under one lock instead of tasks that wait for each other (PLAN.md 5) |
 | `AppBundle/util/AxSubscription.swift` | everything in the file | `mac/ax_app.blood` | same |
@@ -331,7 +332,7 @@ the file" means that the rest of the file is the same.
 | `Common/util/CaseInsensitiveRegex.swift` | The same for command arguments | `server/session.blood` | same |
 | `Common/util/CaseInsensitiveRegex.swift` | everything else | `common/regex.blood` | same |
 | `Common/util/CollectionEx.swift` | Swift helper or type without behaviour of its own | none | same |
-| `Common/util/commonUtil.swift` | Crash report has a stack trace and asks to report to AeroSpace | `mac/crash.blood` | deliberate difference: neither; Blood gives no stack trace, and it isn't AeroSpace's bug |
+| `Common/util/commonUtil.swift` | Crash report asks to report to AeroSpace | `mac/crash.blood` | deliberate difference: it doesn't ask that, because it isn't AeroSpace's bug. It has a stack trace too |
 | `Common/util/commonUtil.swift` | Exit status after a crash | `app_test/run.sh` | deliberate difference: 101, which Blood gives every trap; upstream calls `fatalError`, so a signal ends it |
 | `Common/util/commonUtil.swift` | Text for states that should be impossible | `wm/commands/shared_messages.blood` | deliberate difference: one short sentence instead of the dump for AeroSpace's bug tracker |
 | `Common/util/commonUtil.swift` | everything else | `wm/commands/shared_messages.blood` | same |

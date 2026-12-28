@@ -16,15 +16,12 @@ deliberate difference.
 
 ## Facts established by a spike
 
-- A Blood `main` can call an Objective-C function that runs `NSApplication` on the main thread
-  while a `fork`ed Blood task blocks on a queue in the shim. It exits cleanly.
-- An Objective-C host survives a Blood trap. With the core as a static library, an out-of-bounds trap
-  in the core and one in a forked task both returned to the host, which ran its restore step and
-  exited with code 0. (The prototype only logged the restore; it moved no windows.)
-- Blood then never needs to be called back from C: every OS callback becomes a queued event.
-- `toml` and `regex` exist as first-party Blood packages. Blood has no `AXUIElement`, `NSStatusItem`,
-  hotkey or event-monitor bindings, so some Objective-C is unavoidable. Blood's own `ui.desktop`
-  package uses the same pattern (a narrow `.m` shim behind an `extern service`).
+These led to a first version with an Objective-C host. [Phase 6](#phase-6-no-objective-c) replaced it and has newer experiments.
+
+- A Blood core can run next to `NSApplication` on the main thread, and every callback of macOS can become a queued event.
+- A Blood trap runs no `defer`, so the core can't put the windows back itself.
+- `toml` and `regex` exist as first-party Blood packages. Blood has no bindings for `AXUIElement`, `NSStatusItem`,
+  hotkeys or event monitors, so `mac` declares them itself.
 
 ## Packages (one Blood workspace)
 
@@ -67,13 +64,9 @@ deliberate difference.
    `AXEnhancedUserInterface` off around it. No new window is registered while the mouse button is down.
 8. **Termination.** Menu quit, `quit-server`, SIGTERM and SIGINT become one `Quit` event. The core
    replies to the client, restores every window, saves the world, then calls `terminate`. A
-   `willTerminate` that starts elsewhere (logout) waits for the core with a time limit. A Blood trap
-   runs no `defer` or exit handler, so the app is an Objective-C `main` that hosts the Blood core as a
-   static library. The core is one long `@export` call on its own thread. A trap in the core or in a
-   task it forked makes that call return with `blood_last_trap_code()` set. The host then restores the
-   windows from its own copy of window ids and floating sizes, logs the trap and exits. Some traps
-   still end the process, such as one inside a callback passed to C, so there are none of those.
-   A static library can't declare `frameworks`, so the host's link step names them.
+   logout goes through the same `terminate:` and waits for the core with a time limit. A Blood trap runs no `defer`
+   or exit handler and ends the process, so a second process, the watchdog, restores the windows from its
+   own list (phase 6).
 9. **Monitors are a snapshot.** The main thread publishes it at start and on screen changes; the core
    copies it at session start. The core never waits synchronously on the main thread.
 10. **Lock screen.** Four parts, all required: the closed-windows cache and its reset rule, no window
