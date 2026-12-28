@@ -1,20 +1,76 @@
 namespace native
 
+priv fn sample_home(id: u32) -> Home {
+    Home { at: wm.NativeWindow { pid: 1, id }, size: common.Size { width: 3.0, height: 4.0 } }
+}
+
 test "only the last crash file and the last areas wait" {
     let o = Outbox.new()
     defer Outbox.release(move o)
-    let w = wm.NativeWindow { pid: 1, id: 2 }
-    let home = Home { at: w, size: common.Size { width: 3.0, height: 4.0 } }
+    let home = sample_home(2)
     let area = Area {
         screen: common.Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }
         usable: common.Rect { x: 0.0, y: 1.0, width: 10.0, height: 9.0 }
     }
     let all: Vec<Note> = [
         .CrashFile { path: "a", text: "1" }, .Areas([]), .Found(home), .CrashFile { path: "a", text: "2" }, .Areas([area]),
-        .Gone(w), .Clean,
+        .Gone(home.at), .Clean,
     ]
     for n in all { o.post(n) }
-    assert o.take() == [.Found(home), .CrashFile { path: "a", text: "2" }, .Areas([area]), .Gone(w), .Clean]
+    assert o.take(1) == .Some([.Found(home), .CrashFile { path: "a", text: "2" }, .Areas([area]), .Gone(home.at), .Clean])
     o.post(.Restore)
-    assert o.take() == [.Restore]
+    assert o.take(1) == .Some([.Restore])
+}
+
+test "flushing waits until the notes are written, and only if somebody writes them" {
+    provide { std.sys.Host } {
+        let o = Outbox.new()
+        defer Outbox.release(move o)
+        o.post(.Clean)
+        assert o.flush(0)
+        assert o.start_writing()
+        assert !o.flush(10)
+        assert o.take(1) == .Some([.Clean])
+        assert !o.flush(10)
+        o.written()
+        assert o.flush(0)
+        o.post(.Restore)
+        assert !o.flush(10)
+        o.close()
+        assert o.flush(0)
+        o.post(.Clean)
+        assert o.flush(0)
+        assert !o.start_writing()
+    }
+}
+
+test "a flush ends when another thread writes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for _ in 0..200 {
+            let o = Outbox.new()
+            defer Outbox.release(move o)
+            assert o.start_writing()
+            o.post(.Clean)
+            scope {
+                let writer = fork {
+                    let _ = o.take(1)
+                    o.written()
+                }
+                // The pool starts a thread for a task only once another one is queued behind it.
+                let kick = fork { () }
+                assert o.flush(5000)
+                kick.join_ok()
+                writer.join_ok()
+            }
+        }
+    }
+}
+
+test "the end of a watchdog ends only the wait of its own writer" {
+    let o = Outbox.new()
+    defer Outbox.release(move o)
+    o.post(.Clean)
+    o.watchdog_ended(7)
+    assert o.take(7) == .None
+    assert o.take(8) == .Some([.Clean])
 }
