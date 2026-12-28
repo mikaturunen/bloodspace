@@ -67,7 +67,8 @@ installation.
    ```sh
    rm -rf ~/Library/Application\ Support/bloodspace ~/Library/Caches/bloodspace
    rm -rf ~/Library/Saved\ Application\ State/bloodspace.savedState /tmp/bloodspace
-   rm -f "/tmp/bloodspace-$USER.sock" "/tmp/bloodspace-$USER.sock.lock" "/tmp/bloodspace-$USER.world.json"
+   rm -f "/tmp/bloodspace-$USER.sock" "/tmp/bloodspace-$USER.sock.lock"
+   rm -f "/tmp/bloodspace-$USER.sock.restoring" "/tmp/bloodspace-$USER.world.json"
    ```
 
 7. If System Settings still lists Bloodspace under General > Login Items & Extensions or under Privacy &

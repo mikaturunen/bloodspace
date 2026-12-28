@@ -81,6 +81,7 @@ licence, see [LICENSE](../LICENSE). The comparison is with its commit `fa7f7c0`.
 |---|---|
 | `/tmp/bloodspace-$USER.sock` | The socket. Only the user can open it |
 | `/tmp/bloodspace-$USER.sock.lock` | Stops a second server. It stays |
+| `/tmp/bloodspace-$USER.sock.restoring` | Makes a new start wait while windows are put back after a crash. It stays |
 | `/tmp/bloodspace-$USER.world.json` | The layout for the next start, which deletes it |
 | `/tmp/bloodspace/bloodspace-runtime-error.txt` | The report of the last crash |
 

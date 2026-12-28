@@ -126,6 +126,7 @@ if [ -z "$prefix" ]; then
   user=${USER:-${LOGNAME:-}}
   remove_own "/tmp/bloodspace-$user.sock"
   remove_own "/tmp/bloodspace-$user.sock.lock"
+  remove_own "/tmp/bloodspace-$user.sock.restoring"
   remove_own "/tmp/bloodspace-$user.world.json"
   remove_own /tmp/bloodspace
   remove_own "$HOME/Library/Caches/bloodspace"
