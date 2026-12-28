@@ -9,10 +9,11 @@ pub fn run_focus(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i
     }
     let target = w.resolve_target_or_report_error(own, env, mut io) ?? { return common.EXIT_FAIL }
     if target.window is .Some(window) {
-        let native = args.fail_if_macos_native_fullscreen
-        if w.should_fail_because_fullscreen(window, args.fail_if_fullscreen, native) {
-            return common.EXIT_FAIL
+        let fail_if = FailIf {
+            fullscreen: args.fail_if_fullscreen
+            native_fullscreen: args.fail_if_macos_native_fullscreen
         }
+        if w.should_fail_because_fullscreen(window, fail_if) { return common.EXIT_FAIL }
     }
     if !args.floating_as_tiling { return w.focus_target(target, args, mut io) }
     let floating = w.make_floating_windows_seen_as_tiling(target.workspace)

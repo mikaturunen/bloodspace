@@ -7,12 +7,14 @@ pub fn World.is_in_native_state(w: World, window: NodeId, state: NativeState) ->
     replies[0] == .State(state)
 }
 
-/// For `--fail-if-fullscreen` and `--fail-if-macos-native-fullscreen`.
-pub fn World.should_fail_because_fullscreen(
-    w: World, window: NodeId, fail_if_fullscreen: bool, fail_if_native: bool,
-) -> bool needs { Mac } {
-    if fail_if_fullscreen && w.tree.at(window).window.fullscreen { return true }
-    fail_if_native && w.is_in_native_state(window, .Fullscreen)
+/// `--fail-if-fullscreen` and `--fail-if-macos-native-fullscreen`.
+@derive(Copy)
+pub struct FailIf { pub fullscreen: bool, pub native_fullscreen: bool }
+
+pub fn World.should_fail_because_fullscreen(w: World, window: NodeId, flags: FailIf) -> bool
+    needs { Mac } {
+    if flags.fullscreen && w.tree.at(window).window.fullscreen { return true }
+    flags.native_fullscreen && w.is_in_native_state(window, .Fullscreen)
 }
 
 /// Puts a window back into the layout after it left fullscreen, was unminimised or its app was

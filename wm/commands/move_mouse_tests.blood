@@ -1,0 +1,70 @@
+namespace wm.tests
+
+priv fn set_mouse(x: f64, y: f64) needs { wm.FakeCtl } {
+    wm.FakeCtl.set_mouse(common.Point { x, y }, false)
+}
+
+priv fn mouse_is_at(x: f64, y: f64) -> bool needs { wm.Mac } {
+    wm.Mac.mouse_location() == common.Point { x, y }
+}
+
+test "move mouse to a window" {
+    provide { wm.FakeMac } {
+        // At x 100 to 200.
+        let w = world_with_real_windows(1)
+        expect_silent(mut w, "move-mouse window-lazy-center")
+        assert mouse_is_at(150.0, 50.0)
+        set_mouse(110.0, 10.0)
+        let r = run_line(mut w, "move-mouse window-lazy-center")
+        assert r.code == 0
+        let tip = "Tip: use --fail-if-noop to exit with non-zero code"
+        assert r.err == ["The mouse already belongs to the window. $tip"]
+        let failed = run_line(mut w, "move-mouse --fail-if-noop window-lazy-center")
+        assert failed.code == 2
+        assert failed.err == []
+        assert mouse_is_at(110.0, 10.0)
+        expect_silent(mut w, "move-mouse window-force-center")
+        assert mouse_is_at(150.0, 50.0)
+    }
+}
+
+test "move mouse prefers the last layout over what macOS says" {
+    provide { wm.FakeMac } {
+        let w = world_with_real_windows(1)
+        let rect = common.Rect { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 }
+        w.tree.edit(w.test_window(1), { mut n => n.physical_rect = .Some(rect) })
+        expect_silent(mut w, "move-mouse window-force-center")
+        assert mouse_is_at(960.0, 540.0)
+    }
+}
+
+test "move mouse to a monitor" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        expect_silent(mut w, "focus-monitor left")
+        expect_silent(mut w, "move-mouse monitor-lazy-center")
+        assert mouse_is_at(-500.0, 540.0)
+        set_mouse(-10.0, 10.0)
+        let r = run_line(mut w, "move-mouse monitor-lazy-center")
+        let tip = "Tip: use --fail-if-noop to exit with non-zero code"
+        assert r.err == ["The mouse already belongs to the monitor. $tip"]
+        assert run_line(mut w, "move-mouse monitor-lazy-center --fail-if-noop").code == 2
+        assert mouse_is_at(-10.0, 10.0)
+        expect_silent(mut w, "move-mouse monitor-force-center")
+        assert mouse_is_at(-500.0, 540.0)
+    }
+}
+
+test "move mouse says why there is no window to go to" {
+    provide { wm.FakeMac } {
+        let empty = wm.test_world()
+        let r = run_line(mut empty, "move-mouse window-lazy-center")
+        assert r.code == 2
+        assert r.err == ["No window is focused"]
+        // macOS doesn't know this window.
+        let w = world_with([.Window(1)], 1)
+        let unknown = run_line(mut w, "move-mouse window-force-center")
+        assert unknown.code == 2
+        assert unknown.err == ["Failed to get rect of window '1'"]
+    }
+}

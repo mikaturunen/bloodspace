@@ -1,0 +1,48 @@
+/// FocusMonitorCommandTest.swift only tests the parser, so these tests are our own.
+namespace wm.tests
+
+/// The workspace that has the focus after `line`, starting from `from`.
+priv fn focus_from(from: str, line: str) -> str needs { wm.Mac, wm.FakeCtl } {
+    let w = world_on_three_screens()
+    let ws = w.workspace_or_create(from)
+    assert w.focus_workspace(ws)
+    expect_silent(mut w, line)
+    assert w.broken() == .None
+    focused_workspace(mut w)
+}
+
+test "focus monitor by direction" {
+    provide { wm.FakeMac } { assert focus_from("main", "focus-monitor left") == "left" }
+    provide { wm.FakeMac } { assert focus_from("left", "focus-monitor right") == "main" }
+    provide { wm.FakeMac } { assert focus_from("main", "focus-monitor down") == "below" }
+    provide { wm.FakeMac } { assert focus_from("left", "focus-monitor down") == "below" }
+    provide { wm.FakeMac } { assert focus_from("left", "focus-monitor --wrap-around left") == "main" }
+}
+
+test "focus monitor by order" {
+    provide { wm.FakeMac } { assert focus_from("left", "focus-monitor next") == "main" }
+    provide { wm.FakeMac } { assert focus_from("main", "focus-monitor next") == "below" }
+    provide { wm.FakeMac } { assert focus_from("main", "focus-monitor prev") == "left" }
+    provide { wm.FakeMac } { assert focus_from("left", "focus-monitor --wrap-around prev") == "below" }
+    provide { wm.FakeMac } { assert focus_from("below", "focus-monitor --wrap-around next") == "left" }
+}
+
+test "focus monitor takes the first pattern that matches" {
+    provide { wm.FakeMac } { assert focus_from("left", "focus-monitor nothing main") == "main" }
+    provide { wm.FakeMac } { assert focus_from("left", "focus-monitor 3 main") == "below" }
+    provide { wm.FakeMac } { assert focus_from("main", "focus-monitor 'monitor 2'") == "left" }
+}
+
+test "focus monitor says why there is none" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        let up = run_line(mut w, "focus-monitor up")
+        assert up.code == 2
+        assert up.err == ["No monitors in direction up"]
+        expect_silent(mut w, "focus-monitor left")
+        assert run_line(mut w, "focus-monitor prev").err == ["Can't find target monitor"]
+        assert run_line(mut w, "focus-monitor nothing").err
+            == ["None of the monitors match the pattern(s)"]
+        assert focused_workspace(mut w) == "left"
+    }
+}

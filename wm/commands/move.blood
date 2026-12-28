@@ -5,10 +5,11 @@ pub fn run_move(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i3
     let .Move(args) = cmd.args else { return common.EXIT_FAIL }
     let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
     let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
-    let native = args.fail_if_macos_native_fullscreen
-    if w.should_fail_because_fullscreen(window, args.fail_if_fullscreen, native) {
-        return common.EXIT_FAIL
+    let fail_if = FailIf {
+        fullscreen: args.fail_if_fullscreen
+        native_fullscreen: args.fail_if_macos_native_fullscreen
     }
+    if w.should_fail_because_fullscreen(window, fail_if) { return common.EXIT_FAIL }
     match w.tree.parent_kind(window) {
         .None => common.EXIT_FAIL,
         .Some(.Tiling) => w.move_tile(window, args, env, mut io),
