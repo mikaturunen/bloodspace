@@ -1,3 +1,5 @@
+// The frameworks are named in the .m files with BS_LINK: Blood can't build a static library from a
+// package that lists them here.
 Package {
     name: "mac"
     test_caps: [.Fs]
@@ -19,7 +21,6 @@ Package {
                 "shim_ui_null.m"
             ]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
-            frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreAudio", "Security"]
         }
     }
 }

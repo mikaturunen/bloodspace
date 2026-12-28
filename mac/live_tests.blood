@@ -1,0 +1,54 @@
+namespace mac
+
+// These use only the event queue of the shim. `mac.Live` itself needs the user and a real desktop.
+
+priv fn every_event() -> Vec<wm.MacEvent> {
+    let w = wm.NativeWindow { pid: 42, id: 4_000_000_000 }
+    [
+        .Quit
+        .Request
+        .KeyPressed(3)
+        .Menu(.FocusWorkspace("wéb"))
+        .Menu(.ToggleEnabled)
+        .Menu(.ReloadConfig { warnings_as_errors: true })
+        .Menu(.ReloadConfig { warnings_as_errors: false })
+        .Menu(.OpenConfig)
+        .LeftMouseUp
+        .MouseMoved
+        .WindowMoved(w)
+        .WindowResized(w)
+        .FileChanged
+        .ScreensChanged
+        .AppActivated
+        .AppHidden
+        .Notification("AXWindowCreated")
+        .Notification("")
+    ]
+}
+
+priv fn drain() -> Vec<wm.MacEvent> needs { Shim } {
+    let out: Vec<wm.MacEvent> = []
+    while next_event(.Some(0)) is .Some(e) { out.push(e.clone()) }
+    out
+}
+
+// One test, because all tests of a process share the queue.
+test "events pass through the shim in priority order, without lost or doubled ones" {
+    provide { Shim } {
+        let _ = drain()
+        let all = every_event()
+        for e in all { post_event(e) }
+        assert drain() == all
+
+        // Kinds come in order whatever the order of posting.
+        post_event(.AppHidden)
+        post_event(.MouseMoved)
+        post_event(.Request)
+        post_event(.MouseMoved)
+        post_event(.Quit)
+        post_event(.Request)
+        assert drain() == [.Quit, .Request, .Request, .MouseMoved, .AppHidden]
+
+        assert next_event(.Some(5)) == .None
+    }
+}

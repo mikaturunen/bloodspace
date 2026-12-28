@@ -5,6 +5,10 @@
 #include <math.h>
 #include <signal.h>
 
+BS_LINK(AppKit);
+BS_LINK(ApplicationServices);
+BS_LINK(Security);
+
 static NSString *const lock_screen = @"com.apple.loginwindow";
 
 static NSRunningApplication *app_of(int32_t pid) {

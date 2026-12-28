@@ -7,6 +7,8 @@
 #include <string.h>
 #include <sys/queue.h>
 
+BS_LINK(Foundation);
+
 struct bs_job {
   TAILQ_ENTRY(bs_job) link;
   int refs;

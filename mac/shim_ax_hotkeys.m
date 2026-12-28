@@ -4,6 +4,8 @@
 #import <Carbon/Carbon.h>
 #import <Foundation/Foundation.h>
 
+BS_LINK(Carbon);
+
 static const OSType signature = 'bldS';
 
 // Only used on the main thread.

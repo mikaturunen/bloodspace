@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Makes whatever links this object file also link the framework. package.blood says why.
+#define BS_LINK(framework) __asm__(".linker_option \"-framework\", \"" #framework "\"")
+
 // The cases of `wm.MacEvent`, in order.
 enum {
   BS_QUIT, BS_REQUEST, BS_KEY_PRESSED, BS_MENU, BS_LEFT_MOUSE_UP, BS_MOUSE_MOVED,

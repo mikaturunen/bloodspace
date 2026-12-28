@@ -150,7 +150,7 @@ pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock
     }
     fn write_file(path: str, text: str) -> bool { (try std.sys.Fs.write_atomic(path, text)).is_ok() }
     fn remove_file(path: str) {
-        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () }
+        let _ = (try std.sys.Fs.remove(path)).is_ok()
     }
     fn watch_file(path: Option<str>) { Shim.watch_file(std.bytes.of_str(path ?? "")) }
 

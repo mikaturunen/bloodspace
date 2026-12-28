@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+BS_LINK(Foundation);
+
 static const int64_t quiet = 200 * (int64_t)NSEC_PER_MSEC;
 static const int64_t retry = 500 * (int64_t)NSEC_PER_MSEC;
 

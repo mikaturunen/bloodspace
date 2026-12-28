@@ -4,6 +4,9 @@
 #include <errno.h>
 #include <signal.h>
 
+BS_LINK(AppKit);
+BS_LINK(ApplicationServices);
+
 // Private, but there is no public way from an element to its window id. AeroSpace uses it too.
 AXError _AXUIElementGetWindow(AXUIElementRef element, uint32_t *id);
 

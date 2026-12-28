@@ -4,6 +4,8 @@
 #include <CoreAudio/CoreAudio.h>
 #include <math.h>
 
+BS_LINK(CoreAudio);
+
 static AudioObjectPropertyAddress address(AudioObjectPropertySelector selector, AudioObjectPropertyScope scope) {
   return (AudioObjectPropertyAddress){selector, scope, kAudioObjectPropertyElementMain};
 }
