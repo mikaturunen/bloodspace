@@ -1,0 +1,171 @@
+namespace wm.tests
+
+/// h_tiles([1, v_tiles([2, 3]), 4]) on workspace `a`.
+priv fn nested() -> (wm.World, wm.NodeId) needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let root = w.test_root("a")
+    w.test_add(root, [.Window(1), .VTiles([.Window(2), .Window(3)]), .Window(4)])
+    (w, root)
+}
+
+priv fn set_container(mut w: wm.World, id: wm.NodeId, status: wm.ContainerStatus) {
+    w.tree.edit(id, { mut n => n.tiling.status = status })
+}
+
+test "closest parent looks up the tree in the direction" {
+    provide { wm.FakeMac } {
+        let (w, root) = nested()
+        let inner = w.tree.at(root).children[1]
+        let three = w.test_window(3)
+        assert w.tree.closest_parent(three, .Up, .None)
+            == .Some(wm.Neighbor { parent: inner, own_index: 1, neighbor_index: 0 })
+        assert w.tree.closest_parent(three, .Down, .None) == .None
+        assert w.tree.closest_parent(three, .Left, .None)
+            == .Some(wm.Neighbor { parent: root, own_index: 1, neighbor_index: 0 })
+        assert w.tree.closest_parent(three, .Right, .Some(.Accordion)) == .None
+        assert w.tree.closest_parent(w.test_window(1), .Left, .None) == .None
+    }
+}
+
+test "closest parent skips tombstones" {
+    provide { wm.FakeMac } {
+        let (w, root) = nested()
+        set_container(mut w, w.tree.at(root).children[1], .DeadOrInvisible)
+        assert w.tree.closest_parent(w.test_window(1), .Right, .None)
+            == .Some(wm.Neighbor { parent: root, own_index: 0, neighbor_index: 2 })
+        w.test_set_status(4, .Invisible)
+        assert w.tree.closest_parent(w.test_window(1), .Right, .None) == .None
+        assert w.tree.own_index(w.test_window(1), .InhabitedOnly) == .Some(0)
+    }
+}
+
+test "containers that wait to be flattened are transparent" {
+    provide { wm.FakeMac } {
+        let (w, root) = nested()
+        let inner = w.tree.at(root).children[1]
+        w.test_set_status(3, .Dead)
+        set_container(mut w, inner, .MustBeFlattened)
+        assert w.tree.resolved_through_must_be_flattened(inner) == w.test_window(2)
+        assert w.tree.resolved_through_must_be_flattened(root) == root
+        assert w.tree.nearest_alive_tiling_parent(w.test_window(2))
+            == .Some(wm.TilingPosition { parent: root, index: 1 })
+    }
+}
+
+test "minimized windows and popups have no workspace" {
+    provide { wm.FakeMac } {
+        let (w, _) = nested()
+        let window = w.test_window(1)
+        assert w.tree.node_workspace(window) == w.workspace("a")
+        let _ = w.tree.bind(window, w.minimized, .Auto, .Last)
+        assert w.tree.node_workspace(window) == .None
+        assert w.monitor_of_node(window) == .None
+        assert w.tree.nearest_alive_tiling_parent(window) == .None
+    }
+}
+
+test "finds the window at a point" {
+    provide { wm.FakeMac } {
+        let (w, root) = nested()
+        w.config.gaps.inner_horizontal = wm.PerMonitor { default: 20 }
+        assert w.focus_window(w.test_window(1))
+        w.layout_workspaces()?
+        let at = common.Point { x: 960.0, y: 900.0 }
+        assert w.tree.find_window_recursively(at, root, .Physical, true) == .Some(w.test_window(3))
+        let gap = common.Point { x: 639.0, y: 10.0 }
+        assert w.tree.find_window_recursively(gap, root, .Physical, true) == .None
+        assert w.tree.find_window_recursively(gap, root, .Virtual, true) == .Some(w.test_window(1))
+        w.tree.mark_recent(w.test_window(4))
+        w.tree.edit(w.test_window(4), { mut n => n.window.fullscreen = true })
+        assert w.tree.find_window_recursively(at, root, .Physical, true) == .Some(w.test_window(4))
+        assert w.tree.find_window_recursively(at, root, .Physical, false) == .Some(w.test_window(3))
+    }
+}
+
+test "TreeNodeTest: is effectively empty" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let ws = w.workspace_or_create("a")
+        assert w.tree.is_effectively_empty(ws)
+        let root = w.root_tiling_container(ws)
+        let window = w.test_add_window(root, wm.TestWindow { id: 1 })
+        assert !w.tree.is_effectively_empty(ws)
+        let _ = w.tree.unbind(window)
+        assert w.tree.is_effectively_empty(ws)
+        w.test_add(root, [.Window(2)])
+        assert !w.tree.is_effectively_empty(ws)
+    }
+}
+
+test "TreeNodeTest: bind with automatic weight skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let root = w.test_root("a")
+        let _ = w.test_add_window(root, wm.TestWindow { id: 1, weight: .Of(2.0) })
+        let _ = w.test_add_window(root, wm.TestWindow { id: 2, weight: .Of(10.0) })
+        let _ = w.test_add_window(root, wm.TestWindow { id: 3, weight: .Of(4.0) })
+        w.test_set_status(2, .Invisible)
+        let dead = w.add_container(root, wm.TilingData { orientation: .V }, 20.0, .Last)
+        set_container(mut w, dead, .DeadOrInvisible)
+        let window = w.test_add_window(root, wm.TestWindow { id: 4, weight: .Auto })
+        assert w.get_weight(window, .H) == 3.0
+    }
+}
+
+test "TreeNodeTest: bind with automatic weight, only tombstone siblings" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let root = w.test_root("a")
+        let _ = w.test_add_window(root, wm.TestWindow { id: 1, weight: .Of(10.0) })
+        let _ = w.test_add_window(root, wm.TestWindow { id: 2, weight: .Of(20.0) })
+        w.test_set_status(1, .Dead)
+        w.test_set_status(2, .Invisible)
+        let window = w.test_add_window(root, wm.TestWindow { id: 3, weight: .Auto })
+        assert w.get_weight(window, .H) == 15.0
+    }
+}
+
+test "TreeNodeTest: bind with automatic weight, no siblings" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let root = w.test_root("a")
+        let window = w.test_add_window(root, wm.TestWindow { id: 1, weight: .Auto })
+        assert w.get_weight(window, .H) == 1.0
+        assert w.get_weight(window, .V) == 1080.0
+    }
+}
+
+test "TreeNodeTest: most recent window skips the empty floating container" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let root = w.test_root("a")
+        w.test_add(root, [.Window(1), .Window(2), .Window(3)])
+        w.tree.mark_recent(w.test_window(2))
+        let ws = w.workspace_or_create("a")
+        let floating = w.test_add_window(w.floating_container(ws), wm.TestWindow { id: 4 })
+        let _ = w.tree.unbind(floating)
+        assert w.tree.most_recent_window(ws) == .Some(w.test_window(2))
+    }
+}
+
+test "TreeNodeTest: most recent window skips the empty root container" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let ws = w.workspace_or_create("a")
+        let floating = w.test_add_window(w.floating_container(ws), wm.TestWindow { id: 1 })
+        let tiled = w.test_add_window(w.root_tiling_container(ws), wm.TestWindow { id: 2 })
+        let _ = w.tree.unbind(tiled)
+        assert w.tree.most_recent_window(ws) == .Some(floating)
+    }
+}
+
+test "TreeNodeTest: a removed container frees its windows" {
+    provide { wm.FakeMac } {
+        let (w, root) = nested()
+        let inner = w.tree.at(root).children[1]
+        let window = w.test_window(2)
+        w.tree.remove(inner)
+        assert !w.tree.has(inner)
+        assert !w.tree.has(window)
+    }
+}

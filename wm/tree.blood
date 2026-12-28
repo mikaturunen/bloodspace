@@ -45,7 +45,7 @@ pub struct TilingData {
     pub status: ContainerStatus = .Alive
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct WindowData {
     pub id: common.WindowId = common.WindowId { raw: 0 }
     pub pid: i32 = 0

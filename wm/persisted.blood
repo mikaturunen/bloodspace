@@ -1,0 +1,127 @@
+/// Keeps the layout when Bloodspace restarts. A port of `persistedWorld.swift`.
+///
+/// `save_persisted_world` runs when the app quits and `load_persisted_world` when it starts. Once
+/// all windows are registered, `restore_persisted_world` puts them back. The file is valid only in
+/// the login session that wrote it, because macOS reuses window ids, and only once.
+namespace wm
+
+const PERSISTED_VERSION: u64 = 1
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PersistedWorld {
+    pub version: u64
+    @std.Json(omit_empty)
+    pub login_session_id: Option<u32>
+    /// The app crashed. A broken layout may be the reason, so the user decides about restoring it.
+    pub is_die: bool
+    pub monitors: Vec<FrozenMonitor>
+}
+
+pub fn persisted_world_path(user: str) -> str { "/tmp/bloodspace-$user.world.json" }
+
+pub fn World.persisted_world(mut w: World, is_die: bool) -> PersistedWorld needs { Mac } {
+    PersistedWorld {
+        version: PERSISTED_VERSION
+        login_session_id: Mac.login_session_id()
+        is_die
+        monitors: w.freeze_monitors()
+    }
+}
+
+/// Failing to write is no reason to stop quitting.
+pub fn World.save_persisted_world(mut w: World, user: str, is_die: bool) needs { Mac } {
+    let text = std.json.encode(w.persisted_world(is_die))
+    let _ = Mac.write_file(persisted_world_path(user), text)
+}
+
+/// Reads the file and deletes it. `.None` if there is nothing to restore.
+pub fn load_persisted_world(user: str) -> Option<PersistedWorld> needs { Mac } {
+    let path = persisted_world_path(user)
+    let text = Mac.read_file(path)?
+    Mac.remove_file(path)
+    let world = (try std.json.decode<PersistedWorld>(text)).ok()?
+    if world.version != PERSISTED_VERSION { return .None }
+    if world.login_session_id != Mac.login_session_id() { return .None }
+    if world.is_die && !Mac.ask_to_restore() { return .None }
+    .Some(world)
+}
+
+priv fn World.persisted_window(w: World, id: FrozenWindowId) -> Option<NodeId> {
+    w.window_by_native(NativeWindow { pid: id.pid, id: id.native_id })
+}
+
+/// Windows that are gone are skipped, and new windows stay on their workspace.
+pub fn World.restore_persisted_world(mut w: World, saved: PersistedWorld) {
+    let focus = w.global_focus()
+    let focused_screen = w.monitor_of_workspace(focus.workspace)
+
+    let old_roots: Vec<(NodeId, NodeId)> = []
+    for monitor in saved.monitors {
+        let screen = w.screen_at(monitor.top_left_corner)
+        for x in monitor.workspaces {
+            let ws = w.workspace_or_create(x.name)
+            if screen is .Some(s) { let _ = w.bind_workspace(s, ws) }
+            old_roots.push((ws, w.restore_persisted_workspace(x, ws)))
+        }
+    }
+    // Only now is it clear which windows no saved workspace has.
+    for (ws, old_root) in old_roots {
+        for window in w.tree.windows(old_root) { w.tile_window(window, ws) }
+        w.tree.remove(old_root)
+    }
+    for monitor in saved.monitors { w.restore_recent(monitor) }
+
+    if focus.window is .Some(window) && w.focus_window(window) { return }
+    let ws = w.visible_workspace(focused_screen)
+    let _ = w.focus_workspace(ws)
+}
+
+/// Returns the replaced root container, with the windows that are still in it.
+priv fn World.restore_persisted_workspace(mut w: World, saved: FrozenWorkspace, ws: NodeId) -> NodeId {
+    for x in saved.floating_windows {
+        if w.persisted_window(x.id) is .Some(window) { w.bind_as_floating(window, ws) }
+    }
+    // The next refresh moves them to where they belong.
+    for x in saved.macos_unconventional_windows {
+        if w.persisted_window(x.id) is .Some(window) { w.bind_as_floating(window, ws) }
+    }
+    let old_root = w.root_tiling_container(ws)
+    let place: Place = match w.tree.unbind(old_root) { .Some(b) => .At(b.index), .None => .Last }
+    let _ = w.restore_persisted_container(saved.root_tiling_node, ws, place)
+    old_root
+}
+
+priv fn World.restore_persisted_container(
+    mut w: World, saved: FrozenContainer, parent: NodeId, place: Place,
+) -> NodeId {
+    let id = w.add_container(parent, saved.tiling(), saved.weight, place)
+    let restored: Vec<Option<NodeId>> = []
+    for child in saved.children {
+        restored.push(match child {
+            .Window(x) => {
+                let window = w.persisted_window(x.id)
+                if window is .Some(node) { let _ = w.tree.bind(node, id, .Of(x.weight), .Last) }
+                window
+            }
+            .Container(c) => .Some(w.restore_persisted_container(c, id, .Last)),
+        })
+    }
+    let mru = saved.child_indices_in_mru_order.clone()
+    mru.reverse()
+    for i in mru { if restored.get_cloned(i) is .Some(.Some(c)) { w.tree.mark_recent(c) } }
+    id
+}
+
+priv fn World.restore_recent(mut w: World, saved: FrozenMonitor) {
+    for x in saved.workspaces {
+        let ws = w.workspace_or_create(x.name)
+        if x.most_recent_window_id is .Some(id) && w.persisted_window(id) is .Some(window) {
+            if w.tree.node_workspace(window) == .Some(ws) { w.tree.mark_recent(window) }
+        }
+    }
+    if w.screen_at(saved.top_left_corner) is .Some(s) {
+        let visible = w.workspace_or_create(saved.visible_workspace)
+        let _ = w.set_visible_workspace(s, visible)
+    }
+}

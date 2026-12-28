@@ -1,0 +1,49 @@
+/// What a command acts on. A port of `cmdResolveTargetOrReportError.swift`.
+namespace wm
+
+/// The first of these wins: `--window-id`, `--workspace`, the window and the workspace of the
+/// environment, the global focus. `.None` after an error message, and the command fails.
+pub fn World.resolve_target_or_report_error(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo)
+    -> Option<LiveFocus> {
+    if cmd.window_id is .Some(id) {
+        return w.target_window(id, "passed to --window-id", mut io)
+    }
+    if cmd.workspace is .Some(name) {
+        let ws = w.workspace_or_create(name.raw())
+        return .Some(w.focus_in_workspace(ws))
+    }
+    if env.window is .Some(id) {
+        return w.target_window(id, "specified in BLOODSPACE_WINDOW_ID env variable", mut io)
+    }
+    if env.workspace is .Some(name) {
+        let ws = w.workspace_or_create(name)
+        return .Some(w.focus_in_workspace(ws))
+    }
+    .Some(w.global_focus())
+}
+
+priv fn World.target_window(w: World, id: common.WindowId, origin: str, mut io: CmdIo)
+    -> Option<LiveFocus> {
+    let window = w.window(id) ?? {
+        io.err.push("Invalid <window-id> ${id.raw} $origin")
+        return .None
+    }
+    w.focus_on_window_or_report_error(window, mut io)
+}
+
+pub fn World.focus_on_window_or_report_error(w: World, window: NodeId, mut io: CmdIo)
+    -> Option<LiveFocus> {
+    if w.focus_on_window(window) is .Some(f) { return .Some(f) }
+    let id = w.window_id(window).raw
+    let reason = "And thus can't even define a focused workspace"
+    io.err.push("Window $id doesn't belong to any monitor. $reason")
+    .None
+}
+
+/// The environment for commands that callbacks run.
+pub fn World.env_for_focus(w: World, f: LiveFocus) -> CmdEnv {
+    match f.window {
+        .Some(window) => CmdEnv { window: .Some(w.window_id(window)) },
+        .None => CmdEnv { workspace: .Some(w.workspace_name(f.workspace)) },
+    }
+}

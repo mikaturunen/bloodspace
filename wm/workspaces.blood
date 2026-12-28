@@ -1,0 +1,189 @@
+/// Workspaces by name. A port of `Workspace.swift` and `WorkspaceEx.swift`.
+///
+/// `workspace_or_create` is the usual way to get one: naming a workspace creates it, and
+/// `gc_workspaces` removes it again when it is empty, invisible, unfocused and not persistent. So
+/// don't keep the `NodeId` of a workspace across a refresh; keep the name.
+///
+/// `root_tiling_container`, `floating_container`, `fullscreen_container` and
+/// `hidden_apps_container` create the container the first time.
+namespace wm
+
+pub fn World.workspace_name(w: World, ws: NodeId) -> str { w.tree.at(ws).name.clone() }
+
+pub fn World.workspace(w: World, name: str) -> Option<NodeId> { w.workspaces.lookup(name) }
+
+/// A new workspace starts on the main monitor, unless the config assigns it to another one.
+pub fn World.workspace_or_create(mut w: World, name: str) -> NodeId {
+    if w.workspace(name) is .Some(ws) { return ws }
+    let main = w.main_screen()
+    let container = w.workspaces_container(main)
+    let ws = w.tree.add(Node { kind: .Workspace, name: name.clone() })
+    let _ = w.tree.bind(ws, container, .Of(0.0), .At(0))
+    w.workspaces.insert(name.clone(), ws)
+    w.force_assign(ws)
+    ws
+}
+
+/// Sorted the way users expect: `2` comes before `10`, and numbers before other text.
+pub fn World.all_workspaces(w: World) -> Vec<NodeId> {
+    let out = w.workspaces.values()
+    out.sort_by { a, b => compare_workspace_names(w.tree.at(a).name, w.tree.at(b).name) }
+    out
+}
+
+/// The order of the cases matters: numbers come first.
+@derive(Eq, Ord)
+priv enum Segment { Number(i64), Text(str) }
+
+pub fn compare_workspace_names(a: str, b: str) -> Ordering {
+    logical_segments(a).cmp(logical_segments(b))
+}
+
+/// Splits `web10b` into `web`, `10` and `b`.
+priv fn logical_segments(s: str) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let last = i + 1 == s.len()
+        if last || std.text.is_ascii_digit(s.byte(i)) != std.text.is_ascii_digit(s.byte(i + 1)) {
+            out.push(segment(s[start..i + 1].clone()))
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// A number that is too large stays text.
+priv fn segment(move s: str) -> Segment {
+    if !std.text.is_ascii_digit(s.byte(0)) { return .Text(s) }
+    let number: Option<i64> = try std.num.parse_i64(s)
+    match number { .Some(n) => .Number(n), .None => .Text(s) }
+}
+
+pub fn World.force_assigned_monitor(w: World, ws: NodeId) -> Option<Screen> {
+    let rules = w.config.workspace_monitors.get_view(w.tree.at(ws).name)?
+    for d in rules { if w.resolve_monitor(d) is .Some(s) { return .Some(s) } }
+    .None
+}
+
+priv fn World.force_assign(mut w: World, ws: NodeId) {
+    let screen = w.force_assigned_monitor(ws) ?? { return }
+    let bound = w.bind_workspace(screen, ws)
+    assert bound
+}
+
+/// Moves every workspace to the monitor that the config assigns it to.
+pub fn World.force_assign_workspaces(mut w: World) {
+    for ws in w.all_workspaces() { w.force_assign(ws) }
+}
+
+/// Creates the persistent workspaces and removes the ones that nobody needs.
+pub fn World.gc_workspaces(mut w: World) {
+    let persistent = w.config.persistent_workspaces.clone()
+    for name in persistent { let _ = w.workspace_or_create(name) }
+    let focused = w.global_focus().workspace
+    for ws in w.all_workspaces() {
+        let name = w.workspace_name(ws)
+        let needed = ws == focused
+            || persistent.contains(name)
+            || w.is_visible(ws)
+            || !w.tree.is_effectively_empty(ws)
+        if needed { continue }
+        let _ = w.workspaces.remove(name)
+        w.tree.remove(ws)
+    }
+}
+
+priv fn World.child_of_kind(w: World, ws: NodeId, kind: NodeKind) -> Option<NodeId> {
+    for c in w.tree.at(ws).children { if w.tree.at(c).kind == kind { return .Some(c) } }
+    .None
+}
+
+priv fn World.child_or_create(mut w: World, ws: NodeId, kind: NodeKind) -> NodeId {
+    if w.child_of_kind(ws, kind) is .Some(c) { return c }
+    let c = w.tree.add(Node { kind })
+    let _ = w.tree.bind(c, ws, .Of(1.0), .Last)
+    c
+}
+
+pub fn World.floating_container(mut w: World, ws: NodeId) -> NodeId {
+    w.child_or_create(ws, .Floating)
+}
+
+/// Holds windows in macOS's native fullscreen.
+pub fn World.fullscreen_container(mut w: World, ws: NodeId) -> NodeId {
+    w.child_or_create(ws, .Fullscreen)
+}
+
+/// Holds the windows of apps that are hidden with cmd-h.
+pub fn World.hidden_apps_container(mut w: World, ws: NodeId) -> NodeId {
+    w.child_or_create(ws, .HiddenApps)
+}
+
+pub fn World.root_tiling_container(mut w: World, ws: NodeId) -> NodeId {
+    if w.child_of_kind(ws, .Tiling) is .Some(c) { return c }
+    let tiling = TilingData { orientation: w.root_orientation(ws), layout: w.config.root_layout }
+    w.add_container(ws, tiling, 1.0, .Last)
+}
+
+priv fn World.root_orientation(w: World, ws: NodeId) -> common.Orientation {
+    match w.config.root_orientation {
+        .Horizontal => .H,
+        .Vertical => .V,
+        .Auto => {
+            let r = w.monitor_of_workspace(ws).rect
+            if r.width >= r.height { .H } else { .V }
+        }
+    }
+}
+
+/// Adds an empty tiling container to a workspace or to another tiling container.
+pub fn World.add_container(
+    mut w: World, parent: NodeId, tiling: TilingData, weight: f64, place: Place,
+) -> NodeId {
+    let id = w.tree.add(Node { kind: .Tiling, tiling })
+    let _ = w.tree.bind(id, parent, .Of(weight), place)
+    id
+}
+
+pub fn World.floating_windows(w: World, ws: NodeId) -> Vec<NodeId> {
+    let c = w.child_of_kind(ws, .Floating) ?? { return [] }
+    w.tree.at(c).children.clone()
+}
+
+/// The size of a node along `o`. A tile's own weight counts only along its container; across it,
+/// the tile is as large as the container.
+pub fn World.get_weight(w: World, id: NodeId, o: common.Orientation) -> f64 {
+    let kind = w.tree.at(id).kind
+    if kind is .Workspace | .Monitor {
+        return w.padded_rect(w.monitor_of_workspace(id)).dimension(o)
+    }
+    assert w.tree.parent_kind(id) is .Some(.Tiling) | .Some(.Workspace)
+    let parent = w.tree.at(id).parent ?? { return 0.0 }
+    if w.tree.is_tiling(parent) && w.tree.at(parent).tiling.orientation == o {
+        return w.tree.at(id).weight
+    }
+    w.get_weight(parent, o)
+}
+
+/// Only for children of a `Tiles` container, and only along it.
+pub fn World.set_weight(mut w: World, id: NodeId, o: common.Orientation, weight: f64) {
+    assert w.tree.parent_kind(id) == .Some(.Tiling)
+    let parent = w.tree.at(id).parent ?? { return }
+    let data = w.tree.at(parent).tiling
+    assert data.orientation == o && data.layout is .Tiles
+    w.tree.edit(id, { mut n => n.weight = weight })
+}
+
+/// Turns the container. When nested containers have to alternate, all containers around it turn too.
+pub fn World.change_orientation(mut w: World, container: NodeId, to: common.Orientation) {
+    if w.tree.at(container).tiling.orientation == to { return }
+    if !w.config.opposite_orientation_for_nested {
+        w.tree.edit(container, { mut n => n.tiling.orientation = to })
+        return
+    }
+    for node in w.tree.parents_with_self(container) {
+        if !w.tree.is_tiling(node) { continue }
+        w.tree.edit(node, { mut n => n.tiling.orientation = n.tiling.orientation.opposite() })
+    }
+}

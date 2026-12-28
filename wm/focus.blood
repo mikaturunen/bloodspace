@@ -1,0 +1,152 @@
+/// The focused window and workspace. A port of `focus.swift` and `focusCache.swift`.
+///
+/// `World.focus` is a saved `Focus`, which can be out of date. Commands read `global_focus`, or
+/// better `resolve_target_or_report_error`, and get a `LiveFocus` that is right at that moment. Use
+/// it at once and don't keep it.
+///
+/// - Change: `focus_window`, `focus_workspace`, `set_focus`. They change only the model. The session
+///   then calls `native_focus` if the focused window changed.
+/// - Follow macOS: `update_focus_cache`
+/// - Callbacks: `record_focus_change` tells what changed since the last call.
+namespace wm
+
+/// `window` is `.None` on an empty workspace.
+@derive(Copy, Eq, Show)
+pub struct LiveFocus { pub window: Option<NodeId>, pub workspace: NodeId }
+
+priv fn World.freeze(w: World, f: LiveFocus) -> Focus {
+    Focus {
+        window: match f.window { .Some(id) => .Some(w.window_id(id)), .None => .None }
+        workspace: w.workspace_name(f.workspace)
+        monitor: w.monitor_id(w.monitor_of_workspace(f.workspace)) ?? 0
+    }
+}
+
+/// If the window and the workspace got separated, the workspace wins.
+priv fn World.live(mut w: World, f: Focus) -> LiveFocus {
+    let ws = w.workspace_or_create(f.workspace)
+    if f.window is .Some(id) && w.window(id) is .Some(node) {
+        if w.tree.node_workspace(node) == .Some(ws) {
+            return LiveFocus { window: .Some(node), workspace: ws }
+        }
+    }
+    w.focus_in_workspace(ws)
+}
+
+/// Starts with the visible workspace of the main monitor. Call it once the config is loaded.
+pub fn World.init_focus(mut w: World) {
+    let main = w.main_screen()
+    let ws = w.visible_workspace(main)
+    w.focus = w.freeze(LiveFocus { window: .None, workspace: ws })
+    w.last_known_focus = w.focus.clone()
+}
+
+/// The global focus. Commands first have to look at their flags and `CmdEnv`.
+pub fn World.global_focus(mut w: World) -> LiveFocus {
+    let f = w.focus.clone()
+    w.live(f)
+}
+
+/// The focus before the current one, for `focus-back-and-forth`.
+pub fn World.live_prev_focus(mut w: World) -> Option<LiveFocus> {
+    let saved = w.prev_focus.clone()?
+    let prev = w.live(saved)
+    if prev == w.global_focus() { .None } else { .Some(prev) }
+}
+
+/// For `workspace-back-and-forth`.
+pub fn World.prev_focused_workspace(mut w: World) -> Option<NodeId> {
+    let name = w.prev_workspace.clone()?
+    .Some(w.workspace_or_create(name))
+}
+
+/// What gets the focus when `ws` does. `Workspace.toLiveFocus` upstream.
+pub fn World.focus_in_workspace(w: World, ws: NodeId) -> LiveFocus {
+    LiveFocus { window: w.tree.most_recent_window(ws), workspace: ws }
+}
+
+/// `.None` for minimized windows and popups, which don't belong to a workspace.
+/// `Window.toLiveFocusOrNil` upstream.
+pub fn World.focus_on_window(w: World, window: NodeId) -> Option<LiveFocus> {
+    .Some(LiveFocus { window: .Some(window), workspace: w.tree.node_workspace(window)? })
+}
+
+/// False if the workspace can't be shown on its monitor.
+pub fn World.set_focus(mut w: World, to: LiveFocus) -> bool {
+    let frozen = w.freeze(to)
+    if w.focus == frozen { return true }
+    let old = w.global_focus()
+    // The workspace that loses the focus remembers its window.
+    if old.workspace != to.workspace && old.window is .Some(window) { w.tree.mark_recent(window) }
+    w.focus = frozen
+    let screen = w.monitor_of_workspace(to.workspace)
+    let shown = w.set_visible_workspace(screen, to.workspace)
+    if to.window is .Some(window) { w.tree.mark_recent(window) }
+    shown
+}
+
+pub fn World.focus_window(mut w: World, window: NodeId) -> bool {
+    let to = w.focus_on_window(window) ?? { return false }
+    w.set_focus(to)
+}
+
+pub fn World.focus_workspace(mut w: World, ws: NodeId) -> bool {
+    let to = w.focus_in_workspace(ws)
+    w.set_focus(to)
+}
+
+/// Follows a focus change that didn't come from Bloodspace, such as a click on a window.
+pub fn World.update_focus_cache(mut w: World, native: Option<NodeId>) {
+    let window = native ?? {
+        w.last_known_native_focus = .None
+        return
+    }
+    if w.tree.parent_kind(window) == .Some(.Popup) { return }
+    let id = w.window_id(window)
+    if w.last_known_native_focus != .Some(id) {
+        let _ = w.focus_window(window)
+        w.last_known_native_focus = .Some(id)
+    }
+    w.last_native_focus_of_app.insert(w.tree.at(window).window.pid, id)
+}
+
+/// Asks macOS to focus the window. Activating the app is faster than asking the window, and enough
+/// if macOS picks the right window anyway. That isn't certain with a Space per monitor.
+pub fn World.native_focus(w: World, window: NodeId) needs { Mac } {
+    let id = w.window_id(window)
+    let native = w.native_window(window)
+    let one_space = w.screens.len() == 1 || !Mac.screens_have_separate_spaces()
+    let is_next = w.last_native_focus_of_app.lookup(native.pid) == .Some(id)
+        || w.window_counts.lookup(native.pid) == .Some(1)
+    Mac.focus_window(native, one_space && is_next)
+}
+
+/// What the focus callbacks have to report.
+@derive(Eq, Show)
+pub struct FocusChange {
+    pub now: Focus
+    pub focus: bool
+    /// The workspace that had the focus before, if it is another one.
+    pub from_workspace: Option<str>
+    pub monitor: bool
+}
+
+/// Compares the focus with the last call and remembers it for the `back-and-forth` commands.
+pub fn World.record_focus_change(mut w: World, now_ms: u64) -> FocusChange {
+    let live = w.global_focus()
+    let now = w.freeze(live)
+    let before = std.mem.replace(mut w.last_known_focus, now.clone())
+    let other_workspace = now.workspace != before.workspace
+    let change = FocusChange {
+        focus: now != before
+        from_workspace: if other_workspace { .Some(before.workspace.clone()) } else { .None }
+        monitor: now.monitor != before.monitor
+        now
+    }
+    if other_workspace {
+        w.prev_workspace = .Some(before.workspace.clone())
+        w.prev_workspace_changed_ms = now_ms
+    }
+    if change.focus { w.prev_focus = .Some(before) }
+    change
+}

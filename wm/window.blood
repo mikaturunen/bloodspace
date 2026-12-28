@@ -1,0 +1,92 @@
+/// Windows by id, what macOS says about them, and closing them. A port of the parts of
+/// `Window.swift`, `MacWindow.swift` and `MacApp.swift` that aren't about layout.
+///
+/// A `NodeId` stays valid until `garbage_collect_window`. `common.WindowId` is what users see and
+/// what is safe to keep. macOS's id is in `native_window` and can change with native tabs.
+namespace wm
+
+pub fn World.window(w: World, id: common.WindowId) -> Option<NodeId> { w.windows.lookup(id.raw) }
+
+pub fn World.window_id(w: World, window: NodeId) -> common.WindowId { w.tree.at(window).window.id }
+
+pub fn World.native_window(w: World, window: NodeId) -> NativeWindow {
+    let data = w.tree.at(window).window.clone()
+    NativeWindow { pid: data.pid, id: data.native_id }
+}
+
+pub fn World.window_by_native(w: World, native: NativeWindow) -> Option<NodeId> {
+    for window in w.windows.values_view() { if w.native_window(window) == native { return .Some(window) } }
+    .None
+}
+
+pub fn World.app_of(w: World, window: NodeId) -> Option<RunningApp> {
+    w.apps.lookup(w.tree.at(window).window.pid)
+}
+
+/// Registers a new window. `WindowData.id` has to be unused.
+pub fn World.add_window(mut w: World, data: WindowData, to: NewBinding) -> NodeId {
+    let id = data.id.raw
+    assert !w.windows.contains(id)
+    let window = w.tree.add(Node { kind: .Window, window: data.clone() })
+    w.windows.insert(id, window)
+    w.bind_to(window, to)
+    window
+}
+
+/// Where the windows are on the screen, in the same order. `.None` for a window that is gone or
+/// whose app doesn't answer.
+pub fn World.ax_rects(w: World, windows: Vec<NodeId>, mode: ReadMode) -> Vec<Option<common.Rect>>
+    needs { Mac } fails { Cancelled } {
+    if windows.is_empty() { return [] }
+    let requests: Vec<AxRequest> = windows.map { x => AxRequest.Frame(w.native_window(x)) }
+    let out: Vec<Option<common.Rect>> = []
+    for reply in Mac.read(requests, mode) ?? { fail Cancelled {} } {
+        out.push(match reply { .Frame(r) => .Some(r), _ => .None })
+    }
+    out
+}
+
+pub fn World.ax_rect(w: World, window: NodeId, mode: ReadMode) -> Option<common.Rect>
+    needs { Mac } fails { Cancelled } {
+    w.ax_rects([window], mode)?[0]
+}
+
+/// Forgets a window that is gone. If it was on the focused workspace, or on the one that had the
+/// focus less than a second ago, the focus goes to the next window there.
+///
+/// `skip_closed_windows_cache` is only for windows that Bloodspace closed itself.
+pub fn World.garbage_collect_window(mut w: World, window: NodeId, skip_closed_windows_cache: bool)
+    needs { Mac } {
+    let data = w.tree.at(window).window.clone()
+    if w.windows.remove(data.id.raw) is .None { return }
+    if !skip_closed_windows_cache { w.cache_closed_window_if_needed() }
+    let parent = w.tree.at(window).parent
+    w.tree.remove(window)
+    if parent is .Some(p) && w.tree.node_workspace(p) is .Some(ws) { w.refocus_after_close(ws, data.pid) }
+}
+
+priv fn World.refocus_after_close(mut w: World, ws: NodeId, closed_pid: i32) needs { Mac } {
+    let focus = w.global_focus()
+    if ws != focus.workspace && !w.had_focus_lately(ws) { return }
+    let to = w.focus_in_workspace(ws)
+    let _ = w.set_focus(to)
+    // Not if the focused window is of the same app: https://github.com/nikitabobko/AeroSpace/issues/201
+    let focused_pid: Option<i32> = match focus.window {
+        .Some(x) => .Some(w.tree.at(x).window.pid),
+        .None => .None,
+    }
+    if focused_pid == .Some(closed_pid) { return }
+    // macOS keeps the focus on an app without windows:
+    // https://github.com/nikitabobko/AeroSpace/issues/65
+    if to.window is .Some(next) { w.native_focus(next) }
+}
+
+priv fn World.had_focus_lately(mut w: World, ws: NodeId) -> bool needs { Mac } {
+    w.prev_focused_workspace() == .Some(ws) && Mac.now_ms() < w.prev_workspace_changed_ms + 1000
+}
+
+pub fn World.close_window(mut w: World, window: NodeId) needs { Mac } {
+    let native = w.native_window(window)
+    w.garbage_collect_window(window, true)
+    Mac.close_window(native)
+}

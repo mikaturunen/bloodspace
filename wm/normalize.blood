@@ -1,0 +1,107 @@
+/// Cleans up the containers after windows came, went or moved. A port of
+/// `normalizeContainers.swift`.
+///
+/// One pass isn't always enough: a chain of single containers under the root gets one step shorter
+/// per pass. That is as in AeroSpace, where every session runs it several times.
+namespace wm
+
+/// Works on all workspaces, because commands can change invisible ones too.
+pub fn World.normalize_containers(mut w: World) {
+    for ws in w.all_workspaces() { w.normalize_workspace(ws) }
+}
+
+pub fn World.normalize_workspace(mut w: World, ws: NodeId) {
+    let root = w.root_tiling_container(ws)
+    w.normalize_root(root)
+    if w.config.opposite_orientation_for_nested { w.tree.alternate_orientations(root, .None) }
+}
+
+priv fn Tree.single_child(t: Tree, id: NodeId) -> Option<NodeId> {
+    if t.at(id).children.len() == 1 { .Some(t.at(id).children[0]) } else { .None }
+}
+
+/// The root is never removed. It takes over a single nested container instead.
+priv fn World.normalize_root(mut w: World, root: NodeId) {
+    if w.config.flatten_containers && w.tree.single_child(root) is .Some(child) {
+        if w.tree.is_tiling(child) { w.absorb(root, child) }
+    }
+    let _ = w.normalize_children(root)
+    w.tree.edit(root, { mut n => n.tiling.status = .Alive })
+}
+
+priv fn World.absorb(mut w: World, root: NodeId, child: NodeId) {
+    let _ = w.tree.unbind(child)
+    let data = w.tree.at(child).tiling
+    for grandchild in w.tree.at(child).children.clone() {
+        let weight = w.tree.at(grandchild).weight
+        let _ = w.tree.bind(grandchild, root, .Of(weight), .Last)
+    }
+    w.tree.edit(root, { mut n => n.tiling = data })
+    w.tree.remove(child)
+}
+
+/// Normalises the containers among the children and returns how many children are inhabited.
+priv fn World.normalize_children(mut w: World, id: NodeId) -> u64 {
+    let inhabited: u64 = 0
+    for child in w.tree.at(id).children.clone() {
+        let counts = if w.tree.is_tiling(child) {
+            w.normalize_nested(child)
+        } else {
+            w.tree.is_inhabited(child)
+        }
+        if counts { inhabited += 1 }
+    }
+    inhabited
+}
+
+/// Removes the container if it is empty or has a single child. Returns whether it was inhabited.
+priv fn World.normalize_nested(mut w: World, id: NodeId) -> bool {
+    let flatten = w.config.flatten_containers
+    if flatten && w.tree.single_child(id) is .Some(child) {
+        // As in AeroSpace, the replaced container counts with its status from the last pass.
+        let was_inhabited = w.tree.is_inhabited(id)
+        w.replace_with_child(id, child)
+        return was_inhabited
+    }
+    let inhabited = w.normalize_children(id)
+    if w.tree.at(id).children.is_empty() {
+        w.tree.remove(id)
+        return false
+    }
+    let status: ContainerStatus = if inhabited == 1 && flatten {
+        .MustBeFlattened
+    } else if inhabited > 0 {
+        .Alive
+    } else {
+        .DeadOrInvisible
+    }
+    w.tree.edit(id, { mut n => n.tiling.status = status })
+    inhabited > 0
+}
+
+priv fn World.replace_with_child(mut w: World, id: NodeId, child: NodeId) {
+    let _ = w.tree.unbind(child)
+    let parent = w.tree.at(id).parent ?? { return }
+    let recent = w.tree.most_recent_child(parent)
+    let old = w.tree.unbind(id) ?? { return }
+    w.tree.remove(id)
+    let _ = w.tree.bind(child, old.parent, .Of(old.weight), .At(old.index))
+    if w.tree.is_tiling(child) { let _ = w.normalize_nested(child) }
+    // Binding made the child the most recent one. That is right only if the container was.
+    let keep = if recent == .Some(id) { child } else { recent ?? child }
+    if w.tree.has(keep) { w.tree.mark_recent(keep) }
+}
+
+/// Makes every container turn the other way than the one around it.
+priv fn Tree.alternate_orientations(mut t: Tree, id: NodeId, around: Option<common.Orientation>) {
+    let data = t.at(id).tiling
+    let next = match data.status {
+        .DeadOrInvisible => { return }
+        .Alive => match around { .Some(o) => o.opposite(), .None => data.orientation },
+        .MustBeFlattened => around ?? data.orientation,
+    }
+    t.edit(id, { mut n => n.tiling.orientation = next })
+    for c in t.at(id).children.clone() {
+        if t.is_tiling(c) { t.alternate_orientations(c, .Some(next)) }
+    }
+}

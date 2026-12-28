@@ -1,0 +1,104 @@
+namespace wm.tests
+
+priv fn two_workspaces() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    w.test_add(w.test_root("a"), [.Window(1), .Window(2)])
+    w.test_add(w.test_root("b"), [.Window(3)])
+    w
+}
+
+test "focusing a workspace focuses its most recent window" {
+    provide { wm.FakeMac } {
+        let w = two_workspaces()
+        assert w.focus_window(w.test_window(1))
+        assert w.focused_id() == .Some(1)
+        let b = w.workspace_or_create("b")
+        assert w.focus_workspace(b)
+        assert w.focused_id() == .Some(3)
+        assert w.is_visible(b)
+        let a = w.workspace_or_create("a")
+        assert w.focus_workspace(a)
+        assert w.focused_id() == .Some(1)
+        assert !w.is_visible(b)
+    }
+}
+
+test "the workspace wins when the focused window moves away" {
+    provide { wm.FakeMac } {
+        let w = two_workspaces()
+        assert w.focus_window(w.test_window(1))
+        w.tile_window(w.test_window(1), w.workspace_or_create("b"))
+        assert w.focused_id() == .Some(2)
+        assert w.global_focus().workspace == w.workspace_or_create("a")
+    }
+}
+
+test "minimized windows can't have the focus" {
+    provide { wm.FakeMac } {
+        let w = two_workspaces()
+        let window = w.test_window(1)
+        let _ = w.tree.bind(window, w.minimized, .Auto, .Last)
+        assert !w.focus_window(window)
+        assert w.focused_id() == .None
+    }
+}
+
+test "the focus follows macOS only when macOS changes it" {
+    provide { wm.FakeMac } {
+        let w = two_workspaces()
+        w.update_focus_cache(.Some(w.test_window(1)))
+        assert w.focused_id() == .Some(1)
+        assert w.focus_window(w.test_window(3))
+        w.update_focus_cache(.Some(w.test_window(1)))
+        assert w.focused_id() == .Some(3)
+        w.update_focus_cache(.None)
+        w.update_focus_cache(.Some(w.test_window(1)))
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "a popup doesn't take the focus" {
+    provide { wm.FakeMac } {
+        let w = two_workspaces()
+        assert w.focus_window(w.test_window(1))
+        let popup = w.test_window(3)
+        let _ = w.tree.bind(popup, w.popups, .Auto, .Last)
+        w.update_focus_cache(.Some(popup))
+        assert w.focused_id() == .Some(1)
+        assert w.last_known_native_focus == .None
+    }
+}
+
+test "focus changes are reported once and remembered" {
+    provide { wm.FakeMac } {
+        let w = two_workspaces()
+        assert w.focus_window(w.test_window(1))
+        let _ = w.record_focus_change(10)
+        assert w.focus_window(w.test_window(2))
+        let same = w.record_focus_change(20)
+        assert same.focus && !same.monitor && same.from_workspace == .None
+        assert w.prev_workspace_changed_ms == 10
+        assert w.focus_window(w.test_window(3))
+        let other = w.record_focus_change(30)
+        assert other.from_workspace == .Some("a")
+        assert other.now.window == .Some(common.WindowId { raw: 3 })
+        assert w.prev_focused_workspace() == w.workspace("a")
+        assert w.live_prev_focus() == w.focus_on_window(w.test_window(2))
+        assert !w.record_focus_change(40).focus
+        assert w.prev_workspace_changed_ms == 30
+        assert w.focus_window(w.test_window(2))
+        assert w.live_prev_focus() == .None
+    }
+}
+
+test "native focus reaches macOS" {
+    provide { wm.FakeMac } {
+        let w = two_workspaces()
+        w.native_focus(w.test_window(2))
+        assert wm.FakeCtl.focused() == .Some(w.native_window(w.test_window(2)))
+        // The app has only one window, so activating the app is enough.
+        w.window_counts.insert(wm.TEST_PID, 1)
+        w.native_focus(w.test_window(1))
+        assert wm.FakeCtl.focused() == .Some(w.native_window(w.test_window(2)))
+    }
+}

@@ -1,0 +1,310 @@
+/// Computes the frames of all windows and sends them to macOS. A port of `layoutRecursive.swift`,
+/// `layoutWorkspaces` in `refresh.swift`, and hiding in a corner in `MacWindow.swift`.
+///
+/// macOS has no workspaces, so the windows of invisible workspaces are moved almost completely
+/// outside the screen, into a bottom corner. `WindowData.hidden_from` remembers where they were.
+///
+/// `layout_workspaces` is what a session calls. It can be `Cancelled` while it waits for apps to
+/// tell the frames of their floating windows. The next session then starts over.
+namespace wm
+
+pub fn World.layout_workspaces(mut w: World) needs { Mac } fails { Cancelled } {
+    if !w.enabled {
+        for ws in w.all_workspaces() { w.show_workspace(ws)? }
+        return
+    }
+    // Showing first and hiding later flickers less.
+    for s in w.screens.clone() {
+        let ws = w.visible_workspace(s)
+        w.show_workspace(ws)?
+    }
+    w.hide_invisible_workspaces()?
+}
+
+priv fn World.show_workspace(mut w: World, ws: NodeId) needs { Mac } fails { Cancelled } {
+    for window in w.tree.windows(ws) { w.unhide_from_corner(window) }
+    w.layout_workspace(ws)?
+}
+
+/// Where a node goes. The size can be negative when gaps take more space than there is.
+@derive(Copy)
+priv struct Area { x: f64, y: f64, width: f64, height: f64 }
+
+priv fn Area.rect(a: Area) -> common.Rect { clamped_rect(a.x, a.y, a.width, a.height) }
+
+priv fn Area.of(r: common.Rect) -> Area {
+    Area { x: r.x, y: r.y, width: r.width, height: r.height }
+}
+
+/// The part from `offset` on, `length` long, along `o`.
+priv fn Area.part(a: Area, o: common.Orientation, offset: f64, length: f64) -> Area {
+    match o {
+        .H => Area { x: a.x + offset, width: length, ..a },
+        .V => Area { y: a.y + offset, height: length, ..a },
+    }
+}
+
+priv fn Area.length(a: Area, o: common.Orientation) -> f64 {
+    match o { .H => a.width, .V => a.height }
+}
+
+/// `real` areas have the inner gaps and `virtual` ones are as if those were 0.
+@derive(Copy)
+priv struct LayoutContext { workspace: NodeId, gaps: ResolvedGaps }
+
+pub fn World.layout_workspace(mut w: World, ws: NodeId) needs { Mac } fails { Cancelled } {
+    if w.tree.is_effectively_empty(ws) { return }
+    let screen = w.monitor_of_workspace(ws)
+    let c = LayoutContext { workspace: ws, gaps: w.resolved_gaps(screen) }
+    let virtual = Area.of(w.padded_rect(screen))
+    // With a smaller monitor below, macOS may not allow the full width at the full height.
+    let real = Area { height: virtual.height - 1.0, ..virtual }
+    w.remember_rects(ws, real, virtual)
+    let root = w.root_tiling_container(ws)
+    w.layout_node(root, real, virtual, c)
+    w.layout_floating_windows(c)?
+}
+
+priv fn World.remember_rects(mut w: World, id: NodeId, real: Area, virtual: Area) {
+    w.tree.edit(id, { mut n => {
+        n.physical_rect = .Some(real.rect())
+        n.virtual_rect = .Some(virtual.rect())
+    } })
+}
+
+priv fn World.layout_node(mut w: World, id: NodeId, real: Area, virtual: Area, c: LayoutContext)
+    needs { Mac } {
+    if w.tree.is_window(id) {
+        w.layout_tiled_window(id, real, virtual, c)
+        return
+    }
+    w.remember_rects(id, real, virtual)
+    match w.tree.at(id).tiling.layout {
+        .Tiles => w.layout_tiles(id, real, virtual, c),
+        .Accordion => w.layout_accordion(id, real, virtual, c),
+    }
+}
+
+priv fn World.layout_tiled_window(
+    mut w: World, id: NodeId, real: Area, virtual: Area, c: LayoutContext,
+) needs { Mac } {
+    // The user is dragging it right now.
+    if w.manipulated_with_mouse == .Some(w.window_id(id)) { return }
+    w.remember_rects(id, real, virtual)
+    if w.tree.at(id).window.fullscreen {
+        let root = w.root_tiling_container(c.workspace)
+        if w.tree.most_recent_window(root) == .Some(id) {
+            w.tree.edit(id, { mut n => n.physical_rect = .None })
+            w.layout_fullscreen(id, c)
+            return
+        }
+        w.tree.edit(id, { mut n => n.window.fullscreen = false })
+    }
+    w.set_ax_frame(id, real)
+}
+
+priv fn World.set_ax_frame(w: World, window: NodeId, a: Area) needs { Mac } {
+    Mac.set_frame(w.native_window(window), FrameChange {
+        top_left: .Some(common.Point { x: a.x, y: a.y })
+        size: .Some(common.Size { width: a.width, height: a.height })
+    })
+}
+
+priv fn World.move_to(w: World, window: NodeId, x: f64, y: f64) needs { Mac } {
+    let top_left: Option<common.Point> = .Some(common.Point { x, y })
+    Mac.set_frame(w.native_window(window), FrameChange { top_left, size: .None })
+}
+
+priv fn World.layout_fullscreen(w: World, window: NodeId, c: LayoutContext) needs { Mac } {
+    let screen = w.monitor_of_workspace(c.workspace)
+    let no_gaps = w.tree.at(window).window.no_outer_gaps_in_fullscreen
+    w.set_ax_frame(window, Area.of(if no_gaps { screen.visible_rect } else { w.padded_rect(screen) }))
+}
+
+/// Stretches or shrinks the weights equally until they fill the container.
+priv fn World.layout_tiles(mut w: World, id: NodeId, real: Area, virtual: Area, c: LayoutContext)
+    needs { Mac } {
+    let children = w.tree.inhabited_children(id)
+    if children.is_empty() { return }
+    let o = w.tree.at(id).tiling.orientation
+    let sum: f64 = 0.0
+    for child in children { sum += w.tree.at(child).weight }
+    let delta = (real.length(o) - sum) / children.len().to_f64()
+    let half_gap = c.gaps.inner(o) / 2.0
+    let offset: f64 = 0.0
+    for i in 0..children.len() {
+        let weight = w.tree.at(children[i]).weight + delta
+        w.tree.edit(children[i], { mut n => n.weight = weight })
+        let before = if i == 0 { 0.0 } else { half_gap }
+        let after = if i + 1 == children.len() { 0.0 } else { half_gap }
+        w.layout_node(
+            children[i],
+            real.part(o, offset + before, weight - before - after),
+            across(real, virtual.part(o, offset, weight), o),
+            c,
+        )
+        offset += weight
+    }
+}
+
+/// `virtual` with the size of `real` across `o`, as in AeroSpace.
+priv fn across(real: Area, virtual: Area, o: common.Orientation) -> Area {
+    match o {
+        .H => Area { height: real.height, ..virtual },
+        .V => Area { width: real.width, ..virtual },
+    }
+}
+
+/// The most recent child covers the others, except for a strip on each side where they stick out.
+priv fn World.layout_accordion(mut w: World, id: NodeId, real: Area, virtual: Area, c: LayoutContext)
+    needs { Mac } {
+    let children = w.tree.inhabited_children(id)
+    let recent = w.tree.most_recent_inhabited_child(id) ?? { return }
+    let recent_index = children.find_index({ x => x == recent }) ?? { return }
+    let o = w.tree.at(id).tiling.orientation
+    let padding = w.config.accordion_padding.to_f64()
+    for i in 0..children.len() {
+        let (before, after) = accordion_paddings(i, children.len(), recent_index, padding)
+        w.layout_node(
+            children[i], real.part(o, before, real.length(o) - before - after), virtual, c,
+        )
+    }
+}
+
+priv fn accordion_paddings(i: u64, count: u64, recent: u64, padding: f64) -> (f64, f64) {
+    if count == 1 { return (0.0, 0.0) }
+    if i == 0 { return (0.0, padding) }
+    if i + 1 == count { return (padding, 0.0) }
+    if i + 1 == recent { return (0.0, 2.0 * padding) }
+    if i == recent + 1 { return (2.0 * padding, 0.0) }
+    (padding, padding)
+}
+
+priv fn World.layout_floating_windows(mut w: World, c: LayoutContext) needs { Mac } fails { Cancelled } {
+    let _ = w.floating_container(c.workspace)
+    let windows = w.floating_windows(c.workspace)
+    let rects = w.ax_rects(windows, .Cancellable)?
+    for i in 0..windows.len() {
+        w.tree.edit(windows[i], { mut n => {
+            n.physical_rect = .None
+            n.virtual_rect = .None
+        } })
+        if rects[i] is .Some(r) { w.keep_on_monitor(windows[i], r, c) }
+        if w.tree.at(windows[i]).window.fullscreen {
+            w.layout_fullscreen(windows[i], c)
+            w.tree.edit(windows[i], { mut n => n.window.fullscreen = false })
+        }
+    }
+}
+
+/// Moves a floating window that is on another monitor to the same relative place on its own.
+priv fn World.keep_on_monitor(mut w: World, window: NodeId, r: common.Rect, c: LayoutContext)
+    needs { Mac } {
+    let current = w.screen_near(r.center())
+    if w.visible_workspace(current) == c.workspace { return }
+    let from = current.visible_rect
+    let to = w.monitor_of_workspace(c.workspace).visible_rect
+    let relative = common.Point { x: (r.x - from.x) / from.width, y: (r.y - from.y) / from.height }
+    let p = place_inside(to, relative, r.size())
+    w.move_to(window, p.x, p.y)
+}
+
+/// The place in `area` at `relative`, which is a fraction of its size, with as much of a window of
+/// this size inside as possible.
+priv fn place_inside(area: common.Rect, relative: common.Point, size: common.Size) -> common.Point {
+    let high_x = std.f64.max(area.x, area.max_x() - size.width)
+    let high_y = std.f64.max(area.y, area.max_y() - size.height)
+    common.Point {
+        x: std.f64.max(area.x, std.f64.min(area.x + relative.x * area.width, high_x))
+        y: std.f64.max(area.y, std.f64.min(area.y + relative.y * area.height, high_y))
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum HideCorner { BottomLeft, BottomRight }
+
+/// The bottom corner that has the least of the other monitors next to it.
+pub fn World.optimal_hide_corner(w: World, s: Screen) -> HideCorner {
+    let r = s.rect
+    let dx = r.width * 0.1
+    let up = r.max_y() - r.height * 0.1
+    let below = r.max_y() + 2.0
+    let left = w.neighbours(r.x - 2.0, up) + w.neighbours(r.x + dx, below)
+        + 10 * w.neighbours(r.x - 2.0, below)
+    let right = w.neighbours(r.max_x() + 2.0, up) + w.neighbours(r.max_x() - dx, below)
+        + 10 * w.neighbours(r.max_x() + 2.0, below)
+    if left < right { .BottomLeft } else { .BottomRight }
+}
+
+/// How many screens contain the point.
+priv fn World.neighbours(w: World, x: f64, y: f64) -> u64 {
+    w.screens.filter({ s => s.rect.contains(common.Point { x, y }) }).len()
+}
+
+@derive(Copy)
+priv struct Hiding { window: NodeId, corner: HideCorner, visible_rect: common.Rect }
+
+/// Reads all frames at once, so that a slow app delays the others only once.
+priv fn World.hide_invisible_workspaces(mut w: World) needs { Mac } fails { Cancelled } {
+    let todo: Vec<Hiding> = []
+    let to_read: Vec<NodeId> = []
+    for ws in w.all_workspaces() {
+        if w.is_visible(ws) { continue }
+        let screen = w.monitor_of_node(ws) ?? { continue }
+        let corner = w.optimal_hide_corner(screen)
+        for window in w.tree.windows(ws) {
+            todo.push(Hiding { window, corner, visible_rect: screen.visible_rect })
+            // The left corner needs the width.
+            if corner is .BottomLeft || !w.is_hidden_in_corner(window) { to_read.push(window) }
+        }
+    }
+    let rects = w.ax_rects(to_read, .Cancellable)?
+    for h in todo {
+        let read = to_read.find_index { x => x == h.window }
+        let rect: Option<common.Rect> = match read { .Some(i) => rects[i], .None => .None }
+        w.hide_in_corner(h, rect)
+    }
+}
+
+pub fn World.is_hidden_in_corner(w: World, window: NodeId) -> bool {
+    w.tree.at(window).window.hidden_from is .Some
+}
+
+priv fn World.hide_in_corner(mut w: World, h: Hiding, rect: Option<common.Rect>) needs { Mac } {
+    if !w.is_hidden_in_corner(h.window) {
+        let r = rect ?? { return }
+        w.remember_place(h.window, r)
+    }
+    // Zoom jumps back if a pixel stays visible: https://github.com/nikitabobko/AeroSpace/issues/527
+    let zoom = match w.app_of(h.window) { .Some(app) => app.known_id() == .Some(.Zoom), .None => false }
+    let pixel = if zoom { 0.0 } else { 1.0 }
+    let v = h.visible_rect
+    if h.corner is .BottomLeft && rect is .Some(r) {
+        w.move_to(h.window, v.x + pixel - r.width, v.max_y() - pixel)
+    } else {
+        w.move_to(h.window, v.max_x() - pixel, v.max_y() - pixel)
+    }
+}
+
+priv fn World.remember_place(mut w: World, window: NodeId, r: common.Rect) {
+    let area = w.screen_near(r.center()).rect
+    let relative = common.Point { x: (r.x - area.x) / area.width, y: (r.y - area.y) / area.height }
+    let floating = w.tree.is_floating(window)
+    w.tree.edit(window, { mut n => {
+        n.window.hidden_from = .Some(relative)
+        if floating { n.window.last_floating_size = .Some(r.size()) }
+    } })
+}
+
+/// Tiles get their place from the layout, so only floating windows move back.
+pub fn World.unhide_from_corner(mut w: World, window: NodeId) needs { Mac } {
+    let relative = w.tree.at(window).window.hidden_from ?? { return }
+    let ws = w.tree.node_workspace(window) ?? { return }
+    if w.tree.is_floating(window) {
+        let none = common.Size { width: 0.0, height: 0.0 }
+        let size = w.tree.at(window).window.last_floating_size ?? none
+        let p = place_inside(w.monitor_of_workspace(ws).rect, relative, size)
+        w.move_to(window, p.x, p.y)
+    }
+    w.tree.edit(window, { mut n => n.window.hidden_from = .None })
+}
