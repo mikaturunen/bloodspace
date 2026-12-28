@@ -75,3 +75,6 @@ Newest last. One line per event worth telling: date, what happened, why it matte
   started from Bloodspace, minutes later and without a trace. Now it is a file. (Measured by the critique agent: exit by SIGPIPE.)
 - 2026-12-28: macOS constants have traps for new languages. A run loop mode built from the text "kCFRunLoopCommonModes" compiles, runs and
   never fires; the real constant works. (Measured by the critique agent.)
+- 2026-12-28: The first part of the macOS layer is Blood: screens, apps, mouse, hotkeys, programs, volume and file watch, 1,087 lines and
+  25 new tests, also under the address and thread sanitizers. It took its agent 13 minutes. (Lines counted, tests run by the agent and the
+  orchestrator, time from the task record.)
