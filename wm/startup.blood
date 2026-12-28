@@ -11,7 +11,8 @@ pub fn World.start(mut w: World, user: str) needs { Mac } {
     w.init_focus()
     w.gc_workspaces()
     w.show_first_workspaces()
-    let _ = try w.first_refresh()
+    let refreshed = try w.first_refresh()
+    assert refreshed is .Ok
     w.light_session(.Startup, { mut w =>
         match saved {
             .Some(world) => { let _ = w.restore_persisted_world(world) },

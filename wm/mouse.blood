@@ -36,31 +36,33 @@ priv fn World.drag(mut w: World, native: NativeWindow, drag: Drag) needs { Mac }
     }
     w.light_session(cause, { mut w =>
         w.reset_closed_windows_cache()
-        // The callbacks at the start of a session can close windows. If the step is cancelled, the
-        // next event tells the whole distance again.
+        // The callbacks at the start of a session can close windows.
         if w.window_by_native(native) is .Some(window) {
-            let _ = match drag {
-                .Move => try w.move_with_mouse(window),
-                .Resize => try w.resize_with_mouse(window),
-            }
+            match drag { .Move => w.move_with_mouse(window), .Resize => w.resize_with_mouse(window) }
         }
     })
 }
 
-priv fn World.move_with_mouse(mut w: World, window: NodeId) needs { Mac } fails { Cancelled } {
+/// `.None` if the app doesn't answer or a command is waiting. The next event tells the whole
+/// distance again, so nothing is lost.
+priv fn World.dragged_rect(w: World, window: NodeId) -> Option<common.Rect> needs { Mac } {
+    (try w.ax_rect(window, .Cancellable)).ok() ?? .None
+}
+
+priv fn World.move_with_mouse(mut w: World, window: NodeId) needs { Mac } {
     match w.tree.parent_kind(window) {
-        .Some(.Floating) => w.move_floating_window(window)?,
+        .Some(.Floating) => w.move_floating_window(window),
         .Some(.Tiling) => w.move_tiling_window(window),
         _ => {},
     }
 }
 
 /// A floating window belongs to the monitor that its center is on.
-priv fn World.move_floating_window(mut w: World, window: NodeId) needs { Mac } fails { Cancelled } {
-    let rect = w.ax_rect(window, .Cancellable)? ?? { return }
+priv fn World.move_floating_window(mut w: World, window: NodeId) needs { Mac } {
+    let rect = w.dragged_rect(window) ?? { return }
     let screen = w.screen_near(rect.center())
     let target = w.visible_workspace(screen)
-    if w.tree.node_workspace(window) != .Some(target) { w.bind_as_floating(window, target) }
+    w.bind_as_floating(window, target)
 }
 
 /// Swaps the window with the one under the mouse, or inserts it there on another monitor.
@@ -106,9 +108,9 @@ priv fn World.moved_edge(w: World, window: NodeId, d: common.Direction, diff: f6
     }
 }
 
-priv fn World.resize_with_mouse(mut w: World, window: NodeId) needs { Mac } fails { Cancelled } {
+priv fn World.resize_with_mouse(mut w: World, window: NodeId) needs { Mac } {
     if w.tree.parent_kind(window) != .Some(.Tiling) { return }
-    let rect = w.ax_rect(window, .Cancellable)? ?? { return }
+    let rect = w.dragged_rect(window) ?? { return }
     if !Mac.left_mouse_down() { return }
     let last = w.tree.at(window).physical_rect ?? { return }
     let edges: Vec<Option<MovedEdge>> = [

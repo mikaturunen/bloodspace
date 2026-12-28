@@ -21,6 +21,12 @@ pub fn World.layout_workspaces(mut w: World) needs { Mac } fails { Cancelled } {
     w.hide_invisible_workspaces()?
 }
 
+/// While the server is disabled no refresh would finish a cancelled layout, and windows would stay
+/// hidden in the corner.
+priv fn World.layout_read_mode(w: World) -> ReadMode {
+    if w.enabled { .Cancellable } else { .Uninterrupted }
+}
+
 priv fn World.show_workspace(mut w: World, ws: NodeId) needs { Mac } fails { Cancelled } {
     for window in w.tree.windows(ws) { w.unhide_from_corner(window) }
     w.layout_workspace(ws)?
@@ -183,7 +189,7 @@ priv fn accordion_paddings(i: u64, count: u64, recent: u64, padding: f64) -> (f6
 priv fn World.layout_floating_windows(mut w: World, c: LayoutContext) needs { Mac } fails { Cancelled } {
     let _ = w.floating_container(c.workspace)
     let windows = w.floating_windows(c.workspace)
-    let rects = w.ax_rects(windows, .Cancellable)?
+    let rects = w.ax_rects(windows, w.layout_read_mode())?
     for i in 0..windows.len() {
         w.tree.edit(windows[i], { mut n => {
             n.physical_rect = .None
@@ -258,7 +264,7 @@ priv fn World.hide_invisible_workspaces(mut w: World) needs { Mac } fails { Canc
             if corner is .BottomLeft || !w.is_hidden_in_corner(window) { to_read.push(window) }
         }
     }
-    let rects = w.ax_rects(to_read, .Cancellable)?
+    let rects = w.ax_rects(to_read, w.layout_read_mode())?
     for h in todo {
         let read = to_read.find_index { x => x == h.window }
         let rect: Option<common.Rect> = match read { .Some(i) => rects[i], .None => .None }

@@ -27,10 +27,10 @@ pub fn World.light_session<T>(mut w: World, cause: Cause, body: (mut World) -> T
     let after = w.global_focus().window
     w.update_tray()
     w.update_secure_input()
-    // If it is cancelled, the waiting command makes its own layout and the refresh does the rest.
-    if !reduced { let _ = try w.layout_workspaces() }
+    let placed = reduced || (try w.layout_workspaces()).is_ok()
     if before != after && after is .Some(window) { w.native_focus(window) }
-    if !reduced { w.schedule_refresh(cause, false) }
+    // If a waiting command cancelled the layout, the refresh starts with it.
+    if !reduced { w.schedule_refresh(cause, !placed) }
     w.end_session()
     result
 }
