@@ -2,6 +2,109 @@
 namespace wm
 
 pub fn run_focus(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("focus: not implemented yet")
+    let .Focus(args) = cmd.args else { return common.EXIT_FAIL }
+    // As in AeroSpace, the window to focus is also the one that the command acts on.
+    let own = if args.target is .Window(id) { common.Cmd { window_id: .Some(id), ..cmd.clone() } } else {
+        cmd.clone()
+    }
+    let target = w.resolve_target_or_report_error(own, env, mut io) ?? { return common.EXIT_FAIL }
+    if target.window is .Some(window) {
+        let fail_if = FailIf {
+            fullscreen: args.fail_if_fullscreen
+            native_fullscreen: args.fail_if_macos_native_fullscreen
+        }
+        if w.should_fail_because_fullscreen(window, fail_if) { return common.EXIT_FAIL }
+    }
+    if !args.floating_as_tiling { return w.focus_target(target, args, mut io) }
+    let floating = w.make_floating_windows_seen_as_tiling(target.workspace)
+    let code = w.focus_target(target, args, mut io)
+    w.restore_floating_windows(floating, target.workspace)
+    code
+}
+
+priv fn World.focus_target(
+    mut w: World, target: LiveFocus, args: common.FocusArgs, mut io: CmdIo,
+) -> i32 {
+    match args.target {
+        .Direction(d) => w.focus_in_direction(target, args, d, mut io),
+        .Window(id) => match w.window(id) {
+            .Some(window) => exit_code(w.focus_window(window)),
+            .None => io.fail("Can't find window with ID ${id.raw}"),
+        },
+        .DfsIndex(index) => {
+            let root = w.root_tiling_container(target.workspace)
+            match w.tree.inhabited_windows(root).get_cloned(index.to_u64()) {
+                .Some(window) => exit_code(w.focus_window(window)),
+                .None => io.fail("Can't find window with DFS index $index"),
+            }
+        }
+        .Dfs(step) => match w.dfs_step(target.workspace, target.window, step) {
+            .NotListed => common.EXIT_FAIL,
+            .Inside(window) => exit_code(w.focus_window(window)),
+            .Wrapped(window) => match args.action {
+                .Stop => common.EXIT_OK,
+                .Fail => common.EXIT_FAIL,
+                .WrapAroundTheWorkspace => exit_code(w.focus_window(window)),
+                .WrapAroundAllMonitors => io.fail(bug_prompt("Must be discarded by args parser")),
+            },
+        },
+    }
+}
+
+priv fn World.focus_in_direction(
+    mut w: World, target: LiveFocus, args: common.FocusArgs, d: common.Direction, mut io: CmdIo,
+) -> i32 {
+    let neighbor: Option<Neighbor> = match target.window {
+        .Some(window) => w.tree.closest_parent(window, d, .None),
+        .None => .None,
+    }
+    let from = neighbor ?? { return w.focus_across_workspace(target, args, d, mut io) }
+    let to = w.tree.window_in_direction(from, d) ?? { return io.fail(bug_prompt("")) }
+    exit_code(w.focus_window(to))
+}
+
+/// There is no window in the direction, so `--boundaries` and `--boundaries-action` decide.
+priv fn World.focus_across_workspace(
+    mut w: World, target: LiveFocus, args: common.FocusArgs, d: common.Direction, mut io: CmdIo,
+) -> i32 {
+    if args.boundaries is .Workspace {
+        return match args.action {
+            .Stop => common.EXIT_OK,
+            .Fail => common.EXIT_FAIL,
+            .WrapAroundTheWorkspace => w.focus_other_side(target.workspace, d, mut io),
+            .WrapAroundAllMonitors => io.fail("Must be discarded by args parser"),
+        }
+    }
+    let current = w.monitor_of_workspace(target.workspace)
+    let next = w.find_relative_monitor(current, d) ?? {
+        return io.fail(bug_prompt("Should never happen. Can't find the current monitor"))
+    }
+    if next.found() is .Some(screen) {
+        let ws = w.visible_workspace(screen)
+        return exit_code(w.focus_workspace(ws))
+    }
+    match args.action {
+        .Stop => common.EXIT_OK,
+        .Fail => common.EXIT_FAIL,
+        .WrapAroundTheWorkspace => w.focus_other_side(target.workspace, d, mut io),
+        .WrapAroundAllMonitors => {
+            let screen = pick(next.monitors, next.index, true) ?? { return io.fail(bug_prompt("")) }
+            w.focus_monitor_from_other_side(screen, d)
+        }
+    }
+}
+
+priv fn World.focus_monitor_from_other_side(mut w: World, screen: Screen, d: common.Direction) -> i32 {
+    let ws = w.visible_workspace(screen)
+    let root = w.root_tiling_container(ws)
+    if w.tree.window_snapped_to(root, d.opposite()) is .Some(window) { w.tree.mark_recent(window) }
+    exit_code(w.focus_workspace(ws))
+}
+
+priv fn World.focus_other_side(mut w: World, ws: NodeId, d: common.Direction, mut io: CmdIo) -> i32 {
+    let root = w.root_tiling_container(ws)
+    let window = w.tree.window_snapped_to(root, d.opposite()) ?? {
+        return io.fail(NO_WINDOW_IS_FOCUSED)
+    }
+    exit_code(w.focus_window(window))
 }

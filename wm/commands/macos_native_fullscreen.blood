@@ -1,7 +1,38 @@
-/// The `macos-native-fullscreen` command.
+/// The `macos-native-fullscreen` command. It asks macOS directly, which reports the new state with a
+/// delay. So running it several times in a row may not do what one expects.
 namespace wm
 
-pub fn run_macos_native_fullscreen(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("macos-native-fullscreen: not implemented yet")
+pub fn run_macos_native_fullscreen(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32
+    needs { Mac } {
+    let .MacosNativeFullscreen { toggle, fail_if_noop } = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let old = w.is_in_native_state(window, .Fullscreen)
+    let new = toggled(toggle, old)
+    if new == old {
+        if fail_if_noop { return common.EXIT_FAIL }
+        let already = if new { "Already fullscreen" } else { "Already not fullscreen" }
+        io.err.push("$already. Tip: use --fail-if-noop to exit with non-zero exit code")
+        return common.EXIT_OK
+    }
+    Mac.set_native_fullscreen(w.native_window(window), new)
+    if new {
+        let parent = w.fullscreen_container(target.workspace)
+        w.bind_to(window, NewBinding { parent, weight: .Of(1.0) })
+        return common.EXIT_OK
+    }
+    try { w.leave_native_fullscreen(window, target.workspace)? } catch {
+        Cancelled {} => { return io.fail(bug_prompt("")) }
+    }
+    common.EXIT_OK
+}
+
+priv fn World.leave_native_fullscreen(mut w: World, window: NodeId, ws: NodeId)
+    needs { Mac } fails { Cancelled } {
+    match w.tree.at(window).window.layout_reason {
+        .Macos { prev_parent } => {
+            w.exit_macos_native_unconventional_state(window, prev_parent, ws, .Uninterrupted)?
+        }
+        .Standard => { let _ = w.relayout_window(window, ws, .Uninterrupted)? }
+    }
 }

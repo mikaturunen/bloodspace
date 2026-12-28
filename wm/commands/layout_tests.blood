@@ -1,0 +1,345 @@
+/// Ported from LayoutCommandTest.swift.
+namespace wm.tests
+
+/// Window 1 floats on workspace `a` and has the focus.
+priv fn world_with_one_floating() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let floating = w.floating_container(w.workspace_or_create("a"))
+    assert w.focus_window(w.test_add_window(floating, wm.TestWindow { id: 1 }))
+    w
+}
+
+/// Runs `line` for the empty workspace `a`, which doesn't have the focus.
+priv fn run_on_a(mut w: wm.World, line: str) -> Reply needs { wm.Mac } {
+    // A visible workspace isn't removed between two commands.
+    let _ = w.test_root("a")
+    run_tree_cmd_with(mut w, line, Input { env: wm.CmdEnv { workspace: .Some("a") } })
+}
+
+/// The layout of the root of `a`, which was empty, after `line`. Only for commands that succeed.
+priv fn empty_after(line: str) -> wm.LayoutDescription needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let a = w.workspace_or_create("a")
+    assert w.focus_workspace(a)
+    assert run_on_a(mut w, line).code == 0
+    tiles_of(mut w, "a")
+}
+
+test "layout for next detected window doesn't touch existing windows" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        assert w.layout_for_next_window == .Some(.Floating)
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+        assert floating_ids(w, "a") == []
+    }
+}
+
+test "layout for next detected window applies to the next detected window" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        w.test_add(w.test_root("a"), [.Window(2)])
+        w.window_detected(w.test_window(2))
+        assert floating_ids(w, "a") == [2]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "layout for next detected window is consumed only once" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        for id in 2..=3 {
+            w.test_add(w.test_root("a"), [.Window(id)])
+            w.window_detected(w.test_window(id))
+        }
+        assert floating_ids(w, "a") == [2]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(3)])
+    }
+}
+
+test "layout for next detected window, second invocation replaces the scheduled layout" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        expect_silent(mut w, "layout tiling --for-next-detected-window")
+        // It is detected as floating. The replaced `floating` would do nothing, `tiling` tiles it.
+        let floating = w.floating_container(w.workspace_or_create("a"))
+        w.window_detected(w.test_add_window(floating, wm.TestWindow { id: 2 }))
+        assert floating_ids(w, "a") == []
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "layout for next detected window is applied before and after on-window-detected callbacks" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        w.config.on_window_detected = [for_every_window("layout floating tiling")]
+        expect_silent(mut w, "layout floating --for-next-detected-window")
+        w.test_add(w.test_root("a"), [.Window(2)])
+        w.window_detected(w.test_window(2))
+        assert floating_ids(w, "a") == [2]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "layout: change orientation" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "layout vertical")
+        assert tiles_of(mut w, "a") == .VTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "layout: change layout to accordion" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "layout accordion")
+        assert tiles_of(mut w, "a") == .HAccordion([.Window(1), .Window(2)])
+    }
+}
+
+test "layout: change both layout and orientation" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "layout v_accordion")
+        assert tiles_of(mut w, "a") == .VAccordion([.Window(1), .Window(2)])
+    }
+}
+
+test "layout: toggle between, skips matching" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "layout h_tiles h_accordion")
+        assert tiles_of(mut w, "a") == .HAccordion([.Window(1), .Window(2)])
+        expect_silent(mut w, "layout h_tiles h_accordion")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "layout: toggle between, all match" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        let r = run_tree_cmd(mut w, "layout h_tiles")
+        assert r.code == 0
+        let tip = "Tip: use --fail-if-noop to exit with non-zero exit code"
+        assert r.err == ["Already in the requested h_tiles mode. $tip"]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "layout: empty workspace, change orientation" {
+    provide { wm.FakeMac } { assert empty_after("layout v_tiles") == .VTiles([]) }
+}
+
+test "layout: empty workspace, change layout" {
+    provide { wm.FakeMac } { assert empty_after("layout accordion") == .HAccordion([]) }
+}
+
+test "layout: empty workspace, already matches" {
+    provide { wm.FakeMac } { assert empty_after("layout h_tiles") == .HTiles([]) }
+}
+
+test "layout: empty workspace, floating fails" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_on_a(mut w, "layout floating")
+        assert r.code == 2
+        assert r.err == ["No window is focused"]
+    }
+}
+
+test "layout: empty workspace, tiling changes nothing" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_on_a(mut w, "layout tiling")
+        assert r.code == 0
+        let tip = "Tip: use --fail-if-noop to exit with non-zero exit code"
+        assert r.err == ["Already in the requested tiling mode. $tip"]
+    }
+}
+
+test "layout: empty workspace, tiling, fail if noop" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_on_a(mut w, "layout tiling --fail-if-noop")
+        assert r.code == 2
+        assert r.err == []
+    }
+}
+
+test "layout: tiling to floating" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        expect_silent(mut w, "layout floating")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(2)])
+        assert floating_ids(w, "a") == [1]
+        assert w.focused_id() == .Some(1)
+        assert w.broken() == .None
+    }
+}
+
+test "layout: floating to tiling" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        expect_silent(mut w, "layout tiling")
+        assert floating_ids(w, "a") == []
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "layout: a window floats again in the size it had" {
+    provide { wm.FakeMac } {
+        let w = world_with_real_windows(1)
+        let window = w.test_window(1)
+        expect_silent(mut w, "layout floating")
+        expect_silent(mut w, "layout tiling")
+        w.layout_workspaces()?
+        assert wm.FakeCtl.frame(w.native_window(window)) != square(100.0, 0.0)
+        expect_silent(mut w, "layout floating")
+        let size = wm.FakeCtl.frame(w.native_window(window)).map { move r => r.size() }
+        assert size == .Some(common.Size { width: 100.0, height: 100.0 })
+    }
+}
+
+test "layout: tiling on tiled window is noop" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        assert run_tree_cmd(mut w, "layout tiling").code == 0
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "layout: floating on floating window is noop" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        assert run_tree_cmd(mut w, "layout floating").code == 0
+        assert floating_ids(w, "a") == [1]
+    }
+}
+
+test "layout: change tiling layout on floating window fails" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        let r = run_tree_cmd(mut w, "layout v_tiles")
+        assert r.code == 2
+        assert r.err == ["The window is non-tiling"]
+        assert floating_ids(w, "a") == [1]
+    }
+}
+
+test "layout: toggles across floating and tiling" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        expect_silent(mut w, "layout floating tiling")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+        expect_silent(mut w, "layout floating tiling")
+        assert floating_ids(w, "a") == [1]
+    }
+}
+
+test "layout: root changes root instead of nested parent" {
+    provide { wm.FakeMac } {
+        let w = world_with([.VTiles([.Window(1)]), .Window(2)], 1)
+        expect_silent(mut w, "layout --root v_accordion")
+        assert tiles_of(mut w, "a") == .VAccordion([.VTiles([.Window(1)]), .Window(2)])
+    }
+}
+
+test "layout: root, empty workspace, change layout" {
+    provide { wm.FakeMac } { assert empty_after("layout --root accordion") == .HAccordion([]) }
+}
+
+test "layout: root, floating focused window, changes root tiling container" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        expect_silent(mut w, "layout --root v_accordion")
+        assert tiles_of(mut w, "a") == .VAccordion([])
+        assert floating_ids(w, "a") == [1]
+    }
+}
+
+test "layout: root, macos fullscreen focused window, changes root tiling container" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let parent = w.fullscreen_container(w.workspace_or_create("a"))
+        assert w.focus_window(w.test_add_window(parent, wm.TestWindow { id: 1 }))
+        let without_root = run_tree_cmd(mut w, "layout v_accordion")
+        assert without_root.code == 2
+        assert without_root.err[0].starts_with("Can't change layout for macOS minimized, fullscreen")
+        expect_silent(mut w, "layout --root v_accordion")
+        assert tiles_of(mut w, "a") == .VAccordion([])
+    }
+}
+
+test "layout: tiling, mru inside must-be-flattened container, binds outside of it" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .HTiles([.Window(2), .Window(3)])], 1)
+        w.test_set_status(2, .Dead)
+        set_parent_status(mut w, 3, .MustBeFlattened)
+        let floating = w.floating_container(w.workspace_or_create("a"))
+        let _ = w.test_add_window(floating, wm.TestWindow { id: 4 })
+        w.tree.mark_recent(w.test_window(3))
+        expect_silent(mut w, "layout tiling --window-id 4")
+        assert tiles_of(mut w, "a")
+            == .HTiles([.Window(1), .HTiles([.Window(2), .Window(3)]), .Window(4)])
+    }
+}
+
+test "layout: window inside must-be-flattened container, targets alive ancestor" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .VTiles([.Window(2), .Window(3)])], 3)
+        w.config.flatten_containers = true
+        w.test_set_status(2, .Dead)
+        set_parent_status(mut w, 3, .MustBeFlattened)
+        let inner: wm.LayoutDescription = .VTiles([.Window(2), .Window(3)])
+        assert run_tree_cmd(mut w, "layout horizontal --fail-if-noop").code == 2
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), inner.clone()])
+        expect_silent(mut w, "layout vertical")
+        assert tiles_of(mut w, "a") == .VTiles([.Window(1), inner.clone()])
+        expect_silent(mut w, "layout accordion")
+        assert tiles_of(mut w, "a") == .VAccordion([.Window(1), inner.clone()])
+    }
+}
+
+/// Window 1 on `a` has the focus, and window 2 is on `b`.
+priv fn world_with_a_and_b() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = world_with([.Window(1)], 1)
+    w.test_add(w.test_root("b"), [.Window(2)])
+    w
+}
+
+test "layout: root with window id flag, targets that window's workspace root" {
+    provide { wm.FakeMac } {
+        let w = world_with_a_and_b()
+        expect_silent(mut w, "layout --root --window-id 2 v_accordion")
+        assert tiles_of(mut w, "b") == .VAccordion([.Window(2)])
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "layout: root with workspace flag, targets that workspace" {
+    provide { wm.FakeMac } {
+        let w = world_with_a_and_b()
+        expect_silent(mut w, "layout --root --workspace b v_accordion")
+        assert tiles_of(mut w, "b") == .VAccordion([.Window(2)])
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "layout: root, toggle between, skips matching" {
+    provide { wm.FakeMac } {
+        let w = world_with([.VTiles([.Window(1)]), .Window(2)], 1)
+        expect_silent(mut w, "layout --root h_tiles h_accordion")
+        assert tiles_of(mut w, "a") == .HAccordion([.VTiles([.Window(1)]), .Window(2)])
+    }
+}
+
+test "layout: root, already matches" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        assert run_tree_cmd(mut w, "layout --root h_tiles").code == 0
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}

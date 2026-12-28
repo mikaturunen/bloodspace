@@ -1,7 +1,27 @@
 /// The `swap` command.
 namespace wm
 
-pub fn run_swap(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("swap: not implemented yet")
+pub fn run_swap(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .Swap { target: to, swap_focus, wrap_around } = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let found: Option<NodeId> = match to {
+        .Direction(d) => w.swap_target_in_direction(target.workspace, window, d, wrap_around),
+        .Dfs(step) => match w.dfs_step(target.workspace, .Some(window), step) {
+            .Inside(x) => .Some(x),
+            .Wrapped(x) if wrap_around => .Some(x),
+            _ => .None,
+        },
+    }
+    let other = found ?? { return common.EXIT_FAIL }
+    w.swap_windows(window, other)
+    if swap_focus { exit_code(w.focus_window(other)) } else { common.EXIT_OK }
+}
+
+priv fn World.swap_target_in_direction(
+    mut w: World, ws: NodeId, window: NodeId, d: common.Direction, wrap_around: bool,
+) -> Option<NodeId> {
+    if w.tree.closest_parent(window, d, .None) is .Some(at) { return w.tree.window_in_direction(at, d) }
+    if !wrap_around { return .None }
+    w.tree.window_snapped_to(w.root_tiling_container(ws), d.opposite())
 }

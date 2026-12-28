@@ -1,2 +1,185 @@
-/// The real macOS layer: not implemented yet.
+/// The real macOS layer. `mac/shim_ax.h` describes what each `bs_` function does.
 namespace mac
+
+pub shareable extern service Shim {
+    /// Call it once, when the app has the accessibility permission and before `Live` is used.
+    fn start() = "bs_ax_start"
+    fn next(timeout_ms: i64) -> i64 = "bs_next"
+    fn post(kind: i32, a: i64, b: i64, text: [u8]) = "bs_post_bytes"
+    fn take(mut out: [u8]) = "bs_take"
+
+    fn ax_read(requests: [u8], cancellable: bool) -> i64 = "bs_ax_read"
+    fn ax_write(kind: i32, pid: i32, window: u32, on: bool) = "bs_ax_write"
+    fn ax_set_frame(pid: i32, window: u32, has_position: bool, x: f64, y: f64, has_size: bool, width: f64, height: f64, wait: bool) = "bs_ax_set_frame"
+    fn window_is_at(x: f64, y: f64) -> i32 = "bs_window_is_at"
+
+    fn screens() -> i64 = "bs_screens"
+    fn separate_spaces() -> bool = "bs_separate_spaces"
+    fn running_apps() -> i64 = "bs_running_apps"
+    fn frontmost_pid() -> i32 = "bs_frontmost_pid"
+    fn screen_is_locked() -> bool = "bs_screen_is_locked"
+    fn focus_app(pid: i32) = "bs_focus_app"
+    fn unhide_app(pid: i32) = "bs_unhide_app"
+    fn terminate_app(pid: i32) -> bool = "bs_terminate_app"
+
+    fn mouse(mut xy: [f64]) = "bs_mouse"
+    fn left_mouse_down() -> bool = "bs_left_mouse_down"
+    fn move_mouse(x: f64, y: f64) = "bs_move_mouse"
+    fn watch_mouse(on: bool) = "bs_watch_mouse"
+    fn set_hotkeys(keys: [u8]) = "bs_set_hotkeys"
+    fn secure_input() -> bool = "bs_secure_input"
+
+    fn spawn(wire: [u8]) -> i32 = "bs_spawn"
+    fn volume_change(kind: i32, percent: i32) = "bs_volume_change"
+    fn volume_level() -> f64 = "bs_volume_level"
+    fn volume_muted() -> bool = "bs_volume_muted"
+    fn os_version() -> i64 = "bs_os_version"
+    fn app_version(pid: i32) -> i64 = "bs_app_version"
+    fn composed(text: [u8]) -> i64 = "bs_composed"
+    fn login_session() -> i64 = "bs_login_session"
+    fn watch_file(path: [u8]) = "bs_watch_file"
+}
+
+/// The `BS_WRITE_*` kinds of the shim. Kind 0 is a frame and has its own function.
+priv const WRITE_FULLSCREEN: i32 = 1
+priv const WRITE_MINIMIZED: i32 = 2
+priv const WRITE_CLOSE: i32 = 3
+priv const WRITE_FOCUS: i32 = 4
+
+/// Fetches the `len` bytes that the last call left for this thread.
+priv fn take(len: i64) -> Vec<u8> needs { Shim } {
+    let out = Vec.filled<u8>(len.to_u64(), 0)
+    Shim.take(mut out)
+    out
+}
+
+/// Bytes that don't decode mean that the shim and this package don't fit together. A trap makes the
+/// host put all windows back.
+priv fn decoded<T>(move x: Option<T>) -> Option<T> {
+    assert x.is_some()
+    x
+}
+
+priv fn send_frame(w: wm.NativeWindow, change: wm.FrameChange, wait: bool) needs { Shim } {
+    let at = change.top_left ?? common.Point { x: 0.0, y: 0.0 }
+    let size = change.size ?? common.Size { width: 0.0, height: 0.0 }
+    Shim.ax_set_frame(
+        w.pid, w.id, change.top_left.is_some(), at.x, at.y, change.size.is_some(), size.width,
+        size.height, wait
+    )
+}
+
+priv fn audio_kind(c: wm.AudioChange) -> i32 {
+    match c { .Up => 0, .Down => 1, .MuteToggle => 2, .MuteOn => 3, .MuteOff => 4, .Set(_) => 5 }
+}
+
+priv fn next_event(timeout_ms: Option<u64>) -> Option<wm.MacEvent> needs { Shim } {
+    let len = Shim.next(match timeout_ms { .Some(ms) => ms.to_i64(), .None => -1 })
+    if len < 0 { return .None }
+    decoded(decode_event(take(len)))
+}
+
+priv fn post_event(event: wm.MacEvent) needs { Shim } {
+    let raw = raw_event(event)
+    Shim.post(raw.kind, raw.a, raw.b, std.bytes.of_str(raw.text))
+}
+
+priv fn compose(text: str) -> str needs { Shim } {
+    std.text.from_utf8_lossy(take(Shim.composed(std.bytes.of_str(text))))
+}
+
+priv fn read_text_file(path: str) -> wm.FileText needs { std.sys.Fs } {
+    try { wm.FileText.Text(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Missing,
+        std.sys.IoError { kind, .. } => .Unreadable("$kind"),
+        std.Malformed { .. } => .Unreadable("not valid UTF-8"),
+    }
+}
+
+pub layer Live: wm.Mac, wm.MacEvents needs { Shim, Ui, std.sys.Fs, std.sys.Clock } {
+    fn next(timeout_ms: Option<u64>) -> Option<wm.MacEvent> { next_event(timeout_ms) }
+    fn post(event: wm.MacEvent) { post_event(event) }
+
+    fn screens() -> Vec<wm.Screen> { decoded(decode_screens(take(Shim.screens()))) ?? [] }
+    fn screens_have_separate_spaces() -> bool { Shim.separate_spaces() }
+    fn mouse_location() -> common.Point {
+        let xy: [f64; 2] = [0.0, 0.0]
+        Shim.mouse(mut xy)
+        common.Point { x: xy[0], y: xy[1] }
+    }
+    fn left_mouse_down() -> bool { Shim.left_mouse_down() }
+    fn move_mouse(to: common.Point) { Shim.move_mouse(to.x, to.y) }
+    fn watch_mouse_moves(on: bool) { Shim.watch_mouse(on) }
+    fn window_is_at(p: common.Point) -> Option<bool> {
+        let answer = Shim.window_is_at(p.x, p.y)
+        if answer < 0 { .None } else { .Some(answer != 0) }
+    }
+
+    fn running_apps() -> Vec<wm.RunningApp> { decoded(decode_apps(take(Shim.running_apps()))) ?? [] }
+    fn frontmost_pid() -> Option<i32> {
+        let pid = Shim.frontmost_pid()
+        if pid < 0 { .None } else { .Some(pid) }
+    }
+    fn screen_is_locked() -> bool { Shim.screen_is_locked() }
+
+    fn read(requests: Vec<wm.AxRequest>, mode: wm.ReadMode) -> Option<Vec<wm.AxReply>> {
+        let len = Shim.ax_read(encode_requests(requests), mode is .Cancellable)
+        if len < 0 { return .None }
+        decoded(decode_replies(take(len), requests.len()))
+    }
+
+    fn set_frame(w: wm.NativeWindow, change: wm.FrameChange) { send_frame(w, change, false) }
+    fn set_frame_and_wait(w: wm.NativeWindow, change: wm.FrameChange) { send_frame(w, change, true) }
+    fn set_native_fullscreen(w: wm.NativeWindow, on: bool) {
+        Shim.ax_write(WRITE_FULLSCREEN, w.pid, w.id, on)
+    }
+    fn set_native_minimized(w: wm.NativeWindow, on: bool) {
+        Shim.ax_write(WRITE_MINIMIZED, w.pid, w.id, on)
+    }
+    fn close_window(w: wm.NativeWindow) { Shim.ax_write(WRITE_CLOSE, w.pid, w.id, true) }
+    fn focus_window(w: wm.NativeWindow, app_only: bool) {
+        if app_only { Shim.focus_app(w.pid) } else { Shim.ax_write(WRITE_FOCUS, w.pid, w.id, true) }
+    }
+    fn unhide_app(pid: i32) { Shim.unhide_app(pid) }
+    fn terminate_app(pid: i32) -> bool { Shim.terminate_app(pid) }
+
+    fn set_hotkeys(keys: Vec<wm.Hotkey>) { Shim.set_hotkeys(encode_hotkeys(keys)) }
+    fn secure_input_enabled() -> bool { Shim.secure_input() }
+
+    fn spawn(program: str, args: Vec<str>, env: Map<str, str>) {
+        let _ = Shim.spawn(encode_spawn(program, args, env))
+    }
+    fn change_volume(change: wm.AudioChange, show: bool) {
+        let percent: i32 = match change { .Set(p) => p.to_i32(), _ => 0 }
+        Shim.volume_change(audio_kind(change), percent)
+        let level = Shim.volume_level()
+        if show && level >= 0.0 { Ui.show_volume(level, Shim.volume_muted()) }
+    }
+    fn now_ms() -> u64 { std.sys.Clock.now() / 1_000_000 }
+    fn login_session_id() -> Option<u32> {
+        let id = Shim.login_session()
+        if id < 0 { .None } else { .Some(id.to_u32()) }
+    }
+
+    fn os_version() -> str { std.text.from_utf8_lossy(take(Shim.os_version())) }
+    fn app_version(pid: i32) -> wm.AppVersion {
+        decoded(decode_app_version(take(Shim.app_version(pid)))) ?? wm.AppVersion {}
+    }
+    fn composed(text: str) -> str { compose(text) }
+    fn read_file(path: str) -> wm.FileText { read_text_file(path) }
+    fn write_file(path: str, text: str) -> bool { (try std.sys.Fs.write_atomic(path, text)).is_ok() }
+    fn remove_file(path: str) {
+        let _ = (try std.sys.Fs.remove(path)).is_ok()
+    }
+    fn watch_file(path: Option<str>) { Shim.watch_file(std.bytes.of_str(path ?? "")) }
+
+    fn ask_to_restore() -> bool { Ui.ask_to_restore() }
+    fn open_in_editor(path: str) { Ui.open_in_editor(path) }
+    fn write_file_on_crash(path: str, text: str) { Ui.write_file_on_crash(path, text) }
+    fn show_message(title: str, body: str, has_warnings: bool) {
+        Ui.show_message(title, body, has_warnings)
+    }
+    fn set_tray(tray: wm.Tray) { Ui.set_tray(tray) }
+    fn show_secure_input(on: bool) { Ui.show_secure_input(on) }
+    fn set_start_at_login(on: bool) { Ui.set_start_at_login(on) }
+}

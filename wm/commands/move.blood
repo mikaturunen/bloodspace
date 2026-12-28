@@ -2,6 +2,109 @@
 namespace wm
 
 pub fn run_move(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("move: not implemented yet")
+    let .Move(args) = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let fail_if = FailIf {
+        fullscreen: args.fail_if_fullscreen
+        native_fullscreen: args.fail_if_macos_native_fullscreen
+    }
+    if w.should_fail_because_fullscreen(window, fail_if) { return common.EXIT_FAIL }
+    match w.tree.parent_kind(window) {
+        .None => common.EXIT_FAIL,
+        .Some(.Tiling) => w.move_tile(window, args, env, mut io),
+        .Some(.Floating) => io.fail("moving floating windows isn't yet supported"),
+        .Some(.Fullscreen) | .Some(.HiddenApps) | .Some(.Minimized) => {
+            let kinds = "macOS fullscreen, minimized windows and windows of hidden apps"
+            io.fail("moving $kinds isn't yet supported. This behavior is subject to change")
+        }
+        _ => io.fail(bug_prompt("")),
+    }
+}
+
+priv fn World.move_tile(
+    mut w: World, window: NodeId, args: common.MoveArgs, env: CmdEnv, mut io: CmdIo,
+) -> i32 {
+    let d = args.direction
+    let parent = w.tree.at(window).parent ?? { return common.EXIT_FAIL }
+    let own_index = w.tree.own_index(window, .All) ?? { return io.fail(bug_prompt("")) }
+    let along = w.tree.at(parent).tiling.orientation == d.orientation()
+    let sibling: Option<u64> = if along {
+        w.tree.inhabited_sibling_index(parent, own_index, d)
+    } else {
+        .None
+    }
+    let sibling_index = sibling ?? { return w.move_out(window, args, env, mut io) }
+    let neighbor = w.tree.at(parent).children[sibling_index]
+    let seen = w.tree.resolved_through_must_be_flattened(neighbor)
+    if w.tree.is_tiling(seen) { return w.deep_move_in(window, seen, d, mut io) }
+    let weight = w.tree.at(window).weight
+    w.bind_to(window, NewBinding { parent, weight: .Of(weight), place: .At(sibling_index) })
+    common.EXIT_OK
+}
+
+/// Moves the window next to the container it is in, to the closest place along the direction.
+priv fn World.move_out(
+    mut w: World, window: NodeId, args: common.MoveArgs, env: CmdEnv, mut io: CmdIo,
+) -> i32 {
+    let node = w.tree.at(window).parent ?? { return common.EXIT_FAIL }
+    loop {
+        let parent = w.tree.at(node).parent ?? { return common.EXIT_FAIL }
+        if !w.tree.is_tiling(parent) {
+            return w.move_across_workspace(window, parent, args, env, mut io)
+        }
+        let data = w.tree.at(parent).tiling
+        if data.status is .Alive && data.orientation == args.direction.orientation() {
+            let index = w.tree.own_index(node, .All) ?? { return io.fail(bug_prompt("")) }
+            let place: Place = .At(index + args.direction.insertion_offset())
+            w.bind_to(window, NewBinding { parent, place })
+            return common.EXIT_OK
+        }
+        node = parent
+    }
+}
+
+/// The window is at the edge, so `--boundaries` and `--boundaries-action` decide.
+priv fn World.move_across_workspace(
+    mut w: World, window: NodeId, ws: NodeId, args: common.MoveArgs, env: CmdEnv, mut io: CmdIo,
+) -> i32 {
+    if args.boundaries is .AllMonitorsOuterFrame {
+        let line: Option<RelativeMonitor> = match w.monitor_of_node(window) {
+            .Some(current) => w.find_relative_monitor(current, args.direction),
+            .None => .None,
+        }
+        let next = line ?? { return io.fail("Should never happen. Can't find the current monitor") }
+        if next.found() is .Some {
+            let focus_follows_window = w.global_focus().window == .Some(window)
+            let to_monitor = common.Cmd {
+                args: .MoveNodeToMonitor {
+                    target: .Direction(args.direction)
+                    wrap_around: false
+                    focus_follows_window
+                    fail_if_noop: false
+                }
+                window_id: .Some(w.window_id(window))
+            }
+            return run_move_node_to_monitor(mut w, to_monitor, env, mut io)
+        }
+    }
+    match args.action {
+        .Stop => common.EXIT_OK,
+        .Fail => common.EXIT_FAIL,
+        .CreateImplicitContainer => {
+            w.create_implicit_container_and_move_window(window, ws, args.direction)
+            common.EXIT_OK
+        }
+    }
+}
+
+/// The new root holds the old one and, on the side of `d`, the window.
+priv fn World.create_implicit_container_and_move_window(
+    mut w: World, window: NodeId, ws: NodeId, d: common.Direction,
+) {
+    let old_root = w.root_tiling_container(ws)
+    let _ = w.tree.unbind(old_root)
+    let parent = w.add_container(ws, TilingData { orientation: d.orientation() }, 1.0, .At(0))
+    w.bind_to(old_root, NewBinding { parent, place: .At(0) })
+    w.bind_to(window, NewBinding { parent, place: .At(d.insertion_offset()) })
 }

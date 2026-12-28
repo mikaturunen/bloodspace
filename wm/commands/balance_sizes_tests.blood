@@ -1,0 +1,69 @@
+/// Ported from BalanceSizesCommandTest.swift.
+namespace wm.tests
+
+/// Windows 1, 2 and so on side by side with these weights. Window 1 has the focus.
+priv fn world_with_weights(weights: Vec<f64>) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let root = w.test_root("a")
+    for i in 0..weights.len() {
+        let _ = w.test_add_window(root, wm.TestWindow { id: i + 1, weight: .Of(weights[i]) })
+    }
+    assert w.focus_window(w.test_window(1))
+    w
+}
+
+test "balance sizes command" {
+    provide { wm.FakeMac } {
+        let w = world_with_weights([1.0, 2.0, 3.0])
+        expect_silent(mut w, "balance-sizes")
+        for id in 1..=3 { assert window_weight(w, id) == 2.0 }
+    }
+}
+
+test "balance sizes, then resize behaves like resize alone" {
+    provide { wm.FakeMac } {
+        let w = world_with_weights([2.0, 4.0, 6.0])
+        expect_silent(mut w, "balance-sizes")
+        expect_silent(mut w, "resize width 6")
+        // 4, 4, 4 after the first command. Then the difference is 2, and each other window gives 1.
+        assert window_weight(w, 1) == 6.0
+        assert window_weight(w, 2) == 3.0
+        assert window_weight(w, 3) == 3.0
+    }
+}
+
+test "balance sizes skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = world_with_weights([1.0, 10.0, 3.0])
+        w.test_set_status(2, .Invisible)
+        let root = w.test_root("a")
+        let vertical = wm.TilingData { orientation: .V }
+        let gone = w.add_container(root, vertical, 20.0, .Last)
+        let _ = w.test_add_window(gone, wm.TestWindow { id: 4, weight: .Of(40.0) })
+        w.test_set_status(4, .Dead)
+        w.tree.edit(gone, { mut n => n.tiling.status = .DeadOrInvisible })
+        let nested = w.add_container(root, vertical, 5.0, .Last)
+        let _ = w.test_add_window(nested, wm.TestWindow { id: 5, weight: .Of(1.0) })
+        let _ = w.test_add_window(nested, wm.TestWindow { id: 6, weight: .Of(5.0) })
+        expect_silent(mut w, "balance-sizes --workspace a")
+        // (1 + 3 + 5) / 3
+        for child in w.tree.inhabited_children(root) { assert w.tree.at(child).weight == 3.0 }
+        assert window_weight(w, 5) == 3.0
+        assert window_weight(w, 6) == 3.0
+        assert window_weight(w, 2) == 10.0
+        assert w.tree.at(gone).weight == 20.0
+        assert window_weight(w, 4) == 40.0
+    }
+}
+
+test "balance sizes leaves an accordion alone but not what is in it" {
+    provide { wm.FakeMac } {
+        let w = world_with([.HAccordion([.Window(1), .VTiles([.Window(2), .Window(3)])])], 1)
+        w.tree.edit(w.test_window(1), { mut n => n.weight = 7.0 })
+        w.tree.edit(w.test_window(2), { mut n => n.weight = 3.0 })
+        expect_silent(mut w, "balance-sizes")
+        assert window_weight(w, 1) == 7.0
+        assert window_weight(w, 2) == 2.0
+        assert window_weight(w, 3) == 2.0
+    }
+}

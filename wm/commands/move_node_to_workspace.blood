@@ -1,7 +1,21 @@
 /// The `move-node-to-workspace` command.
 namespace wm
 
-pub fn run_move_node_to_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("move-node-to-workspace: not implemented yet")
+pub fn run_move_node_to_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .MoveNodeToWorkspace { target: to, wrap_around, focus_follows_window, fail_if_noop } = cmd.args
+    else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let ws = match to {
+        .Direct(name) => w.workspace_or_create(name.raw()),
+        .Relative(step) => {
+            let list = workspace_list_from_stdin(cmd, mut io)
+            match w.next_prev_workspace(target.workspace, step, wrap_around, list) {
+                .Ok(found) => found,
+                .Err(message) => { return io.fail(message) }
+            }
+        }
+    }
+    let options = MoveToWorkspace { focus_follows_window, fail_if_noop }
+    w.move_window_to_workspace(window, ws, options, mut io)
 }

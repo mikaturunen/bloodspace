@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Makes whatever links this object file also link the framework. package.blood says why.
+#define BS_LINK(framework) __asm__(".linker_option \"-framework\", \"" #framework "\"")
+
 // The cases of `wm.MacEvent`, in order.
 enum {
   BS_QUIT, BS_REQUEST, BS_KEY_PRESSED, BS_MENU, BS_LEFT_MOUSE_UP, BS_MOUSE_MOVED,
@@ -19,7 +22,11 @@ enum { BS_MENU_FOCUS_WORKSPACE, BS_MENU_TOGGLE_ENABLED, BS_MENU_RELOAD_CONFIG, B
 // `a` is the pid and `b` the window id; for BS_KEY_PRESSED `a` is the index.
 void bs_post(int32_t kind, int64_t a, int64_t b, const char *text);
 
-// Set by shim_ax.m when macOS refuses the accessibility API although the permission is granted;
+// Starts everything that shim_ax*.m watches: accessibility, screens, apps and the mouse. The core
+// calls it once from its own thread when it has the accessibility permission. Waits until it's done.
+void bs_ax_start(void);
+
+// Called by shim_ax_app.m when macOS refuses the accessibility API although the permission is granted;
 // shim_ui.m then offers "Restart" in the menu.
 void bs_ui_accessibility_lost(void);
 
