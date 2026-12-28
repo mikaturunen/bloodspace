@@ -1,0 +1,4 @@
+#!/bin/sh
+# Git skips pre-commit for merges that need no manual work. Two branches can each typecheck and still
+# clash, such as with the same name for a private test helper.
+exec "$(dirname "$0")/pre-commit"
