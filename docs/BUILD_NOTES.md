@@ -78,3 +78,6 @@ Newest last. One line per event worth telling: date, what happened, why it matte
 - 2026-12-28: The first part of the macOS layer is Blood: screens, apps, mouse, hotkeys, programs, volume and file watch, 1,087 lines and
   25 new tests, also under the address and thread sanitizers. It took its agent 13 minutes. (Lines counted, tests run by the agent and the
   orchestrator, time from the task record.)
+- 2026-12-28: The menu bar item and all windows are Blood now. 42 of 44 test pictures matched the old version at the first comparison. The other two,
+  of the message window, looked wrong, but the port was right: macOS picks the button style from the SDK version stamped into the program. With
+  the same stamp all 44 are identical. (Measured by the agent.)

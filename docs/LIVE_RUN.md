@@ -26,7 +26,8 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 
 ## 2. Permission
 
-- [ ] The first start shows the prompt of macOS. "Quit" works while it waits. After the permission is given, the app goes on by itself.
+- [ ] The first start shows a triangle in the menu bar and the prompt of macOS. "Quit" works while it waits, and the line about the
+      permission in the menu asks again. After the permission is given, the app goes on by itself within about a second.
 - [ ] Take the permission away while the app runs. The menu bar shows a triangle and the menu offers "Restart", which works.
 - [ ] After a new build without a certificate, macOS asks again.
 
@@ -46,7 +47,8 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] A mode: press its key and, quickly, a key of that mode.
 - [ ] `reload-config` with changed shortcuts: the old ones are free again.
 - [ ] A shortcut that another app already holds: the log says "Can't register the hotkey", and the other shortcuts work.
-- [ ] A password field in Terminal or a browser: the lock appears, and goes away.
+- [ ] A password field in Terminal or a browser: the lock appears. A click names the app, another one makes the lock small again. It
+      goes away after the field.
 - [ ] Drag a tile onto another, onto another monitor, and drag its edge. Drag a floating window.
 - [ ] `focus-follows-mouse`, then turn it off and reload: moving the mouse has no effect anymore.
 - [ ] `move-mouse`, and `on-focus-changed = 'move-mouse window-lazy-center'`.
@@ -60,9 +62,13 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 
 ## 6. Menu and messages
 
-- [ ] The label in light and dark mode, in all styles. Workspaces and shortcuts in the menu.
-- [ ] A config with an error: the message window lists it, the text can be copied, "Reload" works.
-- [ ] `volume up`, `down`, `set 50`, `set 0`, `mute-toggle`, also with an output that has no volume, such as some HDMI monitors.
+- [ ] The label in light and dark mode, in all styles, also with an emoji as the name of a workspace. The style survives a restart.
+- [ ] Workspaces and shortcuts in the menu. The label goes on changing while the menu is open.
+- [ ] A config with an error: the message window lists it and comes to the front. Try cmd-c, cmd-a, cmd-r, cmd-comma, cmd-w and Enter.
+      Its "Reload" button goes away while Bloodspace is disabled.
+- [ ] Two copies started from Finder: the second one says why it can't start.
+- [ ] `volume up`, `down`, `set 50`, `set 0`, `mute-toggle`, also with an output that has no volume, such as some HDMI
+      monitors. The bar at the right edge goes away after two seconds, also over a fullscreen app.
 - [ ] `start-at-login` on and off, seen in System Settings.
 - [ ] "Open config".
 

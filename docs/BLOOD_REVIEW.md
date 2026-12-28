@@ -42,6 +42,9 @@ nothing here says how it feels in daily use.
 9. **What must be released can't be forgotten.** Tests of the file watch were refused, because its thread would have
    kept running after a failed step: `linear value 'w' must be consumed before scope exit` (`native/watch_tests.blood`;
    reported by its author). Without this it would have been a leak that nobody notices.
+10. **AppKit without glue code.** macOS functions are declared with their types and called directly, also with structures passed by value
+   (`native/ui_kit.blood`). 44 pictures of the menu bar label, the displays and the message window are identical, pixel by pixel, to those of the
+   Objective-C version (compared by the agent that ported them).
 
 ## Where Blood cost us
 
@@ -86,6 +89,10 @@ nothing here says how it feels in daily use.
      only linking failed (`Undefined symbols ... "_SessionGetInfo"`). Nothing compares them with Apple's headers.
    - `with_pool() { ... }` in a layer is refused when it returns text, with a message about storing closures, while the same call returning
      a list compiles (`native/system.blood`, `os_version`; reported by its author, not reduced).
+   - A block that frees its own state had to be laid out by hand after a private header of Apple, with flags that the compiler can't check
+     (`ui_make_block` in `native/ui_kit.blood`). Blood's `@objc_block` would do it, but it needs the `objc` package.
+   - A step of a layer refuses a nested call and wants the type of every `let`, so small extra functions are needed
+     (`ui_new_with_user_defaults` in `native/ui.blood`).
    - There is no formatter: `blood fmt` says "formatting is not implemented yet".
 8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect
