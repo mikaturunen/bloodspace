@@ -11,7 +11,7 @@ your work before the first start.
 
 - A Mac with Apple Silicon (M1 or later)
 - macOS 15 or later
-- The Xcode command line tools: `xcode-select --install`
+- The Xcode command line tools: `xcode-select --install`. Blood needs them to build programs
 - [Blood](https://github.com/anomalyco/blood), the compiler, at `~/.blood/bin/blood`. The version has to
   be the one in `workspace.blood`: `~/.blood/bin/blood toolchain install 0.0.25`
 - A git clone of this repository
@@ -104,9 +104,18 @@ From the gentlest to the strongest:
 1. **Pause:** "Disable" in the menu, or `bloodspace enable off`.
 2. **Quit:** "Quit Bloodspace" in the menu, or `bloodspace quit-server`. The windows come back to the
    middle of the screen. This takes at most ten seconds.
-3. **Force it:** Activity Monitor > Bloodspace > Quit > Force Quit. Now nothing puts the windows back.
-   Windows of hidden workspaces stay in a bottom corner of the screen, where one pixel of them shows.
-   Start Bloodspace again and quit it normally, or drag them out by that pixel.
+3. **Force it:** run this in a terminal.
+
+   ```sh
+   pkill -9 -o -x Bloodspace
+   ```
+
+   Bloodspace has a second process with the same name, the watchdog, which then puts the windows back within a
+   few seconds. The command ends only the older one, which is the app. In Activity Monitor you would have to guess.
+
+The watchdog also does this after a crash. **It is untested on a real desktop**, above all whether macOS lets it move
+windows once the app is gone. If it doesn't, windows of hidden workspaces stay in a bottom corner of the screen,
+where one pixel of them shows. Start Bloodspace again and quit it normally, or drag them out by that pixel.
 
 ## Start at login
 
@@ -174,8 +183,9 @@ make it permanent, use [`on-window-detected`](USER_GUIDE.md#on-window-detected).
 **Parts of hidden windows show on another monitor.** Give every monitor a free bottom corner. See
 [monitors](USER_GUIDE.md#monitors).
 
-**Bloodspace crashed.** The report is in `/tmp/bloodspace/bloodspace-runtime-error.txt`. At the next start,
-Bloodspace offers to restore the window layout. The app's log may help too:
+**Bloodspace crashed.** Your windows should come back to the middle of their screens, and a report should open in
+Console. It is also in `/tmp/bloodspace/bloodspace-runtime-error.txt`. At the next start, Bloodspace offers to
+restore the window layout. If windows are missing, see [how to stop it](#how-to-stop-it). The app's log may help too:
 
 ```sh
 /usr/bin/log show --last 10m --predicate 'process == "Bloodspace"'

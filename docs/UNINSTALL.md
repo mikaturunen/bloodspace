@@ -12,10 +12,11 @@ The first command only shows what the second will do. Your config stays, unless 
 ## What it does
 
 1. It quits Bloodspace, which puts your windows back. If that fails, it stops and removes nothing.
-2. It removes what macOS keeps: the login item, the Accessibility permission and the saved settings.
+2. It removes what macOS keeps: the login item, the Accessibility permission and the saved settings. For the login
+   item it runs a small program inside the app, because macOS lets only the app itself remove it.
 3. It removes the app, the `bloodspace` command and the shell completion, and folders that the installation
    created and that are empty now.
-4. It removes the files that Bloodspace wrote: its socket and saved layout in `/tmp`, the crash report, and
+4. It removes the files that Bloodspace wrote: its socket, the two lock files next to it and the saved layout in `/tmp`, the crash report, and
    its folders in `~/Library/Caches` and `~/Library/Saved Application State`.
 
 If something couldn't be removed, the script lists it at the end and exits with 1.
