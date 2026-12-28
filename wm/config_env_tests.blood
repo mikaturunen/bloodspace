@@ -1,5 +1,4 @@
-/// Ported from ParseEnvVariablesTest.swift. `test_env` is in config_parser_tests.blood, and the tests
-/// for interpolation are in `common`.
+/// Ported from ParseEnvVariablesTest.swift. `test_env` is in config_parser_tests.blood.
 namespace wm.tests
 
 priv fn check_env(text: str, expected: Map<str, str>) {
@@ -7,6 +6,20 @@ priv fn check_env(text: str, expected: Map<str, str>) {
     assert p.error_texts() == []
     assert p.config.exec_env.len() == expected.len()
     for name in expected.keys() { assert p.config.exec_env.lookup(name) == expected.lookup(name) }
+}
+
+test "interpolation" {
+    let vars: Map<str, str> = Map.new()
+    let foo: Map<str, str> = Map.new()
+    foo.insert("foo", "bar")
+    assert common.interpolate("echo $${foo}", foo) == .Ok("echo bar")
+    assert common.interpolate("echo $$foo", vars) == .Ok("echo $$foo")
+    assert common.interpolate("echo $$$$foo", vars) == .Ok("echo $$$$foo")
+    assert common.interpolate("echo $$$${foo}", foo) == .Ok("echo $$bar")
+    assert common.interpolate("echo $$", vars) == .Ok("echo $$")
+    for bad in ["echo $${foo", "echo $${foo{bar}", "echo $${foo$$bar}", "echo $${foo}"] {
+        assert common.interpolate(bad, vars) is .Err(_)
+    }
 }
 
 test "inherit" {
