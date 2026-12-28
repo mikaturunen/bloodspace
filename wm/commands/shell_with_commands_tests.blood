@@ -1,0 +1,45 @@
+/// ShellRunTest.swift again, with the real commands. `shell_run_tests.blood` has a stand-in for them.
+namespace wm.tests
+
+test "ShellRunTest: or" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "true || echo -- no") == printed([])
+        assert run_line(mut w, "false || echo -- yes") == printed(["yes"])
+        assert run_line(mut w, "false || false || false") == CmdResult { code: 1 }
+        assert run_line(mut w, "false || echo -- b || echo -- c") == printed(["b"])
+    }
+}
+
+test "ShellRunTest: and" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "false && echo -- no") == CmdResult { code: 1 }
+        assert run_line(mut w, "true && echo -- yes") == printed(["yes"])
+        assert run_line(mut w, "echo -- b && false && echo -- c") == CmdResult { code: 1, out: ["b"] }
+        assert run_line(mut w, "true && true && true") == printed([])
+    }
+}
+
+test "ShellRunTest: seq" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "false; echo -- b") == printed(["b"])
+        assert run_line(mut w, "true; false") == CmdResult { code: 1 }
+        assert run_line(mut w, "false; true") == printed([])
+        assert run_line(mut w, "echo -- foo; echo -- bar; echo -- baz")
+            == printed(["foo", "bar", "baz"])
+    }
+}
+
+test "ShellRunTest: pipe" {
+    provide { wm.FakeMac } {
+        let w = world_on("a", .None)
+        assert run_line(mut w, "echo -- foo | echo -- bar") == printed(["bar"])
+        assert run_line(mut w, "echo --stderr -- err1 | echo -- out2")
+            == CmdResult { code: 0, out: ["out2"], err: ["err1"] }
+        assert run_line(mut w, "false | true") == CmdResult { code: 1 }
+        assert run_line(mut w, "true | false") == CmdResult { code: 1 }
+        assert run_line(mut w, "true | true") == printed([])
+    }
+}
