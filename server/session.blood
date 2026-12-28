@@ -1,4 +1,5 @@
-/// The only calls of the session API of `World`.
+/// What the server does with the `World`: starting it and answering clients. Follows `newConnection` in
+/// `server.swift`.
 namespace server
 
 fn load_config(mut w: wm.World, forced_path: Option<str>) needs { wm.Mac, std.sys.Env } {
@@ -8,31 +9,57 @@ fn load_config(mut w: wm.World, forced_path: Option<str>) needs { wm.Mac, std.sy
     w.load_config(home, std.sys.Env.var("XDG_CONFIG_HOME"), forced_path, env)
 }
 
-fn start_session(mut w: wm.World, _user: str) needs { wm.Mac } { let _ = w.sync_screens() }
-
-fn handle_event(mut w: wm.World, e: wm.MacEvent) needs { wm.Mac } {
-    let _ = e
-    w.refresh_pending = true
+/// Handles one event, or refreshes once nothing else is waiting. False if it's time to quit.
+fn step(mut w: wm.World, link: Link) -> bool needs { wm.Mac, wm.MacEvents } {
+    match wm.MacEvents.next(if w.refresh_pending { .Some(0) } else { .None }) {
+        .Some(.Quit) => { return false }
+        // One job for each event. Taking more would leave events that interrupt later sessions.
+        .Some(.Request) => { if link.take_job() is .Some(job) { run_job(mut w, link, job) } }
+        .Some(e) => w.handle_event(e)
+        .None => w.refresh_if_pending()
+    }
+    send_events(mut w, link)
+    !w.quit_requested
 }
 
-fn refresh(mut w: wm.World) { w.refresh_pending = false }
+fn send_events(mut w: wm.World, link: Link) {
+    for e in w.take_outbox() { link.send(.Event(event_message(e))) }
+}
 
-fn run_request(mut w: wm.World, r: common.ClientRequest) -> common.ServerAnswer needs { wm.Mac } {
-    match common.parse_cmd(r.args) {
-        .Help(text) => answer(common.EXIT_OK, text, "")
-        .Failure { message, exit_code } => answer(exit_code, "", message)
-        .Cmd(cmd) => {
-            let io = wm.CmdIo { stdin: r.stdin.clone() }
-            let code = wm.run_shell(mut w, .Cmd(cmd.clone()), wm.CmdEnv {}, mut io)
-            answer(code, std.text.join(io.out, "\n"), std.text.join(io.err, "\n"))
+priv fn run_job(mut w: wm.World, link: Link, job: Job) needs { wm.Mac } {
+    match job.work {
+        .Run(request) => {
+            let answer = run_request(mut w, request)
+            // Subscribers learn what a command did before its client goes on.
+            send_events(mut w, link)
+            link.send(.Answer { client: job.client, answer })
+        }
+        .Subscribe { events, send_initial } => {
+            let initial = if send_initial { w.initial_events(events) } else { [] }
+            link.send(.Subscribed {
+                client: job.client
+                events: events.clone()
+                initial: [event_message(e) for e in initial]
+            })
         }
     }
 }
 
-fn take_events(mut w: wm.World) -> Vec<wm.ServerEvent> { std.mem.take(mut w.outbox) }
-
-fn initial_events(mut w: wm.World, _events: Vec<common.EventType>) -> Vec<wm.ServerEvent> {
-    [.ModeChanged { mode: w.mode.clone() }]
+priv fn run_request(mut w: wm.World, r: common.ClientRequest) -> common.ServerAnswer needs { wm.Mac } {
+    let parsed = common.parse_cmd(r.args)
+    if w.error_when_disabled(parsed) is .Some(message) { return answer(common.EXIT_FAIL, "", message) }
+    match parsed {
+        .Help(text) => answer(common.EXIT_OK, text, "")
+        .Failure { message, exit_code } => answer(exit_code, "", message)
+        .Cmd(cmd) => {
+            let env = wm.CmdEnv { window: r.window_id ?? .None, workspace: r.workspace.clone() ?? .None }
+            let io = wm.CmdIo { stdin: r.stdin.clone() }
+            let code = w.run_request(.Cmd(cmd.clone()), env, mut io)
+            let err = std.text.join(io.err, "\n")
+            if r.window_id is .None || r.workspace is .None { err.push("\n\n$INCOMPLETE") }
+            answer(code, std.text.join(io.out, "\n"), err)
+        }
+    }
 }
 
-fn shut_down(mut w: wm.World, user: str) needs { wm.Mac } { w.save_persisted_world(user, false) }
+priv const INCOMPLETE: str = "Bloodspace client has sent incomplete JSON request. 'windowId' or/and 'workspace' fields are missing. Please forward your BLOODSPACE_WINDOW_ID and BLOODSPACE_WORKSPACE environment variables to these JSON fields. If the appropriate environment variables are empty, pass explicit 'null' in the JSON."
