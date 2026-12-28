@@ -136,3 +136,7 @@ Format:
 - Answer: No. The user's words: "I don't care about the inherent risk with blood, that's the whole point of this excersise". Where there is a choice, take Blood, and work around compiler gaps in Blood. Only something that is truly impossible, shown by a compiler message or a failing test after trying the workarounds, goes back to the user. Tests, crash recovery and the limits on touching the desktop stay as they are.
 - Based on: the user's words
 - Changed: nothing; `docs/BLOOD_REVIEW.md` still records the costs
+
+## Q21: Do the review, the notes and the user documents compare Blood with Swift?
+- Asked by: the main session, 2026-12-28 (**User**, answered)
+- Answer: No, they don't mention Swift at all, and nobody runs a comparison.

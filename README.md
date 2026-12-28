@@ -4,8 +4,8 @@ Bloodspace is a tiling window manager for macOS on Apple Silicon. It places your
 without overlap, groups them in workspaces, and is controlled with keyboard shortcuts, a text file
 with your settings and a command line tool.
 
-It is a port of [AeroSpace](https://github.com/nikitabobko/AeroSpace), which is written in Swift, to the
-programming language [Blood](https://github.com/anomalyco/blood). It aims to have all of AeroSpace's
+It is a port of [AeroSpace](https://github.com/nikitabobko/AeroSpace) to the programming language
+[Blood](https://github.com/anomalyco/blood). It aims to have all of AeroSpace's
 commands, settings and behaviour. [docs/BEHAVIOR.md](docs/BEHAVIOR.md#differences-from-aerospace) lists
 every deliberate difference.
 
