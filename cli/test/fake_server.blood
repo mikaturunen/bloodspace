@@ -29,7 +29,16 @@ priv fn serve(path: str, script: str) -> u8 needs { std.sys.Net, std.sys.Unix } 
         // A client that leaves early is one of the cases to test.
         let served = try play(client, script)
         std.sys.Net.close_quiet(move client)
-        if served is .Err(e) && !(e.kind is .BrokenPipe) { fail e }
+        if served is .Err(e) && !is_gone(e.kind) { fail e }
+    }
+}
+
+/// Which of the two a write to a closed connection gives depends on the timing.
+priv fn is_gone(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .BrokenPipe => true
+        .Other(code) => code == std.os.ENOTCONN
+        _ => false
     }
 }
 
