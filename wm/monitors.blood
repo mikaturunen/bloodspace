@@ -87,20 +87,15 @@ pub fn World.resolve_monitor(w: World, d: common.MonitorDescription) -> Option<S
     match d {
         .SequenceNumber(n) => if n == 0 { .None } else { sorted.get_cloned(n - 1) },
         .Main => .Some(w.main_screen()),
-        .Pattern(regex) => sorted.get_cloned(sorted.find_index({ s => name_matches(s.name, regex) })?),
+        .Pattern(p) => {
+            let i = sorted.find_index({ s => common.regex_contains(s.name, p) })?
+            sorted.get_cloned(i)
+        }
         .Secondary => {
             if sorted.len() != 2 { return .None }
             let main = w.main_screen().origin()
             sorted.get_cloned(sorted.find_index({ s => s.origin() != main })?)
         }
-    }
-}
-
-priv fn name_matches(name: str, pattern: str) -> bool {
-    let options = regex.CompileOptions { budget: .Runtime, ucp: true }
-    match try regex.Matcher.compile("(?i)$pattern", options) {
-        .Ok(m) => regex.is_match(m, name),
-        .Err(_) => false,
     }
 }
 
