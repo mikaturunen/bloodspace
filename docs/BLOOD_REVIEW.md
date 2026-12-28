@@ -66,9 +66,11 @@ What would change this: the first weeks of real use, and how much work the next 
    `mac/ax_restore.blood`) is replaced. The job layer and the threads below it are the real ones, also under the address and
    thread sanitizers.
 
-12. **All of it is one language now, built by one command.** The app, its watchdog, the client and the login helper have no Objective-C or C file
+12. **Hours of hanging in seconds.** With a test clock, 171 moments at which an app can hang, each with seconds of waiting, run in one ordinary test
+   without sleeping (`mac/ax_hang_tests.blood`). It showed that the old order brought back only 1 of 40 windows in the worst case.
+13. **All of it is one language now, built by one command.** The app, its watchdog, the client and the login helper have no Objective-C or C file
    (`tools/done.sh` checks that). `blood build app.main` takes 4.5 s and gives a program of 3.3 MB.
-13. **Function names in the program make it checkable.** With `--symbols`, the build script searches the finished app for test code
+14. **Function names in the program make it checkable.** With `--symbols`, the build script searches the finished app for test code
    and refuses it (`tools/build-app.sh`; `tools/test-install.sh` plants a fake to prove it).
 
 ## Where Blood cost us
@@ -119,6 +121,10 @@ What would change this: the first weeks of real use, and how much work the next 
    - `blood build --symbols -o X` also writes a folder `X.dSYM` next to the program, which must not get into the app.
    - Types say nothing about what macOS means. We sent `1` where apps expect a true boolean. It compiled, all tests passed, and only a review
      that compared the two versions line by line found it.
+   - A macOS interface can't be faked directly: "`mac.HotkeyCalls` is an `extern service`, provided by the host at run time". Our macOS layer
+     therefore needs four services that only pass calls on, and no test covers those lines (`AxWire` in `mac/ax_api.blood`).
+   - A private layer of a service can only be used in its own file (`privacy_violation: mac.AxWire.Live is a file-private companion`), so
+     layers that tests need had to become public.
    - There is no formatter: `blood fmt` says "formatting is not implemented yet".
 8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect

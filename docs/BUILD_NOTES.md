@@ -94,3 +94,11 @@ Newest last. One line per event worth telling: date, what happened, why it matte
   number of a process that had already ended, and that number could belong to another program by then. (By reading, fixed in a16c11e.)
 - 2026-12-28: A test tool caused the failure it was looking for. The thread sanitizer waits one second when a program ends, and the test
   gave the app one second to quit. (Measured by the agent; the cause is its reading.)
+- 2026-12-28: A second reviewer, who knew nothing of the author's reasons, had the crash helper on the bench: stopped it, filled its pipe, killed the
+  app 100 times during startup. Ten findings, five proven with a run. The best one: stop the helper, quit normally, let it go on, and
+  it treats the clean quit as a crash. (Measured by the review agent; fixes in progress.)
+- 2026-12-28: The uninstaller deleted the whole folder `/tmp/bloodspace`, where somebody could keep a clone of this very repo. Now it deletes only the
+  report it wrote. (Found by reading, fixed and tested by the orchestrator.)
+- 2026-12-28: All 10 planted mistakes now make a test fail, and 24 tests are new. (Run by the agent; the tests also by the orchestrator, with sanitizers.)
+- 2026-12-28: A reviewer calculated that a hung app loses windows after a crash from about 7 windows on. The test written to check that found
+  worse: at one moment only 1 of 40 came back. Now all 40 are told their place within 2.8 of 3 seconds. (Measured on a simulated clock.)

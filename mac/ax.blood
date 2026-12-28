@@ -94,6 +94,6 @@ pub layer Ax.Live(move hub: Hub, move outbox: Outbox): Ax needs {
         jobs.cancel_focus()
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
-        activate_app(w.pid)
+        provide { AppWire.Live } { activate_app(w.pid) }
     }
 }

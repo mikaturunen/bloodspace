@@ -51,7 +51,7 @@ priv fn ui_new_constant(name: str) -> Option<Obj> needs { UiMac } {
 }
 
 priv fn ui_trust_options(prompt: bool) -> Obj needs { UiMac } {
-    let options: Vec<(Obj, Obj)> = [(ui_constant(UiKit.prompt_option()), number(if prompt { 1 } else { 0 }))]
+    let options: Vec<(Obj, Obj)> = [(ui_constant(UiKit.prompt_option()), boolean(prompt))]
     if ui_explains_permission() {
         let key = ui_new_constant("kAXTrustedCheckOptionTargetBundleIdentifier")
         let value = ui_new_constant("kAXTrustedCheckTargetAllApplications")

@@ -1,0 +1,16 @@
+namespace mac
+
+test "a missing file is not an unreadable one" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodspace")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let text = dir.join("a.toml")?
+        std.sys.write_text(text, "é = 1")?
+        assert read_text_file(text) == .Text("é = 1")
+        assert read_text_file(dir.join("b.toml")?) == .Missing
+        let binary = dir.join("c.toml")?
+        std.sys.Fs.write(binary, [255, 254])?
+        assert read_text_file(binary) == .Unreadable("not valid UTF-8")
+        assert read_text_file(dir.path()) is .Unreadable(_)
+    }
+}

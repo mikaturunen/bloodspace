@@ -19,6 +19,31 @@ pub shareable extern service AxObservers {
     @objc("pressedMouseButtons") priv fn mouse_buttons(c: Class) -> u64
 }
 
+/// The calls of `AxObservers` that reach another app or depend on the user. A service for the same reason as `AxWire`.
+pub service AppWire {
+    fn create_observer(pid: i32, mut out: Option<Obj>) -> i32
+    fn add_notification(observer: Obj, e: Obj, name: Obj, handle: u64) -> i32
+    fn remove_notification(observer: Obj, e: Obj, name: Obj) -> i32
+    fn source_of(observer: Obj) -> u64
+    fn running(pid: i32) -> Option<Obj>
+    fn bundle_id(app: Obj) -> Option<Obj>
+    fn activate(app: Obj, options: u64) -> bool
+    fn mouse_buttons() -> u64
+}
+
+pub layer AppWire.Live: AppWire needs { AxObservers } {
+    fn create_observer(pid: i32, mut out: Option<Obj>) -> i32 {
+        AxObservers.create(pid, AxObservers.on_notification(), mut out)
+    }
+    fn add_notification(observer: Obj, e: Obj, name: Obj, handle: u64) -> i32 { AxObservers.add(observer, e, name, handle) }
+    fn remove_notification(observer: Obj, e: Obj, name: Obj) -> i32 { AxObservers.remove(observer, e, name) }
+    fn source_of(observer: Obj) -> u64 { AxObservers.source_of(observer) }
+    fn running(pid: i32) -> Option<Obj> { AxObservers.with_pid(AxObservers.ns_running_app(), pid) }
+    fn bundle_id(app: Obj) -> Option<Obj> { AxObservers.bundle_id(app) }
+    fn activate(app: Obj, options: u64) -> bool { AxObservers.activate(app, options) }
+    fn mouse_buttons() -> u64 { AxObservers.mouse_buttons(AxObservers.ns_event()) }
+}
+
 /// The app that an app thread asks. It owns its objects.
 priv struct AxApp {
     pid: i32
@@ -77,7 +102,7 @@ fn on_ax_thread(handle: u64) -> u64 {
     if std.hot.try_box_into_inner<LiveStart>(handle) is .Some(start) {
         let LiveStart { ticket, hub, outbox } = start
         provide { Rt, Foundation, Threads, Loops, MainThread, AxApi, AxObservers, AxDumps } {
-            provide { Backend.Observing(move hub, move outbox) } { run_app(ticket) }
+            provide { AxWire.Live, AppWire.Live, Backend.Observing(move hub, move outbox) } { run_app(ticket) }
         }
     }
     0
@@ -87,7 +112,7 @@ fn on_ax_thread(handle: u64) -> u64 {
 
 @export("bs_ax_notification")
 fn on_ax_notification(_observer: u64, ax: Obj, name: Obj, handle: u64) {
-    provide { Rt, AxApi } {
+    provide { Rt, AxApi, AxWire.Live } {
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
         let what = to_str(name)
@@ -102,16 +127,16 @@ priv fn event_of(notification: str, pid: i32, window: wm.Attr<u32>) -> wm.MacEve
     if notification == "AXMoved" { .WindowMoved(w) } else { .WindowResized(w) }
 }
 
-priv fn AxApp.unsubscribe(a: AxApp, ax: Obj, names: [str]) needs { AxObservers, Rt } {
+priv fn AxApp.unsubscribe(a: AxApp, ax: Obj, names: [str]) needs { AppWire, Rt } {
     let .Some(o) = a.observer else { return }
-    for name in names { let _ = AxObservers.remove(o, ax, text(name)) }
+    for name in names { let _ = AppWire.remove_notification(o, ax, text(name)) }
 }
 
 /// The first error. Then there is no subscription at all.
-priv fn AxApp.subscribe(a: AxApp, ax: Obj, names: [str]) -> i32 needs { AxObservers, Rt } {
+priv fn AxApp.subscribe(a: AxApp, ax: Obj, names: [str]) -> i32 needs { AppWire, Rt } {
     let .Some(o) = a.observer else { return AX_FAILURE }
     for name in names {
-        let error = AxObservers.add(o, ax, text(name), a.observed)
+        let error = AppWire.add_notification(o, ax, text(name), a.observed)
         if error != 0 && error != AX_ALREADY_REGISTERED {
             a.unsubscribe(ax, names)
             return error
@@ -122,25 +147,21 @@ priv fn AxApp.subscribe(a: AxApp, ax: Obj, names: [str]) -> i32 needs { AxObserv
 
 // ---- The app and its windows ----
 
-priv fn running_app(pid: i32) -> Option<Obj> needs { AxObservers } {
-    AxObservers.with_pid(AxObservers.ns_running_app(), pid)
-}
-
-priv fn is_lock_screen(pid: i32) -> bool needs { AxObservers, Rt } {
-    let app = running_app(pid) ?? { return false }
-    let id = AxObservers.bundle_id(app) ?? { return false }
+priv fn is_lock_screen(pid: i32) -> bool needs { AppWire, Rt } {
+    let app = AppWire.running(pid) ?? { return false }
+    let id = AppWire.bundle_id(app) ?? { return false }
     to_str(id) == "com.apple.loginwindow"
 }
 
 /// Doesn't ask the app anything, so it works even if the app hangs.
-pub fn activate_app(pid: i32) needs { AxObservers } {
-    if running_app(pid) is .Some(app) { let _ = AxObservers.activate(app, 0) }
+pub fn activate_app(pid: i32) needs { AppWire } {
+    if AppWire.running(pid) is .Some(app) { let _ = AppWire.activate(app, 0) }
 }
 
-priv fn AxApp.release(move a: AxApp) needs { AxApi, AxObservers, Loops, Rt } {
+priv fn AxApp.release(move a: AxApp) needs { AxApi, AppWire, Loops, Rt } {
     for w in a.windows { Rt.release(w.ax) }
     if a.observer is .Some(o) {
-        Loops.remove_source(Loops.current(), AxObservers.source_of(o), default_mode())
+        Loops.remove_source(Loops.current(), AppWire.source_of(o), default_mode())
         Rt.release(o)
     }
     // Only now, because the observer has its handle.
@@ -163,20 +184,20 @@ priv fn box_observed(pid: i32, hub: Hub) -> u64 {
     }
 }
 
-priv fn new_ax_app(pid: i32, hub: Hub) -> AxApp needs { AxApi, AxObservers, Rt } {
+priv fn new_ax_app(pid: i32, hub: Hub) -> AxApp needs { AxApi, AppWire, Rt } {
     // Pid 0 only asks what is at a point.
     if pid == 0 { return AxApp { pid, ax: AxApi.system_wide(), running: .None } }
-    let running: Option<Obj> = match running_app(pid) { .Some(app) => .Some(Rt.retain(app)), .None => .None }
+    let running: Option<Obj> = match AppWire.running(pid) { .Some(app) => .Some(Rt.retain(app)), .None => .None }
     AxApp { pid, ax: AxApi.app_element(pid), running, observed: box_observed(pid, hub) }
 }
 
 /// The first error. The observer needs the run loop of this thread.
-priv fn AxApp.observe(mut a: AxApp) -> i32 needs { AxApi, AxObservers, Loops, Rt } {
-    let error = AxObservers.create(a.pid, AxObservers.on_notification(), mut a.observer)
+priv fn AxApp.observe(mut a: AxApp) -> i32 needs { AxApi, AppWire, Loops, Rt } {
+    let error = AppWire.create_observer(a.pid, mut a.observer)
     if error != 0 { return error }
     let refused = a.subscribe(a.ax, APP_NOTIFICATIONS)
     if refused == 0 && a.observer is .Some(o) {
-        Loops.add_source(Loops.current(), AxObservers.source_of(o), default_mode())
+        Loops.add_source(Loops.current(), AppWire.source_of(o), default_mode())
     }
     refused
 }
@@ -197,10 +218,10 @@ priv fn fingerprint_of(values: [wm.Attr<Obj>]) -> Option<wm.TabFingerprint> need
 priv const NEW_WINDOW: [str; 5] = ["AXSubrole", "AXCloseButton", "AXFullScreenButton", "AXMinimizeButton", "AXSize"]
 
 /// False if the window can't be registered now.
-priv fn AxApp.find_or_add(mut a: AxApp, w: Element, outbox: Outbox) -> bool needs { AxApi, AxObservers, Rt, Foundation } {
+priv fn AxApp.find_or_add(mut a: AxApp, w: Element, outbox: Outbox) -> bool needs { AxApi, AppWire, Rt, Foundation, AxWire } {
     if a.find(w.id) is .Some(_) { return true }
     // Some apps let you drag a tab out into a new window. Wait until it is dropped.
-    if AxObservers.mouse_buttons(AxObservers.ns_event()) == 1 { return false }
+    if AppWire.mouse_buttons() == 1 { return false }
     let values = ax_get_many(w.ax, NEW_WINDOW, 0)
     let fingerprint = fingerprint_of(values.view_of()[0..4]) ?? { return false }
     if a.subscribe(w.ax, WINDOW_NOTIFICATIONS) != 0 { return false }
@@ -210,7 +231,7 @@ priv fn AxApp.find_or_add(mut a: AxApp, w: Element, outbox: Outbox) -> bool need
     true
 }
 
-priv fn AxApp.forget(mut a: AxApp, id: u32, outbox: Outbox) needs { AxObservers, Rt } {
+priv fn AxApp.forget(mut a: AxApp, id: u32, outbox: Outbox) needs { AppWire, Rt } {
     let .Some(i) = a.find(id) else { return }
     let ax = a.windows[i].ax
     a.unsubscribe(ax, WINDOW_NOTIFICATIONS)
@@ -222,7 +243,7 @@ priv fn AxApp.forget(mut a: AxApp, id: u32, outbox: Outbox) needs { AxObservers,
 // ---- Reads. A cancelled one gives `.Absent`, which nobody sees. ----
 
 priv fn AxApp.read_windows(mut a: AxApp, keep_missing: bool, job: Running, outbox: Outbox) -> wm.AxReply
-    needs { AxApi, AxObservers, Rt, Foundation } {
+    needs { AxApi, AppWire, Rt, Foundation, AxWire } {
     let list = ax_get(a.ax, "AXWindows")
     if list is .Timeout { return .Timeout }
     let known = if keep_missing { [] } else { [Element { id: w.id, ax: w.ax } for w in a.windows] }
@@ -243,7 +264,7 @@ priv fn AxApp.read_windows(mut a: AxApp, keep_missing: bool, job: Running, outbo
     ])
 }
 
-priv fn AxApp.read_focused(mut a: AxApp, outbox: Outbox) -> wm.AxReply needs { AxApi, AxObservers, Rt, Foundation } {
+priv fn AxApp.read_focused(mut a: AxApp, outbox: Outbox) -> wm.AxReply needs { AxApi, AppWire, Rt, Foundation, AxWire } {
     match focused_window(a.ax) {
         .Timeout => .Timeout,
         .Absent => .Absent,
@@ -251,18 +272,18 @@ priv fn AxApp.read_focused(mut a: AxApp, outbox: Outbox) -> wm.AxReply needs { A
     }
 }
 
-priv fn AxApp.read_count(a: AxApp) -> wm.AxReply needs { AxApi, Rt, Foundation } {
+priv fn AxApp.read_count(a: AxApp) -> wm.AxReply needs { AxApi, Rt, Foundation, AxWire } {
     let list = ax_get(a.ax, "AXWindows")
     if list is .Timeout { return .Timeout }
     if !(list is .Present(l) && is_a(l, c"NSArray")) { return .Absent }
     .Count([1u8 for o in attr_list(list) if window_of(o) is .Present(_)].len())
 }
 
-priv fn read_frame(w: Obj) -> wm.AxReply needs { AxApi, Rt, Foundation } {
+priv fn read_frame(w: Obj) -> wm.AxReply needs { AxApi, Rt, Foundation, AxWire } {
     match get_frame(w) { .Present(r) => .Frame(r), .Absent => .Absent, .Timeout => .Timeout }
 }
 
-priv fn read_title(w: Obj) -> wm.AxReply needs { AxApi, Rt, Foundation } {
+priv fn read_title(w: Obj) -> wm.AxReply needs { AxApi, Rt, Foundation, AxWire } {
     match attr_text(ax_get(w, "AXTitle")) { .Present(t) => .Title(t), .Absent => .Absent, .Timeout => .Timeout }
 }
 
@@ -273,18 +294,18 @@ priv fn state_of(fullscreen: wm.Attr<bool>, minimized: wm.Attr<bool>) -> wm.AxRe
     if fullscreen is .Timeout || minimized is .Timeout { .Timeout } else { .State(.Normal) }
 }
 
-priv fn read_state(w: Obj) -> wm.AxReply needs { AxApi, Rt, Foundation } {
+priv fn read_state(w: Obj) -> wm.AxReply needs { AxApi, Rt, Foundation, AxWire } {
     let both = ax_get_many(w, ["AXFullScreen", "AXMinimized"], 0)
     state_of(attr_bool(both[0]), attr_bool(both[1]))
 }
 
-priv fn read_button(a: wm.Attr<Obj>) -> wm.Attr<wm.AxButton> needs { AxApi, Rt, Foundation } {
+priv fn read_button(a: wm.Attr<Obj>) -> wm.Attr<wm.AxButton> needs { AxApi, Rt, Foundation, AxWire } {
     if a is .Timeout { return .Timeout }
     let button = attr_element(a) ?? { return .Absent }
     .Present(wm.AxButton { enabled: attr_bool(ax_get(button, "AXEnabled")) })
 }
 
-priv fn AxApp.is_focused_window(a: AxApp, w: Obj) -> wm.Attr<bool> needs { AxApi, Rt } {
+priv fn AxApp.is_focused_window(a: AxApp, w: Obj) -> wm.Attr<bool> needs { AxApi, Rt, AxWire } {
     let focused = ax_get(a.ax, "AXFocusedWindow")
     if focused is .Timeout { return .Timeout }
     let own = window_id_of(w)
@@ -298,7 +319,7 @@ priv const SNAPSHOT: [str; 9] = [
     "AXFocused", "AXMain",
 ]
 
-priv fn AxApp.read_snapshot(a: AxApp, w: Obj, job: Running) -> wm.AxReply needs { AxApi, Rt, Foundation } {
+priv fn AxApp.read_snapshot(a: AxApp, w: Obj, job: Running) -> wm.AxReply needs { AxApi, Rt, Foundation, AxWire } {
     let v = ax_get_many(w, SNAPSHOT, 0)
     if job.cancelled() { return .Absent }
     .Snapshot(wm.AxSnapshot {
@@ -315,10 +336,10 @@ priv fn AxApp.read_snapshot(a: AxApp, w: Obj, job: Running) -> wm.AxReply needs 
     })
 }
 
-priv fn read_window_at(p: common.Point) -> wm.AxReply needs { AxApi, Rt, Foundation } {
+priv fn read_window_at(p: common.Point) -> wm.AxReply needs { AxApi, Rt, Foundation, AxWire } {
     let raw: Option<Obj> = .None
     let system = AxApi.autorelease(AxApi.system_wide())
-    let error = AxApi.copy_at(system, p.x.to_f32(), p.y.to_f32(), mut raw)
+    let error = AxWire.copy_at(system, p.x.to_f32(), p.y.to_f32(), mut raw)
     let found = taken(raw) ?? { return .Absent }
     if error != 0 { return .Absent }
     let in_window = ax_get(found, "AXWindow") is .Present(_) || attr_text(ax_get(found, "AXRole")) == .Present("AXWindow")
@@ -326,7 +347,7 @@ priv fn read_window_at(p: common.Point) -> wm.AxReply needs { AxApi, Rt, Foundat
 }
 
 priv fn AxApp.read_window(a: AxApp, r: wm.AxRequest, id: u32, job: Running) -> wm.AxReply
-    needs { AxApi, AxDumps, Rt, Foundation } {
+    needs { AxApi, AxDumps, Rt, Foundation, AxWire } {
     let .Some(i) = a.find(id) else { return .Absent }
     let w = a.windows[i].ax
     match r {
@@ -340,7 +361,7 @@ priv fn AxApp.read_window(a: AxApp, r: wm.AxRequest, id: u32, job: Running) -> w
 }
 
 priv fn AxApp.read(mut a: AxApp, ask: Ask, job: Running, outbox: Outbox) -> wm.AxReply
-    needs { AxApi, AxObservers, AxDumps, Rt, Foundation } {
+    needs { AxApi, AppWire, AxDumps, Rt, Foundation, AxWire } {
     match ask {
         .WindowAt(p) => read_window_at(p),
         .Ax(r) => match r {
@@ -355,27 +376,27 @@ priv fn AxApp.read(mut a: AxApp, ask: Ask, job: Running, outbox: Outbox) -> wm.A
 
 // ---- Writes ----
 
-priv fn AxApp.set_frame(a: AxApp, w: Obj, change: wm.FrameChange, job: Running) needs { AxApi, Rt, Foundation } {
+priv fn AxApp.set_frame(a: AxApp, w: Obj, change: wm.FrameChange, job: Running) needs { AxApi, Rt, Foundation, AxWire } {
     let animated = attr_bool(ax_get(a.ax, ENHANCED_UI)) is .Present(true)
     if animated { ax_set_bool(a.ax, ENHANCED_UI, false) }
     if !job.cancelled() { change_frame(w, change, job) }
     if animated { ax_set_bool(a.ax, ENHANCED_UI, true) }
 }
 
-priv fn AxApp.close(mut a: AxApp, id: u32, w: Obj, outbox: Outbox) needs { AxApi, AxObservers, Rt } {
+priv fn AxApp.close(mut a: AxApp, id: u32, w: Obj, outbox: Outbox) needs { AxApi, AppWire, Rt, AxWire } {
     let button = attr_element(ax_get(w, "AXCloseButton")) ?? { return }
-    if AxApi.perform(button, text("AXPress")) == 0 { a.forget(id, outbox) }
+    if AxWire.perform(button, text("AXPress")) == 0 { a.forget(id, outbox) }
 }
 
 /// Raises first, so that the window is on top by the time the app is active.
-priv fn AxApp.focus(a: AxApp, w: Obj, job: Running) needs { AxApi, AxObservers, Rt, Foundation } {
+priv fn AxApp.focus(a: AxApp, w: Obj, job: Running) needs { AxApi, AppWire, Rt, Foundation, AxWire } {
     ax_set_bool(w, "AXMain", true)
-    let _ = AxApi.perform(w, text("AXRaise"))
-    if !job.cancelled() && a.running is .Some(app) { let _ = AxObservers.activate(app, 0) }
+    let _ = AxWire.perform(w, text("AXRaise"))
+    if !job.cancelled() && a.running is .Some(app) { let _ = AppWire.activate(app, 0) }
 }
 
 priv fn AxApp.write(mut a: AxApp, id: u32, change: Change, job: Running, outbox: Outbox)
-    needs { AxApi, AxObservers, Rt, Foundation } {
+    needs { AxApi, AppWire, Rt, Foundation, AxWire } {
     let .Some(i) = a.find(id) else { return }
     let w = a.windows[i].ax
     match change {
@@ -389,8 +410,8 @@ priv fn AxApp.write(mut a: AxApp, id: u32, change: Change, job: Running, outbox:
 }
 
 /// `app` is a box of this thread. It is taken for a whole job, and only jobs use it.
-priv layer Backend.Observing(move hub: Hub, move outbox: Outbox): Backend needs {
-    Rt, Foundation, Loops, MainThread, AxApi, AxObservers, AxDumps
+pub layer Backend.Observing(move hub: Hub, move outbox: Outbox): Backend needs {
+    Rt, Foundation, Loops, MainThread, AxApi, AxObservers, AxDumps, AxWire, AppWire
 } {
     defer Hub.release(move hub)
     defer Outbox.release(move outbox)

@@ -37,6 +37,34 @@ pub shareable extern service AxApi {
     priv fn kill(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
 }
 
+/// The calls of `AxApi` that ask or change something in another app. Tests record them in a fake, which Blood
+/// doesn't allow for an `extern service`. So `Live` only passes them on.
+pub service AxWire {
+    fn set_timeout(e: Obj, seconds: f32) -> i32
+    fn copy_value(e: Obj, name: Obj, mut out: Option<Obj>) -> i32
+    fn copy_values(e: Obj, names: Obj, options: u32, mut out: Option<Obj>) -> i32
+    fn copy_names(e: Obj, mut out: Option<Obj>) -> i32
+    fn is_settable(e: Obj, name: Obj, mut out: u8) -> i32
+    fn set_value(e: Obj, name: Obj, value: Obj) -> i32
+    fn perform(e: Obj, action: Obj) -> i32
+    fn copy_at(e: Obj, x: f32, y: f32, mut out: Option<Obj>) -> i32
+    fn window_id(e: Obj, mut id: u32) -> i32
+}
+
+pub layer AxWire.Live: AxWire needs { AxApi } {
+    fn set_timeout(e: Obj, seconds: f32) -> i32 { AxApi.set_timeout(e, seconds) }
+    fn copy_value(e: Obj, name: Obj, mut out: Option<Obj>) -> i32 { AxApi.copy_value(e, name, mut out) }
+    fn copy_values(e: Obj, names: Obj, options: u32, mut out: Option<Obj>) -> i32 {
+        AxApi.copy_values(e, names, options, mut out)
+    }
+    fn copy_names(e: Obj, mut out: Option<Obj>) -> i32 { AxApi.copy_names(e, mut out) }
+    fn is_settable(e: Obj, name: Obj, mut out: u8) -> i32 { AxApi.is_settable(e, name, mut out) }
+    fn set_value(e: Obj, name: Obj, value: Obj) -> i32 { AxApi.set_value(e, name, value) }
+    fn perform(e: Obj, action: Obj) -> i32 { AxApi.perform(e, action) }
+    fn copy_at(e: Obj, x: f32, y: f32, mut out: Option<Obj>) -> i32 { AxApi.copy_at(e, x, y, mut out) }
+    fn window_id(e: Obj, mut id: u32) -> i32 { AxApi.window_id(e, mut id) }
+}
+
 /// A `CGPoint` or a `CGSize`.
 @repr(C) @derive(Copy)
 priv struct Pair { a: f64 = 0.0, b: f64 = 0.0 }
@@ -63,9 +91,9 @@ priv const UTF8: u64 = 4
 priv const ENHANCED_UI: str = "AXEnhancedUserInterface"
 
 /// No request of this process to any app takes longer than this, instead of six seconds. It needs no permission.
-pub fn limit_ax_requests() needs { AxApi, Rt } {
+priv fn limit_ax_requests() needs { AxApi, Rt, AxWire } {
     let system = AxApi.autorelease(AxApi.system_wide())
-    let _ = AxApi.set_timeout(system, 1.0)
+    let _ = AxWire.set_timeout(system, 1.0)
 }
 
 /// Whether the process has ended. An app of another user can't get a signal, but it runs.
@@ -83,9 +111,9 @@ priv fn taken(o: Option<Obj>) -> Option<Obj> needs { AxApi } {
 // ---- Reading and writing attributes ----
 
 /// Lives until the pool ends, like every value of these functions.
-priv fn ax_get(e: Obj, name: str) -> wm.Attr<Obj> needs { AxApi, Rt } {
+priv fn ax_get(e: Obj, name: str) -> wm.Attr<Obj> needs { AxApi, Rt, AxWire } {
     let raw: Option<Obj> = .None
-    let error = AxApi.copy_value(e, text(name), mut raw)
+    let error = AxWire.copy_value(e, text(name), mut raw)
     let value = taken(raw)
     if error != 0 { return missing(error) }
     match value { .Some(v) => .Present(v), .None => .Absent }
@@ -104,9 +132,9 @@ priv fn attr_of_value(value: Obj) -> wm.Attr<Obj> needs { AxApi } {
 }
 
 /// One round trip for all `names`, and one answer for each.
-priv fn ax_get_many(e: Obj, names: [str], options: u32) -> Vec<wm.Attr<Obj>> needs { AxApi, Rt, Foundation } {
+priv fn ax_get_many(e: Obj, names: [str], options: u32) -> Vec<wm.Attr<Obj>> needs { AxApi, Rt, Foundation, AxWire } {
     let raw: Option<Obj> = .None
-    let error = AxApi.copy_values(e, array([text(n) for n in names]), options, mut raw)
+    let error = AxWire.copy_values(e, array([text(n) for n in names]), options, mut raw)
     let list = taken(raw)
     let values = if error == 0 { attrs_of_list(list) } else { [] }
     while values.len() < names.len() { values.push(missing(error)) }
@@ -117,11 +145,9 @@ priv fn attrs_of_list(list: Option<Obj>) -> Vec<wm.Attr<Obj>> needs { AxApi, Fou
     if list is .Some(l) { [attr_of_value(v) for v in elements(l)] } else { [] }
 }
 
-priv fn ax_set(e: Obj, name: str, value: Obj) needs { AxApi, Rt } { let _ = AxApi.set_value(e, text(name), value) }
+priv fn ax_set(e: Obj, name: str, value: Obj) needs { Rt, AxWire } { let _ = AxWire.set_value(e, text(name), value) }
 
-priv fn ax_set_bool(e: Obj, name: str, on: bool) needs { AxApi, Rt, Foundation } {
-    ax_set(e, name, number(if on { 1 } else { 0 }))
-}
+priv fn ax_set_bool(e: Obj, name: str, on: bool) needs { Rt, Foundation, AxWire } { ax_set(e, name, boolean(on)) }
 
 // ---- What a value is ----
 
@@ -167,9 +193,9 @@ priv fn attr_size(a: wm.Attr<Obj>) -> Option<common.Size> needs { AxApi } {
     .Some(common.Size { width: pair.a, height: pair.b })
 }
 
-priv fn window_id_of(e: Obj) -> wm.Attr<u32> needs { AxApi } {
+priv fn window_id_of(e: Obj) -> wm.Attr<u32> needs { AxWire } {
     let id: u32 = 0
-    let error = AxApi.window_id(e, mut id)
+    let error = AxWire.window_id(e, mut id)
     if error != 0 { return missing(error) }
     if id == 0 { .Absent } else { .Present(id) }
 }
@@ -184,7 +210,7 @@ priv fn attr_list(a: wm.Attr<Obj>) -> Vec<Obj> needs { Rt, Foundation } {
 }
 
 /// Finder's desktop is in the list of windows too, but isn't a window.
-priv fn window_of(o: Obj) -> wm.Attr<Element> needs { AxApi } {
+priv fn window_of(o: Obj) -> wm.Attr<Element> needs { AxApi, AxWire } {
     if !is_element(o) { return .Absent }
     match window_id_of(o) {
         .Present(id) => .Present(Element { id, ax: o }),
@@ -193,7 +219,7 @@ priv fn window_of(o: Obj) -> wm.Attr<Element> needs { AxApi } {
     }
 }
 
-priv fn focused_window(app: Obj) -> wm.Attr<Element> needs { AxApi, Rt } {
+priv fn focused_window(app: Obj) -> wm.Attr<Element> needs { AxApi, Rt, AxWire } {
     match ax_get(app, "AXFocusedWindow") { .Present(o) => window_of(o), .Absent => .Absent, .Timeout => .Timeout }
 }
 
@@ -207,21 +233,21 @@ priv fn frame_of(position: wm.Attr<Obj>, size: wm.Attr<Obj>) -> wm.Attr<common.R
     .Present(common.Rect { x: p.a, y: p.b, width: s.a, height: s.b })
 }
 
-priv fn get_frame(w: Obj) -> wm.Attr<common.Rect> needs { AxApi, Rt, Foundation } {
+priv fn get_frame(w: Obj) -> wm.Attr<common.Rect> needs { AxApi, Rt, Foundation, AxWire } {
     let both = ax_get_many(w, ["AXPosition", "AXSize"], STOP_ON_ERROR)
     frame_of(both[0], both[1])
 }
 
-priv fn set_pair(w: Obj, name: str, kind: u32, value: Pair) needs { AxApi, Rt } {
+priv fn set_pair(w: Obj, name: str, kind: u32, value: Pair) needs { AxApi, Rt, AxWire } {
     if taken(AxApi.make_pair(kind, value)) is .Some(v) { ax_set(w, name, v) }
 }
 
-priv fn set_size(w: Obj, s: common.Size) needs { AxApi, Rt } {
+priv fn set_size(w: Obj, s: common.Size) needs { AxApi, Rt, AxWire } {
     set_pair(w, "AXSize", KIND_SIZE, Pair { a: s.width, b: s.height })
 }
 
 /// Size, position, size: a window can refuse a size where it is now, or a position with its old size.
-priv fn change_frame(w: Obj, change: wm.FrameChange, job: Running) needs { AxApi, Rt } {
+priv fn change_frame(w: Obj, change: wm.FrameChange, job: Running) needs { AxApi, Rt, AxWire } {
     if change.size is .Some(s) { set_size(w, s) }
     let .Some(p) = change.top_left else { return }
     if job.cancelled() { return }

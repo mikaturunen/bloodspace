@@ -11,6 +11,7 @@ pub shareable extern service Foundation {
 
     @objc_class("NSNumber") priv fn ns_number() -> Class
     @objc("numberWithLongLong:") priv fn make_integer(c: Class, n: i64) -> Obj
+    @objc("numberWithBool:") priv fn make_bool(c: Class, on: bool) -> Obj
     @objc_class("NSMutableArray") priv fn ns_array() -> Class
     @objc("array") priv fn make_array(c: Class) -> Obj
     @objc("addObject:") priv fn add(list: Obj, o: Obj)
@@ -29,6 +30,9 @@ pub fn array(objects: [Obj]) -> Obj needs { Foundation } {
 }
 
 pub fn number(n: i64) -> Obj needs { Foundation } { Foundation.make_integer(Foundation.ns_number(), n) }
+
+/// A boolean of macOS, which is another type than a number. An app can refuse a number where it expects this.
+pub fn boolean(on: bool) -> Obj needs { Foundation } { Foundation.make_bool(Foundation.ns_number(), on) }
 
 /// The value for `key` in an `NSDictionary`.
 pub fn lookup(d: Obj, key: Obj) -> Option<Obj> needs { Foundation } { Foundation.value_for(d, key) }

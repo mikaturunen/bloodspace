@@ -182,12 +182,14 @@ test "waiting for the prompt ends with a click, a quit or after a second" {
 }
 
 test "the check for the permission asks for the prompt only when wanted" {
-    provide { UiMac } {
+    provide { UiMac, FoundationProbe } {
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
         let key = ui_constant(UiKit.prompt_option())
-        assert as_int(lookup(ui_trust_options(true), key) ?? key) == .Some(1)
-        assert as_int(lookup(ui_trust_options(false), key) ?? key) == .Some(0)
+        for (prompt, want) in [(true, 1i64), (false, 0)] {
+            let value = lookup(ui_trust_options(prompt), key) ?? key
+            assert is_boolean(value) && as_int(value) == .Some(want)
+        }
         assert ui_new_constant("kAXTrustedCheckOptionPrompt") == .Some(key)
         assert ui_new_constant("kAXNoSuchConstant") == .None
     }

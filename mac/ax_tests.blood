@@ -105,7 +105,7 @@ test "a frame needs a position and a size" {
 }
 
 test "elements are recognised by their type" {
-    provide { Rt, Foundation, AxApi } {
+    provide { Rt, Foundation, AxApi, AxWire.Live } {
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
         let system = AxApi.autorelease(AxApi.system_wide())
@@ -200,7 +200,7 @@ test "names of errors" {
 }
 
 test "the dump writes sorted JSON" {
-    provide { Rt, Foundation, AxApi, AxDumps, AxProbe } {
+    provide { Rt, Foundation, AxApi, AxDumps, AxWire.Live, AxProbe } {
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
         let job = idle_job(1)
@@ -217,7 +217,7 @@ test "the dump writes sorted JSON" {
 }
 
 test "the dump describes a window and stops at a depth" {
-    provide { Rt, Foundation, AxApi, AxDumps } {
+    provide { Rt, Foundation, AxApi, AxDumps, AxWire.Live } {
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
         let job = idle_job(1)
