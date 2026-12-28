@@ -6,12 +6,13 @@
 namespace wm
 
 /// Whether the user drags or resizes this window. Windows also move because Bloodspace moves them.
-priv fn World.is_manipulated_with_mouse(mut w: World, window: NodeId) -> bool
-    needs { Mac } fails { Cancelled } {
+///
+/// The read isn't `Cancellable`: without an answer a refresh would put the window back.
+priv fn World.is_manipulated_with_mouse(mut w: World, window: NodeId) -> bool needs { Mac } {
     if w.is_hidden_in_corner(window) || !Mac.left_mouse_down() { return false }
     let id = w.window_id(window)
     if w.manipulated_with_mouse is .Some(other) && other != id { return false }
-    w.native_focused_window(.Cancellable)? == .Some(window)
+    (try w.native_focused_window(.Uninterrupted)).ok() == .Some(.Some(window))
 }
 
 @derive(Copy, Eq)
@@ -28,7 +29,7 @@ priv fn World.drag(mut w: World, native: NativeWindow, drag: Drag) needs { Mac }
     let cause = Cause.Notification(match drag { .Move => "AXMoved", .Resize => "AXResized" })
     let by_user = false
     if w.window_by_native(native) is .Some(window) {
-        by_user = (try w.is_manipulated_with_mouse(window)).ok() ?? false
+        by_user = w.is_manipulated_with_mouse(window)
     }
     if !by_user {
         w.schedule_refresh(cause, false)
@@ -204,9 +205,9 @@ priv fn World.window_under_mouse(mut w: World, mouse: common.Point) -> Option<No
     let ws = w.visible_workspace(screen)
     let container = w.floating_container(ws)
     let floating = w.tree.at(container).mru.clone()
-    let rects = w.ax_rects(floating, .Cancellable)?
-    for i in 0..floating.len() {
-        if rects[i] is .Some(r) && r.contains(mouse) { return .Some(floating[i]) }
+    // One after the other, so that a hung app behind the right window doesn't matter.
+    for window in floating {
+        if w.ax_rect(window, .Cancellable)? is .Some(r) && r.contains(mouse) { return .Some(window) }
     }
     let root = w.root_tiling_container(ws)
     w.tree.find_window_recursively(mouse, root, .Physical, true)

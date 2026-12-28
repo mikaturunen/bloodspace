@@ -82,9 +82,9 @@ priv fn World.refresh(mut w: World) needs { Mac } fails { Cancelled } {
 /// as there before Bloodspace.
 pub fn World.first_refresh(mut w: World) needs { Mac } fails { Cancelled } {
     w.begin_session(.Startup)
-    let native = w.native_focused_window(.Uninterrupted)?
+    let native = w.native_focused_window(.Startup)?
     w.take_native_focus(native)
-    w.compare_with_macos(.Uninterrupted)?
+    w.compare_with_macos(.Startup)?
 }
 
 priv fn World.compare_with_macos(mut w: World, mode: ReadMode) needs { Mac } fails { Cancelled } {

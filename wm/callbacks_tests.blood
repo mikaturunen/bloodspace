@@ -141,11 +141,13 @@ test "every field of the table form has to match" {
     }
 }
 
-test "a title that can't be read matches no pattern" {
+test "a title that can't be read counts as empty" {
     provide { FakeMac } {
         let w = world_with_callbacks([])
         FakeCtl.set_hung(TEST_PID, true)
         let any = when_fields(WindowMatcher { window_title_regex: .Some(".*") })
-        assert !w.callback_matches(any, w.test_window(1))
+        assert w.callback_matches(any, w.test_window(1))
+        let some = when_fields(WindowMatcher { window_title_regex: .Some(".+") })
+        assert !w.callback_matches(some, w.test_window(1))
     }
 }

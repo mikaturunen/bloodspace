@@ -65,6 +65,8 @@ pub struct FakeState {
     pub frontmost: Option<i32> = .None
     /// Apps that don't answer.
     pub hung: Set<i32> = Set.new()
+    /// Apps that answer only a `Startup` read in time.
+    pub slow: Set<i32> = Set.new()
     /// Apps that can't be asked to quit.
     pub refuses_to_quit: Set<i32> = Set.new()
     pub locked: bool = false
@@ -110,6 +112,7 @@ pub shareable service FakeCtl {
     fn remove_window(w: NativeWindow)
     fn set_screens(screens: Vec<Screen>)
     fn set_hung(pid: i32, on: bool)
+    fn set_slow(pid: i32, on: bool)
     fn set_refuses_to_quit(pid: i32)
     fn set_locked(on: bool)
     fn set_blind(on: bool)
@@ -196,10 +199,11 @@ priv fn FakeState.replace_hotkeys(mut s: FakeState, keys: Vec<Hotkey>) {
     s.hotkeys = keys.clone()
 }
 
-priv fn FakeState.reply(s: FakeState, r: AxRequest) -> AxReply {
+priv fn FakeState.reply(s: FakeState, r: AxRequest, mode: ReadMode) -> AxReply {
     let pid = r.pid()
+    let too_slow = s.slow.contains(pid) && !(mode is .Startup)
     // The window server knows the level, so a hung app doesn't matter.
-    if s.hung.contains(pid) && !(r is .Level(_)) { return .Timeout }
+    if (s.hung.contains(pid) || too_slow) && !(r is .Level(_)) { return .Timeout }
     match r {
         .Windows { keep_missing, .. } => {
             let found: Vec<FoundWindow> = []
@@ -263,7 +267,7 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
             } else {
                 s.notice_new_windows()
                 let replies: Vec<AxReply> = []
-                for r in requests { replies.push(s.reply(r)) }
+                for r in requests { replies.push(s.reply(r, mode)) }
                 Option.Some(replies)
             }
         }
@@ -430,6 +434,11 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
     fn set_hung(pid: i32, on: bool) {
         st.with_mutex { mut s =>
             if on { let _ = s.hung.insert(pid) } else { let _ = s.hung.remove(pid) }
+        }
+    }
+    fn set_slow(pid: i32, on: bool) {
+        st.with_mutex { mut s =>
+            if on { let _ = s.slow.insert(pid) } else { let _ = s.slow.remove(pid) }
         }
     }
     fn set_locked(on: bool) { st.with_mutex { mut s => s.locked = on } }

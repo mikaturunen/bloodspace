@@ -41,13 +41,12 @@ pub fn World.keep_world_for_crash(mut w: World, user: str) needs { Mac } {
     Mac.write_file_on_crash(persisted_world_path(user), text)
 }
 
-/// Reads the file and deletes it. `.None` if there is nothing to restore.
+/// Reads the file and deletes it. `.None` if there is nothing to restore. A file that can't be read
+/// stays.
 pub fn load_persisted_world(user: str) -> Option<PersistedWorld> needs { Mac } {
     let path = persisted_world_path(user)
-    let file = Mac.read_file(path)
-    if file is .Missing { return .None }
+    let .Text(text) = Mac.read_file(path) else { return .None }
     Mac.remove_file(path)
-    let .Text(text) = file else { return .None }
     let world = (try std.json.decode<PersistedWorld>(text)).ok()?
     if world.version != PERSISTED_VERSION { return .None }
     if world.login_session_id != Mac.login_session_id() { return .None }

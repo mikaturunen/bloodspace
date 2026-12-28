@@ -86,6 +86,7 @@ static NSImageView *symbol_view(NSString *name, CGFloat size, NSColor *color) {
   self.title = BS_APP_NAME;
   self.level = NSFloatingWindowLevel;
   self.contentMinSize = NSMakeSize(480, 200);
+  self.contentMaxSize = NSMakeSize(960, CGFLOAT_MAX);
   self.contentView = [self makeContent];
   self.initialFirstResponder = _text;
   return self;

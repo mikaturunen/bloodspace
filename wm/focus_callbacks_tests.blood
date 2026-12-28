@@ -106,3 +106,18 @@ test "the focus follows macOS, and macOS follows commands" {
         assert wm.FakeCtl.focused() == .Some(wm.NativeWindow { pid: 2, id: 2 })
     }
 }
+
+test "on-focused-monitor-changed gets the window that on-focus-changed closed" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        open_window(1, 1)
+        let w = booted("""
+            on-focus-changed = 'close'
+            on-focused-monitor-changed = 'exec-and-forget monitor'
+            """)
+        assert request(mut w, "focus-monitor 2") == 0
+        assert request(mut w, "focus-monitor 1") == 0
+        assert w.windows.is_empty()
+        assert wm.FakeCtl.last_spawn_env().get_cloned(common.ENV_WINDOW_ID) == .Some("1")
+    }
+}

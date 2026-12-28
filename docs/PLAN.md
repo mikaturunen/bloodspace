@@ -1,8 +1,8 @@
 # Implementation plan
 
 Status: **in progress**. A context-free reviewer critiqued draft 1, all 15 findings were accepted (see
-"Critique log"), and a prototype settled the trap-recovery question (design item 8). Phases 0 to 3 are
-merged except for the server (3c), and the conformance review (4b) is running. `git log` shows the rest.
+"Critique log"), and a prototype settled the trap-recovery question (design item 8). Phases 0 to 4 are
+merged. Phase 5 (documents) and phase 6 (macOS layer in Blood) are running. `git log` shows the rest.
 
 ## Goal
 
@@ -126,6 +126,7 @@ their config. Child processes get `BLOODSPACE_*` variables and the `AEROSPACE_*`
 | 4c | fixes for every `open` row in it | yes |
 | 5a | user documents (below), written once the app is built | yes |
 | 5b | developer documents and `README.md` (below) | yes, with 5a |
+| 6 | the macOS layer and the host in Blood instead of Objective-C, see "Phase 6" | in parts |
 
 ### User documentation
 
@@ -164,6 +165,13 @@ Tests compare the documented commands and config keys with the ones the parsers 
 | `debug-windows` recording | 3b |
 | Refuse to run next to AeroSpace, since both would move the same windows | 3c |
 | Re-granting Accessibility after a rebuild (the bundle is ad-hoc signed) | 3d |
+
+### Phase 6: no Objective-C
+
+Part of version one, because the user asked for it (`docs/QUESTIONS.md` Q17). Status: **design**.
+Four spikes in pure Blood work: AppKit calls and a class defined in Blood, Accessibility and run-loop
+calls with a Blood callback, and a parent process that sees its child crash. Until a part is replaced
+and passes the same tests, its Objective-C stays as reference and fallback.
 
 ### The build loop
 

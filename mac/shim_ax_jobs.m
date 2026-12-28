@@ -41,6 +41,9 @@ typedef struct app {
   bs_job **slots;
   size_t slot_count;
   bs_buf last_windows;
+  // `last_windows` came after the deadline of its read, so nobody has it yet.
+  bool late;
+  bool late_keeps_missing;
 } app;
 
 static LIST_HEAD(, app) apps;
@@ -95,15 +98,20 @@ static void answer(bs_job *job, bs_buf *reply) {
   job->batch = NULL;
 }
 
+static bool reads_windows(const bs_job *job) { return !job->is_write && job->read.kind == BS_READ_WINDOWS; }
+
 // A timeout made the core keep its old windows. If the late answer is news, the core must look again.
 static void note_windows(app *a, const bs_job *job, const bs_buf *reply) {
-  if (job->is_write || job->read.kind != BS_READ_WINDOWS || bs_job_cancelled(job)) return;
+  if (!reads_windows(job) || bs_job_cancelled(job)) return;
   if (reply->len == 0 || reply->data[0] != BS_REPLY_WINDOWS) return;
+  if (job->batch) a->late = false;
   bool same = reply->len == a->last_windows.len && !memcmp(reply->data, a->last_windows.data, reply->len);
   if (same) return;
   a->last_windows.len = 0;
   bs_put_bytes(&a->last_windows, reply->data, reply->len);
   if (job->batch) return;
+  a->late = true;
+  a->late_keeps_missing = job->read.keep_missing;
   bs_unlock();
   bs_post(BS_NOTIFICATION, 0, 0, "BloodspaceLateWindows");
   bs_lock();
@@ -295,19 +303,43 @@ static void cancel_focus(void) {
   release(job);
 }
 
-// Detaches what isn't answered. A cancelled read also stops the job that runs now; after a timeout
-// it goes on, so that the windows it finds are known next time.
+// An app that is always too slow would never get its windows managed. So the answer that came too
+// late for one read counts for the next one, unless the app is faster this time.
+static void answer_with_late_windows(app *a, bs_job *job) {
+  if (!a->late || a->late_keeps_missing != job->read.keep_missing) return;
+  a->late = false;
+  bs_buf reply = {0};
+  bs_put_bytes(&reply, a->last_windows.data, a->last_windows.len);
+  answer(job, &reply);
+}
+
+// Detaches what isn't answered. A cancelled read also stops the job that runs now. After a timeout
+// it goes on, and a read of windows also stays in the queue, because its answer still matters.
 static void end_batch(batch *b, bs_job **jobs, size_t count, bool cancelled) {
   for (size_t i = 0; i < count; i++) {
     bs_job *job = jobs[i];
     if (!job) continue;
     if (job->batch == b) {
+      app *a = find_app(job->read.pid);
+      bool keep = !cancelled && a && reads_windows(job);
+      if (keep) answer_with_late_windows(a, job);
       job->batch = NULL;
-      app *a = job->queued ? find_app(job->read.pid) : NULL;
-      if (a) cancel(a, job);
+      if (keep) {
+        release(job);
+        continue;
+      }
+      if (a && job->queued) cancel(a, job);
       else if (cancelled) atomic_store(&job->cancelled, true);
     }
     release(job);
+  }
+}
+
+// The new read asks the same, so the old one would only make the app slower.
+static void drop_abandoned_windows_reads(app *a) {
+  bs_job *job, *next;
+  TAILQ_FOREACH_SAFE(job, &a->waiting, link, next) {
+    if (reads_windows(job) && !job->batch) cancel(a, job);
   }
 }
 
@@ -318,6 +350,7 @@ static bs_job *submit_read(const bs_request *r, batch *b, size_t index) {
     bs_put_u8(&b->replies[index], BS_REPLY_ABSENT);
     return NULL;
   }
+  if (r->kind == BS_READ_WINDOWS) drop_abandoned_windows_reads(a);
   bs_job *job = new_job();
   job->read = *r;
   job->batch = b;

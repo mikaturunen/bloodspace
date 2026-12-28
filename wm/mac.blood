@@ -108,9 +108,10 @@ pub enum AxReply {
     Dump(str)
 }
 
-/// `Cancellable` reads give up when a command, a hotkey or quit is waiting.
+/// `Cancellable` reads give up when a command, a hotkey or quit is waiting. A slow app has one second
+/// to answer, and ten in `Startup`: then its windows still have to find their old places.
 @derive(Copy, Eq, Show)
-pub enum ReadMode { Cancellable, Uninterrupted }
+pub enum ReadMode { Cancellable, Uninterrupted, Startup }
 
 /// `None` keeps the current position or size.
 @derive(Copy, Eq, Show)

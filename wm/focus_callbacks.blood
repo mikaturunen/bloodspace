@@ -12,14 +12,16 @@ pub fn World.check_focus_callbacks(mut w: World) needs { Mac } {
     w.in_focus_callback = true
     let io = CmdIo {}
     let focus = w.focus_as_reported(change.now)
+    // `on-focus-changed` can close the window. The other callback still gets its id.
+    let here = w.env_for_focus(focus)
     let _ = w.on_focus_changed(focus, CmdEnv {}, mut io)
     // As in AeroSpace, this is the previous workspace after `on-focus-changed` ran.
     if change.from_workspace is .Some(_) && w.prev_workspace.clone() is .Some(prev) {
         w.workspace_changed(prev, change.now)
     }
     if change.monitor {
-        let here = w.focus_as_reported(change.now)
-        let _ = w.on_focused_monitor_changed(here, CmdEnv {}, mut io)
+        let now = w.focus_as_reported(change.now)
+        let _ = w.on_focused_monitor_changed(now, here, mut io)
     }
     w.in_focus_callback = false
 }
