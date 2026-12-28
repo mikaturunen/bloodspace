@@ -1,0 +1,182 @@
+/// The watchdog and an app that answers late or never, on a fake clock: does every window come back in time?
+namespace mac
+
+priv const MANY: u32 = 40
+/// `RESTORE_LIMIT_MS` of the watchdog.
+priv const LIMIT_MS: u64 = 3000
+
+@derive(Copy)
+priv struct AxLimit { of: Obj, ms: u64 }
+
+/// An app whose window with the id n is the element of the process `NOBODY` + n.
+priv struct SlowApp {
+    app: Obj
+    windows: Vec<Obj>
+    /// How long it needs for an answer.
+    answer_ms: u64 = 1
+    /// After so many more requests it answers nothing anymore.
+    hangs_after: u64 = std.u64.MAX
+    limits: Vec<AxLimit> = []
+    common_ms: u64 = 6000
+    /// What each window was told, with the time.
+    told: Vec<(u64, u32, str)> = []
+}
+
+priv fn new_slow_app() -> Shared<Mutex<SlowApp>> needs { AxTest } {
+    let all = [AxApi.autorelease(AxApi.app_element(NOBODY + i.to_i32())) for i in 0..=MANY]
+    Shared.new_mutex<SlowApp>(SlowApp { app: all[0], windows: [w for w in all[1..]] })
+}
+
+priv fn SlowApp.id_of(a: SlowApp, e: Obj) -> u32 needs { AxCallProbe } {
+    for i in 0..a.windows.len() { if AxCallProbe.same(a.windows[i], e) { return i.to_u32() + 1 } }
+    0
+}
+
+/// Waits for the answer, at most as long as the element allows, and says whether it came.
+priv fn ask(slow: Shared<Mutex<SlowApp>>, e: Obj) -> bool needs { std.sys.Clock.TestControl } {
+    let (waits, answers) = slow.with_mutex { mut a =>
+        let limit = a.common_ms
+        // macOS has a limit for each reference, not for all that are equal.
+        for l in a.limits { if l.of == e { limit = l.ms } }
+        let hangs = a.hangs_after == 0
+        if !hangs { a.hangs_after -= 1 }
+        if !hangs && a.answer_ms <= limit { (a.answer_ms, true) } else { (limit, false) }
+    }
+    std.sys.Clock.Test.advance(std.time.millis(waits.to_i64()))
+    answers
+}
+
+layer AxWire.Slow(move slow: Shared<Mutex<SlowApp>>): AxWire needs { AxTest, std.sys.Clock, std.sys.Clock.TestControl } {
+    fn set_timeout(e: Obj, seconds: f32) -> i32 {
+        let ms = (seconds.to_f64() * 1000.0 + 0.5).to_u64()
+        assert ms > 0  // 0 means the common limit
+        slow.with_mutex { mut a =>
+            if a.id_of(e) == 0 && !AxCallProbe.same(a.app, e) {
+                a.common_ms = ms
+            } else {
+                a.limits.retain { l => l.of != e }
+                a.limits.push(AxLimit { of: e, ms })
+            }
+        }
+        0
+    }
+    fn copy_value(e: Obj, name: Obj, mut out: Option<Obj>) -> i32 {
+        if !ask(slow, e) { return AX_CANNOT_COMPLETE }
+        let key = to_str(name)
+        if key == "AXWindows" {
+            let windows = slow.with_mutex { mut a => a.windows.clone() }
+            out = .Some(Rt.retain(array(windows)))
+        } else if key == "AXEnhancedUserInterface" {
+            out = .Some(Rt.retain(boolean(true)))
+        } else {
+            return NO_VALUE
+        }
+        0
+    }
+    fn copy_values(e: Obj, _names: Obj, _options: u32, mut out: Option<Obj>) -> i32 {
+        if !ask(slow, e) { return AX_CANNOT_COMPLETE }
+        let point = taken(AxApi.make_pair(KIND_POINT, Pair { a: 2990.0, b: 990.0 })) ?? text("")
+        let size = taken(AxApi.make_pair(KIND_SIZE, Pair { a: 100.0, b: 100.0 })) ?? text("")
+        out = .Some(Rt.retain(array([point, size])))
+        0
+    }
+    fn copy_names(_e: Obj, mut _out: Option<Obj>) -> i32 { NO_VALUE }
+    fn is_settable(_e: Obj, _name: Obj, mut _out: u8) -> i32 { NO_VALUE }
+    /// A request arrives even if nobody waits for the answer.
+    fn set_value(e: Obj, name: Obj, value: Obj) -> i32 {
+        let now = std.sys.Clock.now() / 1_000_000
+        let what = "${to_str(name)} ${describe_value(value)}"
+        slow.with_mutex { mut a => a.told.push((now, a.id_of(e), what)) }
+        if ask(slow, e) { 0 } else { AX_CANNOT_COMPLETE }
+    }
+    fn perform(_e: Obj, _action: Obj) -> i32 { NO_VALUE }
+    fn copy_at(_e: Obj, _x: f32, _y: f32, mut _out: Option<Obj>) -> i32 { NO_VALUE }
+    /// Costs nothing here.
+    fn window_id(e: Obj, mut id: u32) -> i32 {
+        id = slow.with_mutex { mut a => a.id_of(e) }
+        if id == 0 { NO_VALUE } else { 0 }
+    }
+}
+
+/// What the windows were told by a restore during a `Hold`. The app hangs after `hangs_after` requests of both.
+priv fn told_by_restore(answer_ms: u64, hangs_after: u64) -> Vec<(u64, u32, str)>
+    needs { AxTest, std.sys.Clock, std.sys.Clock.TestControl } {
+    let pool = Rt.pool_push()
+    defer Rt.pool_pop(pool)
+    let slow = new_slow_app()
+    defer Shared.release_mutex(move slow)
+    let job = idle_job(1)
+    defer end_job(move job)
+    provide { AxWire.Slow(slow.share()) } { provide { Reach.Live, Backend.Holding } {
+        let app = Backend.open(NOBODY) ?? 0
+        let ids = [i for i in 1..=MANY]
+        Backend.write(app, 0, .Hold(ids.clone()), job)
+        slow.with_mutex { mut a =>
+            a.answer_ms = answer_ms
+            a.hangs_after = hangs_after
+        }
+        let start = std.sys.Clock.now() / 1_000_000
+        ids.push(MANY + 1)  // so that it asks again
+        Backend.write(app, 0, .Hold(ids.clone()), job)
+        Backend.write(app, 0, .Restore { homes: [home_of(i) for i in 1..=MANY], areas: [LEFT, RIGHT] }, job)
+        Backend.close(app)
+        slow.with_mutex { mut a => [(ms - start, id, what.clone()) for (ms, id, what) in a.told] }
+    } }
+}
+
+/// When the last window got its position. It is after the limit if one got none.
+priv fn all_placed_at(told: Vec<(u64, u32, str)>) -> u64 {
+    let first: Map<u32, u64> = Map.new()
+    for (ms, id, what) in told {
+        if what.starts_with("AXPosition") && !first.contains(id) { first.insert(id, ms) }
+    }
+    if first.len() < MANY.to_u64() { return LIMIT_MS * 10 }
+    let last: u64 = 0
+    for id in 1..=MANY { last = std.num.max(last, first.lookup(id) ?? 0) }
+    last
+}
+
+test "every window of an app that hangs gets its position in time, whenever that begins" {
+    provide { AxTest, std.sys.Clock.Test } {
+        let worst: u64 = 0
+        for hangs_after in 0..=170u64 { worst = std.num.max(worst, all_placed_at(told_by_restore(1, hangs_after))) }
+        assert worst <= LIMIT_MS
+    }
+}
+
+test "every window of a slow app gets its position in time, however slow it is" {
+    provide { AxTest, std.sys.Clock.Test } {
+        let worst: u64 = 0
+        for answer_ms in [5u64, 10, 15, 19, 20, 21, 30, 100, 300, 330, 340, 500, 900, 999, 1000, 1001] {
+            for hangs_after in [std.u64.MAX, 1, 2, 3, 4, 5, 8, 20, 60] {
+                worst = std.num.max(worst, all_placed_at(told_by_restore(answer_ms, hangs_after)))
+            }
+        }
+        assert worst <= LIMIT_MS
+    }
+}
+
+/// `home_of` on `RIGHT`, where the windows say that they are.
+priv const HOME_SIZE: str = "AXSize size 400.0,300.0"
+priv const HOME_POSITION: str = "AXPosition point 1800.0,330.0"
+
+test "an app that answers gets size, position and size for each window, and a slower one ends the same" {
+    provide { AxTest, std.sys.Clock.Test } {
+        for answer_ms in [1u64, 15] {
+            let told = told_by_restore(answer_ms, std.u64.MAX)
+            for id in 1..=MANY {
+                let mine = [what.clone() for (_, w, what) in told if w == id]
+                if answer_ms == 1 { assert mine[0] == HOME_SIZE }
+                assert mine[mine.len() - 2..].to_vec() == [HOME_POSITION, HOME_SIZE]
+            }
+        }
+    }
+}
+
+/// The look before it used up its time, which left only a short limit for the app.
+test "each restore gives a busy app the whole time again" {
+    provide { AxTest, std.sys.Clock.Test } {
+        let to_app = [what.clone() for (_, id, what) in told_by_restore(990, std.u64.MAX) if id == 0]
+        assert to_app == ["AXEnhancedUserInterface false", "AXEnhancedUserInterface true"]
+    }
+}

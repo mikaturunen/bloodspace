@@ -497,7 +497,7 @@ test "focus makes the window the main one, raises it and then activates the app"
     }
 }
 
-test "the watchdog hurries a slow window, and switches animations with booleans" {
+test "the watchdog limits its requests to a window, and switches animations with booleans" {
     provide { AxTest } {
         let pool = Rt.pool_push()
         defer Rt.pool_pop(pool)
@@ -507,7 +507,7 @@ test "the watchdog hurries a slow window, and switches animations with booleans"
             let app = Reach.app(NOBODY)
             let listed = Reach.listed(app)
             assert listed is .Present(all) && [w.id for w in all] == [7, 8]
-            if listed is .Present(all) { Reach.hurry(all[0].ax) }
+            if listed is .Present(all) { Reach.limit(all[0].ax, 0.1) }
             Reach.set_animates(app, false)
             Reach.set_animates(app, true)
             Reach.drop(app)
