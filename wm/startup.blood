@@ -1,0 +1,52 @@
+/// The start of the server, after the config is loaded. A port of `initAppBundle.swift`.
+namespace wm
+
+/// Registers all windows and restores the layout of the last run. `after-startup-command` runs here.
+pub fn World.start(mut w: World, user: str) needs { Mac } {
+    let saved = load_persisted_world(user)
+    w.cause = .Startup
+    w.sync_screens()
+    // So that a monitor shows a persistent workspace rather than a new one.
+    for name in w.config.persistent_workspaces.clone() { let _ = w.workspace_or_create(name) }
+    w.init_focus()
+    w.gc_workspaces()
+    w.show_first_workspaces()
+    let _ = try w.first_refresh()
+    w.light_session(.Startup, { mut w =>
+        match saved {
+            .Some(world) => { let _ = w.restore_persisted_world(world) },
+            .None => w.smart_layout_at_startup(),
+        }
+        let io = CmdIo {}
+        let sh = w.config.after_startup.clone()
+        let _ = run_shell(mut w, sh, CmdEnv {}, mut io)
+    })
+    // What happened until now was no focus change for the callbacks.
+    w.last_known_focus = w.focus.clone()
+    w.crash_user = .Some(user.clone())
+    w.keep_world_for_crash(user)
+}
+
+/// Every monitor shows its first workspace. The main monitor comes last and gets the focus.
+priv fn World.show_first_workspaces(mut w: World) {
+    let main = w.main_screen()
+    let screens = w.sorted_screens()
+    screens.retain { s => s.origin() != main.origin() }
+    screens.push(main)
+    for s in screens {
+        let container = w.workspaces_container(s)
+        for ws in w.all_workspaces() {
+            if w.tree.at(ws).parent != .Some(container) { continue }
+            let _ = w.focus_workspace(ws)
+            break
+        }
+    }
+}
+
+/// Many windows next to each other would be too narrow.
+priv fn World.smart_layout_at_startup(mut w: World) {
+    let ws = w.global_focus().workspace
+    let root = w.root_tiling_container(ws)
+    let layout: Layout = if w.tree.at(root).children.len() <= 3 { .Tiles } else { .Accordion }
+    w.tree.edit(root, { mut n => n.tiling.layout = layout })
+}

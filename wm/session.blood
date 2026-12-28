@@ -1,0 +1,113 @@
+/// Sessions connect macOS and the model. Everything the window manager does happens in one. A port of
+/// `refresh.swift`.
+///
+/// - A light session wraps a command, a hotkey, a menu item or a mouse action. It takes the focus
+///   from macOS, runs its body, moves the windows and gives the focus back to macOS.
+/// - A heavy session, or refresh, asks all apps for their windows. It is slow, so `schedule_refresh`
+///   only sets a flag, and `refresh_if_pending` runs one for all requests since the last time. A
+///   waiting command interrupts it.
+///
+/// Neither can overlap with another, because the core task runs them to the end.
+namespace wm
+
+/// Runs `body` as a light session and schedules a refresh. A focus that follows the mouse needs
+/// neither a layout nor a refresh.
+pub fn World.light_session<T>(mut w: World, cause: Cause, body: (mut World) -> T) -> T needs { Mac } {
+    let reduced = cause is .FocusFollowsMouse
+    w.begin_session(cause)
+    // Even if another command is already waiting, this one needs to know the focus.
+    let native = (try w.native_focused_window(.Uninterrupted)).ok() ?? .None
+    w.take_native_focus(native)
+    let before = w.global_focus().window
+
+    w.refresh_model()
+    let result = body(mut w)
+    w.refresh_model()
+
+    let after = w.global_focus().window
+    w.update_tray()
+    w.update_secure_input()
+    // If it is cancelled, the waiting command makes its own layout and the refresh does the rest.
+    if !reduced { let _ = try w.layout_workspaces() }
+    if before != after && after is .Some(window) { w.native_focus(window) }
+    if !reduced { w.schedule_refresh(cause, false) }
+    w.end_session()
+    result
+}
+
+priv fn World.begin_session(mut w: World, cause: Cause) needs { Mac } {
+    w.cause = cause.clone()
+    w.sync_screens()
+    w.sync_apps()
+}
+
+priv fn World.end_session(mut w: World) needs { Mac } {
+    if w.crash_user.clone() is .Some(user) { w.keep_world_for_crash(user) }
+}
+
+priv fn World.take_native_focus(mut w: World, native: Option<NodeId>) needs { Mac } {
+    if native is .Some(window) { w.debug_window_seen(window) }
+    w.update_focus_cache(native)
+}
+
+/// Asks for a refresh. The last request decides about `cause` and `layout_first`.
+pub fn World.schedule_refresh(mut w: World, cause: Cause, layout_first: bool) {
+    w.refresh_pending = true
+    w.refresh_cause = cause.clone()
+    w.refresh_layouts_first = layout_first
+}
+
+/// Runs the pending refresh, if any. When an event interrupts it, it stays pending, so handle the
+/// waiting events before you call this again.
+pub fn World.refresh_if_pending(mut w: World) needs { Mac } {
+    if !w.refresh_pending { return }
+    let done = try w.refresh()
+    if done is .Err(_) { return }
+    w.refresh_pending = false
+    w.end_session()
+}
+
+/// It can stop only while it waits for macOS, and then the model is consistent.
+priv fn World.refresh(mut w: World) needs { Mac } fails { Cancelled } {
+    if !w.enabled { return }
+    w.begin_session(w.refresh_cause.clone())
+    let native = w.native_focused_window(.Cancellable)?
+    w.take_native_focus(native)
+    if w.refresh_layouts_first { w.layout_workspaces()? }
+    w.compare_with_macos(.Cancellable)?
+    w.layout_workspaces()?
+}
+
+/// The refresh at the start. It moves no windows and can't be interrupted, so that all windows count
+/// as there before Bloodspace.
+pub fn World.first_refresh(mut w: World) needs { Mac } fails { Cancelled } {
+    w.begin_session(.Startup)
+    let native = w.native_focused_window(.Uninterrupted)?
+    w.take_native_focus(native)
+    w.compare_with_macos(.Uninterrupted)?
+}
+
+priv fn World.compare_with_macos(mut w: World, mode: ReadMode) needs { Mac } fails { Cancelled } {
+    w.refresh_model()
+    w.refresh_windows(mode)?
+    w.gc_monitors()
+    w.update_tray()
+    w.update_secure_input()
+    w.normalize_layout_reason(mode)?
+}
+
+/// Runs the command of a client and returns its exit code. Ask `error_when_disabled` first.
+pub fn World.run_request(mut w: World, sh: Shell<common.Cmd>, env: CmdEnv, mut io: CmdIo) -> i32
+    needs { Mac } {
+    w.light_session(.Command, { mut w => run_shell(mut w, sh, env, mut io) })
+}
+
+const DISABLED: str = "Bloodspace server is disabled and doesn't accept commands. You can use 'bloodspace enable on' to enable the server"
+
+/// Why a request can't run while the server is disabled, or `.None` if it can. The exit code is
+/// `common.EXIT_FAIL`. It comes before the answers to `--help` and to wrong arguments.
+pub fn World.error_when_disabled(w: World, request: common.Parsed) -> Option<str> {
+    if w.enabled { return .None }
+    if request is .Cmd(cmd) && cmd.args is .Enable { .. } | .QuitServer { return .None }
+    .Some(DISABLED)
+}

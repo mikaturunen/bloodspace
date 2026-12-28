@@ -92,7 +92,11 @@ pub struct World {
     pub enabled: bool = true
     pub cause: Cause = .Startup
     pub in_focus_callback: bool = false
+    /// `World.refresh_if_pending` runs it.
     pub refresh_pending: bool = false
+    pub refresh_cause: Cause = .Startup
+    /// The pending refresh first applies what is already known, which is faster than asking all apps.
+    pub refresh_layouts_first: bool = false
     pub manipulated_with_mouse: Option<common.WindowId> = .None
     pub layout_for_next_window: Option<common.LayoutDescription> = .None
     /// Events since the last time the server sent them to subscribers.
@@ -108,6 +112,11 @@ pub struct World {
     /// The mouse is being watched for focus-follows-mouse.
     pub watching_mouse: bool = false
     pub debug_windows: DebugWindows = DebugWindows {}
+    pub tabs: NativeTabs = NativeTabs {}
+    /// The last one given to macOS.
+    pub tray: Option<Tray> = .None
+    /// Whose layout every session keeps for a crash. `.None` until the server has started.
+    pub crash_user: Option<str> = .None
 }
 
 /// A command, a hotkey or quit interrupted a `Cancellable` read. The session has to stop.

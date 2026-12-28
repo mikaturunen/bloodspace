@@ -1,0 +1,211 @@
+/// Moving and resizing windows with the mouse, and the focus that follows the mouse. A port of
+/// `mouse/*.swift` and of the mouse part of `GlobalObserver.swift`.
+///
+/// Events can be old, so everything here looks at the mouse as it is now. The window in
+/// `World.manipulated_with_mouse` keeps the frame that the user gives it until the button is up.
+namespace wm
+
+/// Whether the user drags or resizes this window. Windows also move because Bloodspace moves them.
+priv fn World.is_manipulated_with_mouse(mut w: World, window: NodeId) -> bool
+    needs { Mac } fails { Cancelled } {
+    if w.is_hidden_in_corner(window) || !Mac.left_mouse_down() { return false }
+    let id = w.window_id(window)
+    if w.manipulated_with_mouse is .Some(other) && other != id { return false }
+    w.native_focused_window(.Cancellable)? == .Some(window)
+}
+
+@derive(Copy, Eq)
+priv enum Drag { Move, Resize }
+
+pub fn World.window_moved(mut w: World, native: NativeWindow) needs { Mac } { w.drag(native, .Move) }
+
+pub fn World.window_resized(mut w: World, native: NativeWindow) needs { Mac } {
+    w.drag(native, .Resize)
+}
+
+/// Follows the user's drag, and refreshes if something else changed the window.
+priv fn World.drag(mut w: World, native: NativeWindow, drag: Drag) needs { Mac } {
+    let cause = Cause.Notification(match drag { .Move => "AXMoved", .Resize => "AXResized" })
+    let by_user = false
+    if w.window_by_native(native) is .Some(window) {
+        by_user = (try w.is_manipulated_with_mouse(window)).ok() ?? false
+    }
+    if !by_user {
+        w.schedule_refresh(cause, false)
+        return
+    }
+    w.light_session(cause, { mut w =>
+        w.reset_closed_windows_cache()
+        // The callbacks at the start of a session can close windows. If the step is cancelled, the
+        // next event tells the whole distance again.
+        if w.window_by_native(native) is .Some(window) {
+            let _ = match drag {
+                .Move => try w.move_with_mouse(window),
+                .Resize => try w.resize_with_mouse(window),
+            }
+        }
+    })
+}
+
+priv fn World.move_with_mouse(mut w: World, window: NodeId) needs { Mac } fails { Cancelled } {
+    match w.tree.parent_kind(window) {
+        .Some(.Floating) => w.move_floating_window(window)?,
+        .Some(.Tiling) => w.move_tiling_window(window),
+        _ => {},
+    }
+}
+
+/// A floating window belongs to the monitor that its center is on.
+priv fn World.move_floating_window(mut w: World, window: NodeId) needs { Mac } fails { Cancelled } {
+    let rect = w.ax_rect(window, .Cancellable)? ?? { return }
+    let screen = w.screen_near(rect.center())
+    let target = w.visible_workspace(screen)
+    if w.tree.node_workspace(window) != .Some(target) { w.bind_as_floating(window, target) }
+}
+
+/// Swaps the window with the one under the mouse, or inserts it there on another monitor.
+priv fn World.move_tiling_window(mut w: World, window: NodeId) needs { Mac } {
+    if !Mac.left_mouse_down() { return }
+    w.manipulated_with_mouse = .Some(w.window_id(window))
+    w.tree.edit(window, { mut n => n.physical_rect = .None })
+    let mouse = Mac.mouse_location()
+    let screen = w.screen_near(mouse)
+    let target = w.visible_workspace(screen)
+    let root = w.root_tiling_container(target)
+    let under_mouse = w.tree.find_window_recursively(mouse, root, .Physical, false)
+    if w.tree.node_workspace(window) != .Some(target) {
+        let to = w.drop_position(mouse, under_mouse) ?? NewBinding { parent: root, place: .At(0) }
+        w.bind_to(window, to)
+    } else if under_mouse is .Some(other) {
+        w.swap_windows(window, other)
+    }
+}
+
+/// Before or after the window at the mouse, whichever half the mouse is in.
+priv fn World.drop_position(w: World, mouse: common.Point, at: Option<NodeId>) -> Option<NewBinding> {
+    let target = at?
+    let position = w.tree.nearest_alive_tiling_parent(target)?
+    let rect = w.tree.at(target).physical_rect?
+    let o = w.tree.at(position.parent).tiling.orientation
+    let after = mouse.projection(o) >= rect.center().projection(o)
+    let index = if after { position.index + 1 } else { position.index }
+    .Some(NewBinding { parent: position.parent, place: .At(index) })
+}
+
+/// The user moved one edge by `diff`. The siblings from `start` until `end` give or take the space.
+@derive(Copy)
+priv struct MovedEdge { diff: f64, parent: NodeId, start: u64, end: u64 }
+
+priv fn World.moved_edge(w: World, window: NodeId, d: common.Direction, diff: f64) -> Option<MovedEdge> {
+    let at = w.tree.closest_parent(window, d, .Some(.Tiles))?
+    let count = w.tree.at(at.parent).children.len()
+    if d.is_positive() {
+        .Some(MovedEdge { diff, parent: at.parent, start: at.own_index + 1, end: count })
+    } else {
+        .Some(MovedEdge { diff, parent: at.parent, start: 0, end: at.own_index })
+    }
+}
+
+priv fn World.resize_with_mouse(mut w: World, window: NodeId) needs { Mac } fails { Cancelled } {
+    if w.tree.parent_kind(window) != .Some(.Tiling) { return }
+    let rect = w.ax_rect(window, .Cancellable)? ?? { return }
+    if !Mac.left_mouse_down() { return }
+    let last = w.tree.at(window).physical_rect ?? { return }
+    let edges: Vec<Option<MovedEdge>> = [
+        w.moved_edge(window, .Left, last.x - rect.x),
+        w.moved_edge(window, .Down, rect.max_y() - last.max_y()),
+        w.moved_edge(window, .Up, last.y - rect.y),
+        w.moved_edge(window, .Right, rect.max_x() - last.max_x()),
+    ]
+    for edge in edges {
+        let e = edge ?? { continue }
+        // Up to 5 pixels can be a rounding error.
+        if std.f64.abs(e.diff) > 5.0 && !w.move_edge(window, e) { return }
+    }
+    w.manipulated_with_mouse = .Some(w.window_id(window))
+}
+
+/// False if nothing is there that could give or take the space.
+priv fn World.move_edge(mut w: World, window: NodeId, e: MovedEdge) -> bool {
+    let siblings = w.tree.at(e.parent).children.slice(e.start, e.end)
+    siblings.retain { s => w.tree.is_inhabited(s) }
+    if siblings.is_empty() { return false }
+    let o = w.tree.at(e.parent).tiling.orientation
+    for node in w.tree.parents_with_self(window) {
+        if node == e.parent { break }
+        let parent = w.tree.at(node).parent ?? { break }
+        let data = w.tree.at(parent).tiling
+        if data.orientation != o || !(data.layout is .Tiles) { continue }
+        w.set_weight(node, o, w.weight_before_resize(node, o) + e.diff)
+    }
+    let share = e.diff / siblings.len().to_f64()
+    for s in siblings { w.set_weight(s, o, w.weight_before_resize(s, o) - share) }
+    true
+}
+
+/// The size when the button went down, because every event tells the whole distance since then.
+priv fn World.weight_before_resize(mut w: World, id: NodeId, o: common.Orientation) -> f64 {
+    let n = w.tree.at(id)
+    if n.weight_before_resize is .Some(weight) { return weight }
+    let weight = match n.virtual_rect { .Some(r) => r.dimension(o), .None => n.weight }
+    w.tree.edit(id, { mut n => n.weight_before_resize = .Some(weight) })
+    weight
+}
+
+priv fn World.forget_weights_before_resize(mut w: World, id: NodeId) {
+    w.tree.edit(id, { mut n => n.weight_before_resize = .None })
+    for c in w.tree.at(id).children.clone() { w.forget_weights_before_resize(c) }
+}
+
+/// The end of a drag, or a click. A click on the desktop of another monitor focuses it.
+pub fn World.left_mouse_up(mut w: World) needs { Mac } {
+    w.sync_screens()
+    if w.manipulated_with_mouse is .Some(_) {
+        w.manipulated_with_mouse = .None
+        for ws in w.all_workspaces() { w.forget_weights_before_resize(ws) }
+        w.schedule_refresh(.MouseManipulationEnded, true)
+    }
+    let mouse = Mac.mouse_location()
+    let screen = w.screen_near(mouse)
+    let ws = w.visible_workspace(screen)
+    if screen.visible_rect.contains(mouse) && ws != w.global_focus().workspace {
+        w.light_session(.LeftMouseUp, { mut w =>
+            let clicked = w.visible_workspace(screen)
+            let _ = w.focus_workspace(clicked)
+        })
+    } else {
+        // Finds windows that were closed with a click, and new ones that waited for the button.
+        w.schedule_refresh(.LeftMouseUp, false)
+    }
+}
+
+/// Focuses the window under the mouse, for `focus-follows-mouse`.
+pub fn World.mouse_moved(mut w: World) needs { Mac } {
+    if !w.config.focus_follows_mouse { return }
+    let mouse = Mac.mouse_location()
+    if Mac.window_is_at(mouse) == .Some(false) { return }
+    w.sync_screens()
+    let found = (try w.window_under_mouse(mouse)).ok() ?? .None
+    let id = w.window_id(found ?? { return })
+    w.light_session(.FocusFollowsMouse, { mut w =>
+        if w.window(id) is .Some(window) {
+            let _ = w.focus_window(window)
+            w.native_focus(window)
+        }
+    })
+}
+
+/// Floating windows are above the tiles.
+priv fn World.window_under_mouse(mut w: World, mouse: common.Point) -> Option<NodeId>
+    needs { Mac } fails { Cancelled } {
+    let screen = w.screen_near(mouse)
+    let ws = w.visible_workspace(screen)
+    let container = w.floating_container(ws)
+    let floating = w.tree.at(container).mru.clone()
+    let rects = w.ax_rects(floating, .Cancellable)?
+    for i in 0..floating.len() {
+        if rects[i] is .Some(r) && r.contains(mouse) { return .Some(floating[i]) }
+    }
+    let root = w.root_tiling_container(ws)
+    w.tree.find_window_recursively(mouse, root, .Physical, true)
+}

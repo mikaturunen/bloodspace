@@ -1,0 +1,56 @@
+/// Notices focus changes and runs `on-focus-changed`, `exec-on-workspace-change` and
+/// `on-focused-monitor-changed`, in this order. A port of `checkOnFocusChangedCallbacks` in
+/// `focus.swift`.
+namespace wm
+
+/// Every change is reported once. Callbacks can change the focus again. That is remembered for the
+/// `back-and-forth` commands, but runs no callbacks, so they can't call each other forever.
+pub fn World.check_focus_callbacks(mut w: World) needs { Mac } {
+    if w.cause is .Startup { return }
+    let change = w.record_focus_change(Mac.now_ms())
+    if w.in_focus_callback || !change.focus { return }
+    w.in_focus_callback = true
+    let io = CmdIo {}
+    let focus = w.focus_as_reported(change.now)
+    let _ = w.on_focus_changed(focus, CmdEnv {}, mut io)
+    // As in AeroSpace, this is the previous workspace after `on-focus-changed` ran.
+    if change.from_workspace is .Some(_) && w.prev_workspace.clone() is .Some(prev) {
+        w.workspace_changed(prev, change.now)
+    }
+    if change.monitor {
+        let here = w.focus_as_reported(change.now)
+        let _ = w.on_focused_monitor_changed(here, CmdEnv {}, mut io)
+    }
+    w.in_focus_callback = false
+}
+
+/// Unlike `global_focus`, this keeps the window even if a callback moved it to another workspace.
+priv fn World.focus_as_reported(mut w: World, f: Focus) -> LiveFocus {
+    let window: Option<NodeId> = match f.window { .Some(id) => w.window(id), .None => .None }
+    LiveFocus { window, workspace: w.workspace_or_create(f.workspace) }
+}
+
+priv fn World.workspace_changed(mut w: World, prev: str, now: Focus) needs { Mac } {
+    let workspace = now.workspace.clone()
+    w.outbox.push(.FocusedWorkspaceChanged { workspace, prev_workspace: prev.clone() })
+    let command = w.config.exec_on_workspace_change.clone()
+    if command.is_empty() { return }
+    let env = w.config.exec_env.clone()
+    set_env(mut env, common.ENV_FOCUSED_WORKSPACE, .Some(now.workspace.clone()))
+    set_env(mut env, common.ENV_PREV_WORKSPACE, .Some(prev.clone()))
+    let empty = now.window is .None
+    set_env(mut env, common.ENV_WORKSPACE, if empty { .Some(now.workspace.clone()) } else { .None })
+    let window: Option<str> = match now.window { .Some(id) => .Some("${id.raw}"), .None => .None }
+    set_env(mut env, common.ENV_WINDOW_ID, window)
+    Mac.spawn(command[0], command.slice(1, command.len()), env)
+}
+
+/// Sets or removes a variable under our name and under AeroSpace's.
+priv fn set_env(mut env: Map<str, str>, name: str, value: Option<str>) {
+    for key in [name.clone(), common.legacy_env_name(name)] {
+        match value {
+            .Some(v) => env.insert(key.clone(), v.clone()),
+            .None => { let _ = env.remove(key) },
+        }
+    }
+}

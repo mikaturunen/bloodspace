@@ -1,0 +1,83 @@
+/// The content of the menu bar item. A port of `updateTrayText` in `TrayMenuModel.swift` and of
+/// `SecureInputPanel.refresh`.
+namespace wm
+
+pub fn World.update_tray(mut w: World) needs { Mac } {
+    let tray = w.tray_content()
+    if w.tray == .Some(tray.clone()) { return }
+    Mac.set_tray(tray)
+    w.tray = .Some(tray)
+}
+
+priv fn World.has_fullscreen_windows(w: World, ws: NodeId) -> bool {
+    w.tree.windows(ws).find_index({ x => w.tree.at(x).window.fullscreen }) is .Some(_)
+}
+
+/// The first letter of the mode, unless it is the main one.
+priv fn World.mode_letter(w: World) -> Option<str> {
+    let mode = w.mode.clone()?
+    if mode == "main" || mode == "" { return .None }
+    let end: u64 = 1
+    while !mode.is_char_boundary(end) { end += 1 }
+    .Some(std.text.upper(mode[0..end]))
+}
+
+pub fn World.tray_content(mut w: World) -> Tray {
+    let focused = w.global_focus().workspace
+    let text = ""
+    let items: Vec<TrayItem> = []
+    if w.mode_letter() is .Some(name) {
+        text = "($name) "
+        items.push(TrayItem { kind: .Mode, name, active: true, has_fullscreen_windows: false })
+    }
+    let names: Vec<str> = []
+    let screens = w.sorted_screens()
+    for s in screens {
+        let ws = w.visible_workspace(s)
+        let name = w.workspace_name(ws)
+        let has_fullscreen_windows = w.has_fullscreen_windows(ws)
+        let star = if ws == focused && screens.len() > 1 { "*" } else { "" }
+        names.push(if has_fullscreen_windows { "$star[$name]" } else { "$star$name" })
+        items.push(TrayItem { kind: .Workspace, name, active: ws == focused, has_fullscreen_windows })
+    }
+    text.push(std.text.join(names, " │ "))
+    let workspaces: Vec<TrayWorkspace> = []
+    for ws in w.all_workspaces() { workspaces.push(w.tray_workspace(ws, focused)) }
+    Tray { text, items, enabled: w.enabled, workspaces, config_has_warnings: w.config_has_warnings }
+}
+
+priv fn World.tray_workspace(w: World, ws: NodeId, focused: NodeId) -> TrayWorkspace {
+    let apps: Vec<str> = []
+    for window in w.tree.windows(ws) {
+        if w.app_of(window) is .Some(app) && app.name is .Some(name) {
+            if name != "" && !apps.contains(name) { apps.push(name.clone()) }
+        }
+    }
+    apps.sort()
+    let visible = w.is_visible(ws)
+    let suffix = if !apps.is_empty() {
+        " - ${common.join_truncating(apps, ", ", 25)}"
+    } else if visible {
+        " - ${w.monitor_of_workspace(ws).name}"
+    } else {
+        ""
+    }
+    TrayWorkspace {
+        name: w.workspace_name(ws)
+        suffix
+        focused: ws == focused
+        visible
+        effectively_empty: w.tree.is_effectively_empty(ws)
+        has_fullscreen_windows: w.has_fullscreen_windows(ws)
+    }
+}
+
+/// Explains why hotkeys don't work, but only if there are any.
+pub fn World.update_secure_input(w: World) needs { Mac } {
+    Mac.show_secure_input(w.enabled && w.has_bindings() && Mac.secure_input_enabled())
+}
+
+priv fn World.has_bindings(w: World) -> bool {
+    let name = w.mode.clone() ?? { return false }
+    match w.config.modes.get_view(name) { .Some(mode) => !mode.bindings.is_empty(), .None => false }
+}
