@@ -6,7 +6,9 @@ root=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || exit 2
 sleeper=''
-trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; rm -rf "${tmp:?}"' EXIT
+# Stands for the user in the names of files in /tmp.
+nobody=bloodspace-test-$$
+trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; rm -rf "${tmp:?}" "/tmp/bloodspace-$nobody".*' EXIT
 trap 'exit 130' INT TERM
 real_home=$HOME
 prefix="$tmp/a prefix"
@@ -29,7 +31,7 @@ install() { HOME=$tmp/home "$repo/tools/install.sh" --from "$tmp/build" "$@"; }
 # Without a prefix, it would work on this Mac's real permissions, settings and login items.
 uninstall() {
   case " $* " in *' --prefix '* | *' --dry-run '*) ;; *) echo "refusing to run uninstall.sh $*" >&2; exit 2 ;; esac
-  HOME=$tmp/home USER=bloodspace-test-$$ XDG_CONFIG_HOME='' "$repo/tools/uninstall.sh" "$@"
+  HOME=$tmp/home USER=$nobody XDG_CONFIG_HOME='' "$repo/tools/uninstall.sh" "$@"
 }
 tree() { (cd "$1" && find . -type f -exec shasum {} + -o -type l -print -o -type d -print | sort); }
 unchanged() { [ "$(tree "$1")" = "$2" ] || fail "$3 changed something"; }
@@ -99,6 +101,9 @@ git -C "$repo" checkout -q app_native
 sed -i '' 's/<string>15.0</<string>14.0</' "$repo/app/Info.plist"
 run 1 "isn't built for macOS 14.0" build --out "$tmp/b"
 git -C "$repo" checkout -q app
+sed -i '' 's/^installed_sdk=.*/installed_sdk=99.0/' "$repo/tools/build-app.sh"
+run 1 "older than the installed 99.0" build --out "$tmp/b"
+git -C "$repo" checkout -q tools
 sed -i '' 's/toolchain: "[^"]*"/toolchain: "0.0.1"/' "$repo/workspace.blood"
 run 1 "Blood 0.0.1 is needed" build --out "$tmp/b"
 git -C "$repo" checkout -q workspace.blood
@@ -220,6 +225,13 @@ run 0 "Your config stays: $home/.bloodspace.toml" uninstall --dry-run
 run 0 "Would run" uninstall --dry-run --config
 [ "$(actions)" = "$expected
 Would run: rm -rf $home/.bloodspace.toml" ] || fail "other actions with --config: $(diff <(echo "$expected") <(actions))"
+# What the app leaves in /tmp.
+for end in sock sock.lock sock.restoring world.json; do : >"/tmp/bloodspace-$nobody.$end"; done
+run 0 "Would run" uninstall --dry-run
+for end in sock sock.lock sock.restoring world.json; do
+  grep -qF "Would run: rm -rf /tmp/bloodspace-$nobody.$end" "$tmp/out" || fail "this file would stay: /tmp/bloodspace-USER.$end"
+done
+rm -f "/tmp/bloodspace-$nobody".*
 unchanged "$home" "$installed" "a dry run"
 run 1 "doesn't work with --prefix" uninstall --config --prefix "$prefix"
 loose=$(grep -nE '(^|[^a-z-])(tccutil|defaults|rm) ' "$repo/tools/uninstall.sh" | grep -vE 'act (tccutil|defaults|rm) |^[0-9]+: *#')
