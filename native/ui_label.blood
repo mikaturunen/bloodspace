@@ -1,0 +1,323 @@
+/// Draws the menu bar item. The measures are those of `MenuBarLabel.swift`, which draws at double size.
+namespace native
+
+/// What the user can choose in the menu.
+@derive(Copy, Eq, Show)
+priv enum UiStyle { MonospacedText, SystemText, Squares, I3, I3Ordered }
+
+priv const UI_STYLES: [UiStyle; 5] = [.MonospacedText, .SystemText, .Squares, .I3, .I3Ordered]
+
+/// What upstream stores in the user defaults.
+priv fn ui_style_name(s: UiStyle) -> str {
+    match s {
+        .MonospacedText => "monospacedText", .SystemText => "systemText", .Squares => "squares", .I3 => "i3",
+        .I3Ordered => "i3Ordered",
+    }
+}
+
+priv fn ui_style_title(s: UiStyle) -> str {
+    match s {
+        .MonospacedText => "Monospaced font", .SystemText => "System font", .Squares => "Square images",
+        .I3 => "i3 style grouped", .I3Ordered => "i3 style ordered",
+    }
+}
+
+priv const UI_SPACING: f64 = 6.0
+priv const UI_ITEM: f64 = 40.0
+priv const UI_BORDER: f64 = 3.0
+priv const UI_RADIUS: f64 = 6.0
+
+priv enum UiInk {
+    Text { text: str, monospaced: bool, bold: bool }
+    Symbol(str)
+    /// The name in a box: filled with the text cut out if active, else outlined.
+    Box { name: str, active: bool }
+    /// Between the visible workspaces and the others.
+    Bar
+}
+
+/// One thing in the row.
+priv struct UiPiece {
+    /// With the border.
+    size: UiSize
+    ink: UiInk
+    alpha: f64 = 1.0
+    emoji: bool = false
+    /// The dashed border of a workspace with fullscreen windows.
+    bordered: bool = false
+}
+
+priv struct UiPicture { row: Vec<UiPiece>, height: f64, emoji: bool }
+
+// ---- What is in the row ----
+
+priv fn ui_contains_emoji(s: str) -> bool needs { UiMac } {
+    let regular_expression: u64 = 1024
+    UiKit.find(text(s), text("\\p{Emoji_Presentation}"), regular_expression).at != UI_NOT_FOUND
+}
+
+priv fn ui_large_title(monospaced: bool, bold: bool) -> Obj needs { UiMac } {
+    let size = ui_point_size(UiKit.large_title_style())
+    let weight = if bold { ui_bold() } else { ui_regular() }
+    if monospaced {
+        UiKit.monospaced_font(UiKit.ns_font(), size, weight)
+    } else {
+        UiKit.system_font(UiKit.ns_font(), size, weight)
+    }
+}
+
+priv fn ui_text_size(s: str, font: Obj) -> UiSize needs { UiMac } {
+    let size = UiKit.text_size(text(s), ui_dictionary([(ui_constant(UiKit.font_key()), font)]))
+    UiSize { width: size.width.ceil(), height: size.height.ceil() }
+}
+
+priv fn ui_text_piece(s: str, monospaced: bool, bold: bool) -> UiPiece needs { UiMac } {
+    UiPiece {
+        size: ui_text_size(s, ui_large_title(monospaced, bold)), emoji: ui_contains_emoji(s)
+        ink: .Text { text: s.clone(), monospaced, bold }
+    }
+}
+
+/// `.None` if the system has no such symbol.
+priv fn ui_symbol_piece(name: str) -> Option<UiPiece> needs { UiMac } {
+    let _ = ui_symbol_of_size(name, UI_ITEM)?
+    .Some(UiPiece { size: UiSize { width: UI_ITEM, height: UI_ITEM }, ink: .Symbol(name.clone()) })
+}
+
+priv fn ui_box_piece(name: str, active: bool) -> UiPiece needs { UiMac } {
+    let width = ui_text_size(name, ui_large_title(false, true)).width + UI_BORDER * 4.0
+    UiPiece { size: UiSize { width, height: UI_ITEM }, ink: .Box { name: name.clone(), active } }
+}
+
+/// Upstream parses the name with Swift's `Int()`, so "05" and "+5" are numbers too.
+priv fn ui_is_symbol_name(name: str) -> bool {
+    let bytes = std.bytes.of_str(name)
+    if bytes.len() == 1 && bytes[0] >= 'A' && bytes[0] <= 'Z' { return true }
+    let signed = bytes.len() > 0 && (bytes[0] == '+' || bytes[0] == '-')
+    let from_ = if signed { 1u64 } else { 0u64 }
+    if bytes.len() == from_ { return false }
+    let value: u64 = 0
+    for b in bytes.view_of()[from_..] {
+        if b < '0' || b > '9' { return false }
+        value = std.num.min(value * 10 + (b - '0').to_u64(), 1000)
+    }
+    value == 0 || value <= 50 && bytes[0] != '-'
+}
+
+/// The system symbol for an item, or `.None` if its name has none.
+priv fn ui_symbol_name(item: wm.TrayItem) -> Option<str> {
+    if !ui_is_symbol_name(item.name) { return .None }
+    let shape = if item.kind == .Mode { "circle" } else if item.active { "square.fill" } else { "square" }
+    .Some("${std.text.ascii_lower_str(item.name)}.$shape")
+}
+
+priv fn ui_plain_item_piece(item: wm.TrayItem) -> UiPiece needs { UiMac } {
+    if ui_contains_emoji(item.name) {
+        let p = ui_text_piece(item.name, false, false)
+        p.size.height = UI_ITEM
+        return p
+    }
+    if ui_symbol_name(item) is .Some(symbol) {
+        if ui_symbol_piece(symbol) is .Some(p) { return p }
+    }
+    ui_box_piece(item.name, item.active)
+}
+
+priv fn ui_item_piece(item: wm.TrayItem) -> UiPiece needs { UiMac } {
+    let p = ui_plain_item_piece(item)
+    if item.has_fullscreen_windows {
+        p.bordered = true
+        p.size = UiSize { width: p.size.width + 8.0, height: p.size.height + 8.0 }
+    }
+    p
+}
+
+priv fn ui_workspace_piece(w: wm.TrayWorkspace, active: bool, alpha: f64) -> UiPiece needs { UiMac } {
+    let p = ui_item_piece(wm.TrayItem {
+        kind: .Workspace, name: w.name.clone(), active, has_fullscreen_windows: w.has_fullscreen_windows
+    })
+    p.alpha = alpha
+    p
+}
+
+priv fn ui_add_square(mut row: Vec<UiPiece>, item: wm.TrayItem) needs { UiMac } {
+    row.push(ui_item_piece(item))
+    if item.kind == .Mode { row.push(ui_text_piece(":", true, true)) }
+}
+
+priv fn ui_add_hidden_workspaces(mut row: Vec<UiPiece>, workspaces: [wm.TrayWorkspace]) needs { UiMac } {
+    let first = true
+    for w in workspaces {
+        if w.effectively_empty || w.visible { continue }
+        if first {
+            let size = ui_text_size("|", ui_large_title(false, true))
+            row.push(UiPiece { size: UiSize { width: size.width, height: size.height + 6.0 }, ink: .Bar, alpha: 0.6 })
+            first = false
+        }
+        row.push(ui_workspace_piece(w, false, 0.6))
+    }
+}
+
+priv fn ui_add_ordered(mut row: Vec<UiPiece>, tray: wm.Tray) needs { UiMac } {
+    for item in tray.items {
+        if item.kind == .Mode {
+            ui_add_square(mut row, item)
+            break
+        }
+    }
+    for w in tray.workspaces {
+        if !w.effectively_empty || w.visible {
+            row.push(ui_workspace_piece(w, w.focused, if w.visible { 1.0 } else { 0.5 }))
+        }
+    }
+}
+
+priv fn ui_row(model: UiModel, style: UiStyle) -> Vec<UiPiece> needs { UiMac } {
+    let row: Vec<UiPiece> = []
+    if model.tray.config_has_warnings || model.accessibility_lost {
+        if ui_symbol_piece(UI_WARNING) is .Some(p) { row.push(p.clone()) }
+    }
+    match style {
+        .Squares | .I3 => {
+            for item in model.tray.items { ui_add_square(mut row, item) }
+            if style == .I3 { ui_add_hidden_workspaces(mut row, model.tray.workspaces) }
+        }
+        .I3Ordered => ui_add_ordered(mut row, model.tray),
+        .MonospacedText | .SystemText => {
+            if model.tray.text != "" { row.push(ui_text_piece(model.tray.text, style == .MonospacedText, false)) }
+        }
+    }
+    row
+}
+
+// ---- Drawing ----
+
+priv fn ui_draw_text(s: str, font: Obj, color: Obj, r: UiRect) needs { UiMac } {
+    let at = ui_origin(ui_centered(r, ui_text_size(s, font)))
+    UiKit.draw_text(text(s), at, ui_attributes(font, color))
+}
+
+priv fn ui_draw_symbol(name: str, color: Obj, r: UiRect) needs { UiMac } {
+    let .Some(symbol) = ui_symbol_of_size(name, UI_ITEM) else { return }
+    let size = UiKit.size(symbol)
+    let scale = std.f64.min(r.width / size.width, r.height / size.height)
+    UiKit.draw_in(symbol, ui_centered(r, UiSize { width: size.width * scale, height: size.height * scale }))
+    UiKit.set_color(color)
+    UiKit.fill_rect_using(r, UI_SOURCE_IN)
+}
+
+priv fn ui_draw_box(cg: Obj, name: str, active: bool, color: Obj, r: UiRect) needs { UiMac } {
+    let font = ui_large_title(false, true)
+    UiKit.set_color(color)
+    if active {
+        let destination_out: i32 = 23
+        UiKit.fill(ui_rounded(r, UI_RADIUS))
+        UiKit.set_blend_mode(cg, destination_out)
+        ui_draw_text(name, font, UiKit.black(UiKit.ns_color()), r)
+    } else {
+        let border = ui_rounded(ui_inset(r, UI_BORDER / 2.0), UI_RADIUS - UI_BORDER / 2.0)
+        UiKit.set_line_width(border, UI_BORDER)
+        UiKit.stroke(border)
+        ui_draw_text(name, font, color, r)
+    }
+}
+
+priv fn ui_draw_ink(cg: Obj, ink: UiInk, color: Obj, r: UiRect) needs { UiMac } {
+    match ink {
+        .Text { text, monospaced, bold } => ui_draw_text(text, ui_large_title(monospaced, bold), color, r),
+        .Symbol(name) => ui_draw_symbol(name, color, r),
+        .Box { name, active } => ui_draw_box(cg, name, active, color, r),
+        .Bar => ui_draw_text("|", ui_large_title(false, true), color, UiRect { y: r.y + 3.0, ..r }),
+    }
+}
+
+priv fn ui_draw_fullscreen_border(color: Obj, r: UiRect) needs { UiMac } {
+    let square_cap: u64 = 2
+    UiKit.set_color(color)
+    let border = ui_rounded(ui_inset(r, 1.0), UI_RADIUS - 1.0)
+    UiKit.set_line_width(border, 2.0)
+    UiKit.set_line_cap(border, square_cap)
+    UiKit.set_line_dash(border, [10.0, 5.0], 2, 3.0)
+    UiKit.stroke(border)
+}
+
+priv fn ui_draw_piece(cg: Obj, p: UiPiece, color: Obj, r: UiRect) needs { UiMac } {
+    if !p.bordered { return ui_draw_ink(cg, p.ink, color, r) }
+    UiKit.save_graphics(UiKit.ns_graphics_context())
+    ui_draw_ink(cg, p.ink, color, ui_inset(r, 4.0))
+    UiKit.restore_graphics(UiKit.ns_graphics_context())
+    ui_draw_fullscreen_border(color, r)
+}
+
+priv fn ui_draw_picture(picture: UiPicture) needs { UiMac } {
+    let .Some(cg) = ui_cg_context() else { return }
+    let dark = ui_is_dark(UiKit.drawing_appearance(UiKit.ns_appearance()))
+    // A template image only needs the shape. macOS picks its colour.
+    let color = if picture.emoji && dark { UiKit.white(UiKit.ns_color()) } else { UiKit.black(UiKit.ns_color()) }
+    UiKit.scale(cg, 0.5, 0.5)
+    let x: f64 = 0.0
+    for p in picture.row {
+        // The layer keeps the blend modes and the opacity of a piece to itself.
+        UiKit.save_graphics(UiKit.ns_graphics_context())
+        UiKit.set_alpha(cg, p.alpha)
+        UiKit.begin_layer(cg, .None)
+        ui_draw_piece(cg, p, color, ui_rect_at(x, (picture.height - p.size.height) / 2.0, p.size))
+        UiKit.end_layer(cg)
+        UiKit.restore_graphics(UiKit.ns_graphics_context())
+        x += p.size.width + UI_SPACING
+    }
+}
+
+/// macOS draws the picture when it wants, on any thread and more than once.
+@export("bl_ui_draw_label")
+fn ui_draw_label(block: Block) -> bool {
+    provide { UiMac } {
+        with_pool() {
+            if ui_picture_of(handle_of_block(block)) is .Some(picture) { ui_draw_picture(picture) }
+        }
+    }
+    true
+}
+
+/// Waits while another thread copies the same picture.
+priv fn ui_picture_of(handle: u64) -> Option<UiPicture> {
+    while true {
+        match move std.hot.try_box_claim<UiPicture>(handle) {
+            .Claimed(picture) => {
+                let copy = picture.clone()
+                std.hot.box_put<UiPicture>(handle, move picture)
+                return .Some(copy)
+            }
+            .Busy => {}
+            .Invalid => return .None,
+        }
+    }
+    .None
+}
+
+@export("bl_ui_label_disposed")
+fn ui_label_disposed(block: Block) {
+    provide { Rt } { let _ = std.hot.try_box_drop<UiPicture>(handle_of_block(block)) }
+}
+
+/// The picture of the menu bar item, or `.None` if there is nothing to draw.
+priv fn ui_label(model: UiModel, style: UiStyle) -> Option<Obj> needs { UiMac } {
+    let row = ui_row(model, style)
+    if row.len() == 0 { return .None }
+    let size = UiSize { width: UI_SPACING * (row.len() - 1).to_f64() }
+    let emoji = false
+    for p in row {
+        size.width += p.size.width
+        size.height = std.f64.max(size.height, p.size.height)
+        emoji = emoji || p.emoji
+    }
+    let handle = std.hot.box_new_shared<UiPicture>(UiPicture { row: move row, height: size.height, emoji })
+    let block = ui_make_block(UiKit.on_draw_label().raw(), UiKit.on_label_disposed().raw(), handle)
+    let half = UiSize { width: size.width / 2.0, height: size.height / 2.0 }
+    let image = UiKit.image_with_block(UiKit.ns_image(), half, false, block)
+    UiKit.release_block(block)
+    // A template would turn an emoji into a blob of one colour.
+    UiKit.set_template(image, !emoji)
+    UiKit.set_description(image, text(model.tray.text))
+    .Some(image)
+}
