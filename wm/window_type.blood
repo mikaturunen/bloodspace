@@ -1,0 +1,162 @@
+/// Decides from accessibility attributes whether a window is tiled, floats or isn't a window at
+/// all. A port of `AxUiElementWindowType.swift`, tested against all of upstream's `axDumps`.
+///
+/// `.None` means that an attribute a rule needed timed out. Rules read attributes in upstream's
+/// order and stop early, so a timeout that no rule reaches doesn't matter.
+namespace wm
+
+@derive(Copy, Eq, Show)
+pub enum WindowType {
+    /// Not even a real window, such as a tooltip or a context menu.
+    Popup
+    /// Floats by default.
+    Dialog
+    Window
+}
+
+const STANDARD_SUBROLE: str = "AXStandardWindow"
+const DIALOG_SUBROLE: str = "AXDialog"
+const FLOATING_SUBROLE: str = "AXFloatingWindow"
+
+pub fn window_type(s: AxSnapshot, app: RunningApp, level: Option<i64>) -> Option<WindowType> {
+    if !is_window_heuristic(s, app, level)? { return .Some(.Popup) }
+    if is_dialog_heuristic(s, app, level)? { .Some(.Dialog) } else { .Some(.Window) }
+}
+
+/// False for popups. Focus commands would otherwise treat them as floating windows.
+pub fn is_window_heuristic(s: AxSnapshot, app: RunningApp, level: Option<i64>) -> Option<bool> {
+    let id = app.known_id()
+    if !is_normal_level(level) && has_reliable_level(id) { return .Some(false) }
+    // Ghostty itself manages the position and size of its quick terminal.
+    // https://github.com/nikitabobko/AeroSpace/issues/103
+    if id == .Some(.Ghostty) && text_is(s.identifier, "com.mitchellh.ghostty.quickTerminal")? {
+        return .Some(false)
+    }
+    if id == .Some(.Xcode) && text_is(s.identifier, "open_quickly")? { return .Some(false) }
+    if id == .Some(.Iterm2) && !is_present(s.fullscreen_button)? { return .Some(false) }
+    if app.policy == .Accessory && !is_present(s.close_button)? && id != .Some(.Steam) {
+        return .Some(false)
+    }
+    // Emacs child frames, such as completion popups.
+    // https://github.com/nikitabobko/AeroSpace/issues/776
+    if id == .Some(.Emacs) && text_is(s.subrole, FLOATING_SUBROLE)? { return .Some(false) }
+    if is_firefox(id) { is_firefox_window(s) } else { is_ordinary_window(s) }
+}
+
+/// True for windows that float. A title is often missing at startup, so no rule here reads it.
+pub fn is_dialog_heuristic(s: AxSnapshot, app: RunningApp, level: Option<i64>) -> Option<bool> {
+    let id = app.known_id()
+    if id == .Some(.OnePassword) && !is_normal_level(level) { return .Some(true) }
+    if id == .Some(.IphoneSimulator) { return .Some(true) }
+    // Tooltips, menus, find bars and the native file picker. Minimized windows and windows of
+    // hidden apps also have the subrole AXDialog, and so has qutebrowser without decorations.
+    if !text_is(s.subrole, STANDARD_SUBROLE)? && id != .Some(.Qutebrowser) { return .Some(true) }
+    // Picture in Picture has no minimize button.
+    if is_firefox(id) && !is_enabled(s.minimize_button)? { return .Some(true) }
+    if id == .Some(.PhotoBooth) { return .Some(true) }
+    if id == .Some(.Ghostty) {
+        return .Some(!is_enabled(s.fullscreen_button)? && is_enabled(s.close_button)?)
+    }
+    if id == .Some(.Rex) {
+        return .Some(!is_present(s.fullscreen_button)?
+            || !is_enabled(s.fullscreen_button)? && is_enabled(s.close_button)?)
+    }
+    // Windows without a working fullscreen button aren't designed to be big.
+    .Some(!is_enabled(s.fullscreen_button)? && !may_lack_fullscreen_button(id))
+}
+
+/// Upstream adds an app here once there are dumps that show its levels.
+priv fn has_reliable_level(id: Option<KnownBundleId>) -> bool {
+    is_firefox(id)
+        || id is .Some(.Slack) | .Some(.Chrome) | .Some(.BraveBrowser) | .Some(.ScreenStudio)
+            | .Some(.CleanShotX) | .Some(.Iterm2) | .Some(.Outlook) | .Some(.Codex)
+            | .Some(.WisprFlow) | .Some(.Finder) | .Some(.Typeless)
+}
+
+/// Terminals, editors and qutebrowser can hide their title bar. Chrome enables the button late
+/// when a tab is dragged out. The others never show it.
+priv fn may_lack_fullscreen_button(id: Option<KnownBundleId>) -> bool {
+    id is .Some(.Gimp) | .Some(.Chrome) | .Some(.ActivityMonitor) | .Some(.Alacritty)
+        | .Some(.Kitty) | .Some(.Wezterm) | .Some(.Qutebrowser) | .Some(.Iterm2) | .Some(.Emacs)
+        | .Some(.Vscode) | .Some(.Vscodium) | .Some(.Steam)
+}
+
+/// Firefox shows non-native fullscreen video in a window with the subrole AXUnknown, so any sign of
+/// a real window is enough.
+priv fn is_firefox_window(s: AxSnapshot) -> Option<bool> {
+    .Some(is_present(s.close_button)?
+        || is_present(s.fullscreen_button)?
+        || is_present(s.zoom_button)?
+        || is_present(s.minimize_button)?
+        || bool_is(s.is_focused, true)?
+        || bool_is(s.is_main, true)?
+        || bool_is(s.is_focused_window_of_app, true)?
+        || text_is(s.subrole, STANDARD_SUBROLE)?)
+}
+
+priv fn is_ordinary_window(s: AxSnapshot) -> Option<bool> {
+    if is_weird_popup(s)? { return .Some(false) }
+    // The native file picker is an AXDialog, and Telegram's image viewer an AXFloatingWindow.
+    .Some(text_is(s.subrole, STANDARD_SUBROLE)?
+        || text_is(s.subrole, DIALOG_SUBROLE)?
+        || text_is(s.subrole, FLOATING_SUBROLE)?)
+}
+
+/// The keyboard layout switcher, and context menus of IntelliJ and Telegram. A missing focused or
+/// main attribute speaks against a popup; only an explicit false speaks for it.
+priv fn is_weird_popup(s: AxSnapshot) -> Option<bool> {
+    .Some(!is_present(s.close_button)?
+        && !is_present(s.fullscreen_button)?
+        && !is_present(s.zoom_button)?
+        && !is_present(s.minimize_button)?
+        && bool_is(s.is_focused, false)?
+        && bool_is(s.is_main, false)?
+        && !bool_is(s.is_focused_window_of_app, true)?
+        && !text_is(s.subrole, STANDARD_SUBROLE)?
+        && has_no_real_title(s)?)
+}
+
+/// The purple "pill" on a shared window has the title "Window".
+/// https://github.com/nikitabobko/AeroSpace/issues/1101
+priv fn has_no_real_title(s: AxSnapshot) -> Option<bool> {
+    .Some(!is_present(s.title)? || text_is(s.title, "")? || text_is(s.title, "Window")?)
+}
+
+priv fn is_firefox(id: Option<KnownBundleId>) -> bool {
+    if id is .Some(known) { known.is_firefox() } else { false }
+}
+
+/// An unknown level doesn't count as normal.
+priv fn is_normal_level(level: Option<i64>) -> bool { level == .Some(0) }
+
+priv fn is_present<T>(a: Attr<T>) -> Option<bool> {
+    match a {
+        .Present(_) => .Some(true),
+        .Absent => .Some(false),
+        .Timeout => .None,
+    }
+}
+
+priv fn bool_is(a: Attr<bool>, want: bool) -> Option<bool> {
+    match a {
+        .Present(got) => .Some(got == want),
+        .Absent => .Some(false),
+        .Timeout => .None,
+    }
+}
+
+priv fn text_is(a: Attr<str>, want: str) -> Option<bool> {
+    match a {
+        .Present(got) => .Some(got == want),
+        .Absent => .Some(false),
+        .Timeout => .None,
+    }
+}
+
+priv fn is_enabled(button: Attr<AxButton>) -> Option<bool> {
+    match button {
+        .Present(b) => bool_is(b.enabled, true),
+        .Absent => .Some(false),
+        .Timeout => .None,
+    }
+}
