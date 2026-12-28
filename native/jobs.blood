@@ -110,7 +110,7 @@ priv struct App {
 }
 
 /// `hub` is where the core waits.
-pub fn Jobs.new(move hub: Hub) -> Jobs { Jobs { state: Shared.new_mutex<JobsState>(JobsState {}), hub } }
+pub fn Jobs.new(hub: Hub) -> Jobs { Jobs { state: Shared.new_mutex<JobsState>(JobsState {}), hub: hub.share() } }
 
 pub fn Jobs.share(j: Jobs) -> Jobs { Jobs { state: j.state.share(), hub: j.hub.share() } }
 
@@ -239,7 +239,7 @@ priv fn JobsState.drop_abandoned_windows_reads(mut s: JobsState, i: u64) {
     }
 }
 
-priv fn Ask.pid(a: Ask) -> i32 {
+pub fn Ask.pid(a: Ask) -> i32 {
     match a {
         .WindowAt(_) => 0,
         .Ax(r) => match r {

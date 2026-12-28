@@ -18,7 +18,7 @@ pub shareable extern service Loops {
 }
 
 /// `CFRunLoopSourceContext`.
-@repr(C) @derive(Copy)
+@repr(C)
 priv struct SourceContext {
     version: i64 = 0
     info: u64 = 0

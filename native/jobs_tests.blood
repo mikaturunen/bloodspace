@@ -162,7 +162,7 @@ priv struct Bed { jobs: Jobs, hub: Hub, fake: Shared<Mutex<Fake>> }
 
 priv fn new_bed() -> Bed {
     let hub = Hub.new()
-    Bed { jobs: Jobs.new(hub.share()), hub, fake: Shared.new_mutex<Fake>(Fake {}) }
+    Bed { jobs: Jobs.new(hub), hub, fake: Shared.new_mutex<Fake>(Fake {}) }
 }
 
 priv fn close_bed(move b: Bed) needs { Loops } {

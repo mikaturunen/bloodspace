@@ -1,0 +1,251 @@
+/// Everything that is decided without asking another app, with objects made here.
+namespace native
+
+extern service AxProbe {
+    fn make_error(kind: u32, @ptr value: [i32]) -> Option<Obj> = "AXValueCreate"
+    @c_symbol("kCFNull") fn null_at() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCGWindowNumber") fn number_at() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCGWindowLayer") fn layer_at() -> std.ffi.Ptr<Obj>
+    fn load(mut to: Option<Obj>, from: std.ffi.Ptr<Obj>, size: u64) -> u64 = "memcpy"
+    @objc_class("NSString") fn ns_string() -> Class
+    @objc("stringWithCharacters:length:") fn from_units(c: Class, @ptr units: [u16], length: u64) -> Obj
+    @objc_class("NSNumber") fn ns_number() -> Class
+    @objc("numberWithDouble:") fn make_double(c: Class, x: f64) -> Obj
+    @objc("numberWithBool:") fn make_bool(c: Class, on: bool) -> Obj
+    @objc_class("NSMutableDictionary") fn ns_dictionary() -> Class
+    @objc("dictionary") fn make_dictionary(c: Class) -> Obj
+    @objc("setObject:forKey:") fn put(d: Obj, value: Obj, key: Obj)
+}
+
+priv fn constant(at: std.ffi.Ptr<Obj>) -> Obj needs { AxProbe, Rt } {
+    let o: Option<Obj> = .None
+    let _ = AxProbe.load(mut o, at, 8)
+    o ?? text("")
+}
+
+priv fn pair_value(kind: u32, a: f64, b: f64) -> wm.Attr<Obj> needs { AxApi } {
+    match taken(AxApi.make_pair(kind, Pair { a, b })) { .Some(v) => .Present(v), .None => .Absent }
+}
+
+priv fn error_value(error: i32) -> Obj needs { AxProbe, AxApi, Rt } {
+    taken(AxProbe.make_error(KIND_ERROR, [error])) ?? text("")
+}
+
+/// A job that isn't cancelled.
+priv fn idle_job(id: u64) -> Running {
+    let state = JobsState {}
+    state.jobs.push(Job { id, app: 0, window: 0, work: .Write(.Close) })
+    Running { state: Shared.new_mutex<JobsState>(state), id }
+}
+
+priv fn end_job(move r: Running) {
+    let Running { state, .. } = r
+    Shared.release_mutex(move state)
+}
+
+test "an error in a list of values is an absent value or a timeout" {
+    provide { Rt, Foundation, AxApi, AxProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let list = array([text("a"), constant(AxProbe.null_at()), error_value(AX_CANNOT_COMPLETE), error_value(-25212)])
+        let values = attrs_of_list(.Some(list))
+        assert values.len() == 4
+        assert attr_text(values[0]) == .Present("a")
+        assert values[1] is .Absent && values[2] is .Timeout && values[3] is .Absent
+        assert attrs_of_list(.None).len() == 0
+    }
+}
+
+test "a value of the wrong type counts as absent" {
+    provide { Rt, Foundation, AxApi, AxProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let word: wm.Attr<Obj> = .Present(text("a"))
+        let one: wm.Attr<Obj> = .Present(number(1))
+        assert attr_text(one) == .Absent && attr_text(.Timeout) == .Timeout && attr_text(.Absent) == .Absent
+        assert attr_bool(one) == .Present(true) && attr_bool(.Present(number(0))) == .Present(false)
+        assert attr_bool(.Present(AxProbe.make_double(AxProbe.ns_number(), 0.5))) == .Present(true)
+        assert attr_bool(word) == .Absent && attr_bool(.Timeout) == .Timeout
+        assert attr_size(word) == .None && attr_size(.Timeout) == .None
+        assert attr_size(pair_value(KIND_POINT, 1.0, 2.0)) == .None
+        assert attr_size(pair_value(KIND_SIZE, 1.0, 2.0)) == .Some(common.Size { width: 1.0, height: 2.0 })
+        assert attr_list(one).len() == 0 && attr_list(.Timeout).len() == 0
+        assert attr_list(.Present(array([number(1), text("b")]))).len() == 2
+    }
+}
+
+test "half a surrogate pair doesn't lose the rest of a text" {
+    provide { Rt, Foundation, AxApi, AxProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let cases: [([u16; 4], str); 4] = [
+            ([0x61, 0x62, 0x63, 0xD83D], "abc\u{FFFD}"), ([0x61, 0xD83D, 0x62, 0x63], "a\u{FFFD}bc"),
+            ([0xDE00, 0x61, 0x62, 0x63], "\u{FFFD}abc"), ([0x61, 0xD83D, 0xDE00, 0x62], "a\u{1F600}b"),
+        ]
+        for (units, want) in cases {
+            let s = AxProbe.from_units(AxProbe.ns_string(), units, 4)
+            assert clean_text(s) == want
+            assert attr_text(.Present(s)) == .Present(want.clone())
+        }
+        assert clean_text(text("ä €")) == "ä €"
+        assert clean_text(text("")) == ""
+    }
+}
+
+test "a frame needs a position and a size" {
+    provide { Rt, Foundation, AxApi } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let position = pair_value(KIND_POINT, -10.5, 20.0)
+        let size = pair_value(KIND_SIZE, 300.0, 400.25)
+        assert frame_of(position, size) == .Present(common.Rect { x: -10.5, y: 20.0, width: 300.0, height: 400.25 })
+        assert frame_of(size, position) == .Absent && frame_of(.Absent, size) == .Absent
+        assert frame_of(.Timeout, .Absent) == .Timeout && frame_of(.Absent, .Timeout) == .Timeout
+    }
+}
+
+test "elements are recognised by their type" {
+    provide { Rt, Foundation, AxApi } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let system = AxApi.autorelease(AxApi.system_wide())
+        assert is_element(system) && attr_element(.Present(system)) == .Some(system)
+        assert !is_element(text("a")) && attr_element(.Present(text("a"))) == .None && attr_element(.Timeout) == .None
+        assert window_of(text("a")) is .Absent
+        assert read_button(.Timeout) == .Timeout && read_button(.Absent) == .Absent && read_button(.Present(text("a"))) == .Absent
+    }
+}
+
+test "a process has ended only if there is none, not if it belongs to somebody else" {
+    provide { AxApi, AxObservers } {
+        assert !process_ended(AxObservers.own_pid())
+        assert !process_ended(1)
+        assert !process_ended(0)
+        assert process_ended(999_999)
+    }
+}
+
+test "fullscreen and minimized" {
+    assert state_of(.Present(true), .Timeout) == .State(.Fullscreen)
+    assert state_of(.Present(true), .Present(true)) == .State(.Fullscreen)
+    assert state_of(.Timeout, .Present(true)) == .State(.Minimized)
+    assert state_of(.Timeout, .Present(false)) == .Timeout
+    assert state_of(.Present(false), .Timeout) == .Timeout
+    assert state_of(.Absent, .Absent) == .State(.Normal)
+}
+
+test "a new window needs all answers but its size" {
+    provide { Rt, Foundation, AxApi } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let button: wm.Attr<Obj> = .Present(number(1))
+        let got = fingerprint_of([.Present(text("AXDialog")), button, .Absent, button])
+        assert got == .Some(wm.TabFingerprint {
+            subrole: "AXDialog", close_button: true, fullscreen_button: false, minimize_button: true,
+        })
+        assert fingerprint_of([.Absent, .Absent, .Absent, .Timeout]) == .None
+        assert (fingerprint_of([.Absent, .Absent, .Absent, .Absent])) is .Some(f) && f.subrole == ""
+    }
+}
+
+test "moved and resized windows are events of their own" {
+    let w = wm.NativeWindow { pid: 5, id: 7 }
+    assert event_of("AXMoved", 5, .Present(7)) == .WindowMoved(w)
+    assert event_of("AXResized", 5, .Present(7)) == .WindowResized(w)
+    assert event_of("AXMoved", 5, .Timeout) == .Notification("AXMoved")
+    assert event_of("AXWindowCreated", 5, .Absent) == .Notification("AXWindowCreated")
+}
+
+test "window levels come from the window server's list" {
+    provide { Rt, Foundation, WindowServer, AxProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let all: Vec<Obj> = []
+        for (id, layer) in [(7i64, 0i64), (4_000_000_000, 25), (9, -3)] {
+            let d = AxProbe.make_dictionary(AxProbe.ns_dictionary())
+            AxProbe.put(d, number(id), constant(AxProbe.number_at()))
+            AxProbe.put(d, number(layer), constant(AxProbe.layer_at()))
+            all.push(d)
+        }
+        let nameless = AxProbe.make_dictionary(AxProbe.ns_dictionary())
+        AxProbe.put(nameless, number(8), constant(AxProbe.number_at()))
+        all.push(nameless)
+        let levels = levels_in(array(all))
+        assert levels.len() == 3
+        assert levels.lookup(7) == .Some(0) && levels.lookup(4_000_000_000) == .Some(25) && levels.lookup(9) == .Some(-3)
+    }
+}
+
+test "how long a read may take" {
+    let w = wm.NativeWindow { pid: 1, id: 2 }
+    assert read_limit_ms([.Frame(w)], .Cancellable) == 1000
+    assert read_limit_ms([.Frame(w)], .Uninterrupted) == 1000
+    assert read_limit_ms([], .Startup) == 10_000
+    assert read_limit_ms([.Frame(w), .DumpWindow(w)], .Uninterrupted) == 10_000
+    assert read_limit_ms([.DumpApp(1)], .Uninterrupted) == 10_000
+}
+
+test "what the dump leaves out" {
+    for kind in [DumpKind.Button, .Window, .App] { assert dump_ignores("AXChildren", kind) && !dump_ignores("AXTitle", kind) }
+    assert dump_ignores("AXSize", .Button) && !dump_ignores("AXSize", .Window) && !dump_ignores("AXSize", .App)
+    assert dump_ignores("AXHidden", .App) && !dump_ignores("AXHidden", .Window)
+    assert dump_ignores("AXEnhancedUserInterface", .App) && !dump_ignores("AXEnhancedUserInterface", .Button)
+}
+
+test "names of errors" {
+    assert ax_error_name(0) == "success" && ax_error_name(-25200) == "failure"
+    assert ax_error_name(-25204) == "cannotComplete" && ax_error_name(-25211) == "apiDisabled"
+    assert ax_error_name(-25214) == "notEnoughPrecision"
+    assert ax_error_name(-25215) == "-25215" && ax_error_name(-25199) == "-25199" && ax_error_name(3) == "3"
+}
+
+test "the dump writes sorted JSON" {
+    provide { Rt, Foundation, AxApi, AxDumps, AxProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let job = idle_job(1)
+        defer end_job(move job)
+        let d = AxProbe.make_dictionary(AxProbe.ns_dictionary())
+        let half = AxProbe.make_double(AxProbe.ns_number(), 1.5)
+        let endless = AxProbe.make_double(AxProbe.ns_number(), 1.0 / 0.0)
+        let values = array([AxProbe.make_bool(AxProbe.ns_number(), true), number(-7), half, endless, text("a/\"b")])
+        AxProbe.put(d, dump_value(values, 0, job), text("b"))
+        AxProbe.put(d, dump_value(text("x"), 0, job), text("a"))
+        AxProbe.put(d, AxDumps.null(AxDumps.ns_null()), text("c"))
+        assert json_of(d) == "{\"a\":\"x\",\"b\":[1,-7,\"1.5\",\"inf\",\"a/\\\"b\"],\"c\":null}"
+    }
+}
+
+test "the dump describes a window and stops at a depth" {
+    provide { Rt, Foundation, AxApi, AxDumps } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let job = idle_job(1)
+        defer end_job(move job)
+        assert describe_window(7, [.Present(text("t")), .Absent, .Timeout])
+            == "AXUIElement(windowId_native=7, title=\"t\", role=nil, subrole=nil)"
+        let deep = dump_element(text("not asked"), .Window, 6, job)
+        assert json_of(deep) == "{\"Aero.synthetic\":true,\"dumpAxRecursive infinite recursion\":true}"
+    }
+}
+
+/// The real layer, but it refuses these before it asks anybody.
+test "nobody is asked about Bloodspace itself or an impossible process" {
+    provide { std.sys.Host, Rt, Foundation, Threads, Loops, AxApi, AxObservers, WindowServer } {
+        let hub = Hub.new()
+        let outbox = Outbox.new()
+        provide { Ax.Live(hub.share(), outbox.share()) } {
+            let own = AxObservers.own_pid()
+            let w = wm.NativeWindow { pid: own, id: 1 }
+            for _ in 0..3 {
+                let asks: Vec<wm.AxRequest> = [
+                    .Windows { pid: own, keep_missing: false }, .Title(w), .FocusedWindow(-1), .WindowsCount(0),
+                ]
+                assert Ax.read(asks, .Uninterrupted) == .Some([.Absent, .Absent, .Absent, .Absent])
+            }
+            Ax.set_frame(w, wm.FrameChange { top_left: .None, size: .None }, true)  // returns at once
+        }
+        Hub.release(move hub)
+        Outbox.release(move outbox)
+    }
+}
