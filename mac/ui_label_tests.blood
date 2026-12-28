@@ -1,0 +1,139 @@
+namespace mac
+
+priv fn ui_symbol_for(name: str, active: bool) -> Option<str> { ui_symbol_name(ui_test_item(name, active, false)) }
+
+test "symbol names" {
+    assert ui_symbol_for("1", true) == .Some("1.square.fill")
+    assert ui_symbol_for("50", false) == .Some("50.square")
+    assert ui_symbol_for("Q", false) == .Some("q.square")
+    assert ui_symbol_for("05", false) == .Some("05.square")
+    assert ui_symbol_for("+5", false) == .Some("+5.square")
+    assert ui_symbol_for("-0", false) == .Some("-0.square")
+    assert ui_symbol_name(wm.TrayItem { kind: .Mode, ..ui_test_item("R", true, false) }) == .Some("r.circle")
+    for name in ["51", "-1", "q", "AB", "", "É", "1.5", "99999999999999999999", "1\n", "+", "-"] {
+        assert ui_symbol_for(name, false) == .None
+    }
+}
+
+test "label boxes" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        let shown = ui_test_items([ui_test_item("web", true, false)])
+        let active = ui_label_pixels(shown, .Squares, "active")
+        let inactive = ui_label_pixels(ui_test_items([ui_test_item("web", false, false)]), .Squares, "inactive")
+        let fullscreen = ui_label_pixels(ui_test_items([ui_test_item("web", false, true)]), .Squares, "fullscreen")
+        assert active.high == 40 && inactive.high == 40 && fullscreen.high == 48
+        assert active.wide == inactive.wide && fullscreen.wide == active.wide + 8
+        // Filled with the name cut out, against an outline.
+        assert ui_alpha(active, 4, 20) > 0.99 && ui_alpha(inactive, 4, 20) < 0.01
+        assert ui_coverage(active) > 0.5 && ui_coverage(active) < 0.9
+        assert ui_coverage(inactive) > 0.1 && ui_coverage(inactive) < 0.5
+        // The name must be cut out of the box only, not out of what is behind the picture.
+        let image = ui_test_label(shown, .Squares)
+        let size = UiKit.size(image)
+        let rep = ui_begin_pixels(size)
+        UiKit.set_color(UiKit.white(UiKit.ns_color()))
+        UiKit.fill_rect(ui_rect_at(0.0, 0.0, size))
+        UiKit.draw_in(image, ui_rect_at(0.0, 0.0, size))
+        assert ui_coverage(ui_end_pixels(rep, size, "on-white")) > 0.999
+    }
+}
+
+test "label styles" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        let warned = ui_test_model()
+        let plain = ui_test_model()
+        plain.tray.config_has_warnings = false
+        let lost = UiModel { accessibility_lost: true, ..plain.clone() }
+        for style in UI_STYLES {
+            for model in [plain.clone(), warned.clone()] {
+                assert ui_coverage(ui_label_pixels(model, style, "style")) > 0.05
+                let label = ui_test_label(model, style)
+                assert UiProbe.is_template(label)
+                assert to_str(UiProbe.description(label) ?? text("none")) == model.tray.text
+            }
+            let width = ui_label_width(plain, style)
+            assert ui_label_width(warned, style) == width + 23.0
+            assert ui_label_width(lost, style) == width + 23.0
+        }
+        // The groups add workspace 3, which is hidden, and not 4, which is empty.
+        let squares = ui_label_width(plain, .Squares)
+        let i3 = ui_label_width(plain, .I3)
+        assert i3 > squares + 23.0 && i3 < squares + 40.0
+        let grouped = ui_label_pixels(plain, .I3, "i3")
+        let ordered = ui_label_pixels(plain, .I3Ordered, "i3Ordered")
+        assert (ui_strongest(grouped, grouped.wide - 38) - 0.6).abs() < 0.02
+        assert (ui_strongest(ordered, ordered.wide - 38) - 0.5).abs() < 0.02
+    }
+}
+
+test "label text" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        for style in UI_STYLES { assert ui_label(UiModel {}, style) == .None }
+        let thin = UiModel { tray: wm.Tray { text: "iii" } }
+        assert ui_label_width(thin, .MonospacedText) > ui_label_width(thin, .SystemText)
+        assert !UiProbe.is_template(ui_test_label(UiModel { tray: wm.Tray { text: "😀" } }, .SystemText))
+        let emoji = ui_test_items([ui_test_item("😀", true, false)])
+        assert !UiProbe.is_template(ui_test_label(emoji, .Squares))
+        let drawn = ui_label_pixels(emoji, .Squares, "emoji")
+        assert ui_colour(drawn, drawn.wide / 2, 14, 0) > ui_colour(drawn, drawn.wide / 2, 14, 2) + 0.2
+        // A number that has no symbol is drawn as a box.
+        assert ui_coverage(ui_label_pixels(ui_test_items([ui_test_item("+5", true, false)]), .Squares, "plus5")) > 0.5
+    }
+}
+
+/// `plain`, `warnings` or `emoji`.
+priv fn ui_picture_model(kind: str) -> UiModel {
+    let model = ui_test_model()
+    model.tray.config_has_warnings = kind == "warnings"
+    if kind == "emoji" {
+        model.tray.text = "😀 1 │ [web]"
+        model.tray.items.push(ui_test_item("😀", true, false))
+        model.tray.items.push(ui_test_item("😀", true, true))
+        model.tray.workspaces[2].name = "😀"
+    }
+    model
+}
+
+test "only a label with an emoji changes its colour in the dark" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        defer UiProbe.set_current_appearance(UiKit.ns_appearance(), .None)
+        for style in UI_STYLES {
+            for kind in ["plain", "warnings", "emoji"] {
+                let model = ui_picture_model(kind)
+                let name = "${ui_style_name(style)}-$kind"
+                UiProbe.set_current_appearance(UiKit.ns_appearance(), .Some(ui_test_appearance(false)))
+                let light = ui_label_pixels(model, style, "$name-light")
+                UiProbe.set_current_appearance(UiKit.ns_appearance(), .Some(ui_test_appearance(true)))
+                let dark = ui_label_pixels(model, style, "$name-dark")
+                assert (light.data == dark.data) == (kind != "emoji")
+            }
+        }
+    }
+}
+
+test "the picture of a label goes away with its image" {
+    provide { UiTest, std.sys.Host } {
+        let _ = ui_app()
+        let handle = std.hot.box_new_shared<UiPicture>(UiPicture { row: [], height: 4.0, emoji: false })
+        let pool = Rt.pool_push()
+        let block = ui_make_block(UiKit.on_draw_label().raw(), UiKit.on_label_disposed().raw(), handle)
+        let image = UiKit.image_with_block(UiKit.ns_image(), UiSize { width: 10.0, height: 4.0 }, false, block)
+        UiKit.release_block(block)
+        for _ in 0..3 { let _ = ui_image_pixels(image, "empty") }
+        assert ui_picture_of(handle) is .Some(_)
+        Rt.pool_pop(pool)
+        assert ui_picture_of(handle) is .None
+    }
+}

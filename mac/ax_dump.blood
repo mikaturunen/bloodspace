@@ -1,0 +1,136 @@
+/// The dump for `debug-windows`. Same keys as AeroSpace, so its bug reports stay comparable.
+namespace mac
+
+pub shareable extern service AxDumps {
+    @objc_class("NSMutableDictionary") priv fn ns_dictionary() -> Class
+    @objc("dictionary") priv fn make_dictionary(c: Class) -> Obj
+    @objc("setObject:forKey:") priv fn put(d: Obj, value: Obj, key: Obj)
+    @objc_class("NSNull") priv fn ns_null() -> Class
+    @objc("null") priv fn null(c: Class) -> Obj
+    @objc_class("NSNumber") priv fn ns_number() -> Class
+    @objc("numberWithBool:") priv fn make_bool(c: Class, on: bool) -> Obj
+    @objc("isEqual:") priv fn is_equal(a: Obj, b: Obj) -> bool
+    @objc("description") priv fn description(o: Obj) -> Obj
+    @objc_class("NSJSONSerialization") priv fn ns_json() -> Class
+    @objc("dataWithJSONObject:options:error:") priv fn json_data(c: Class, o: Obj, options: u64, error: u64) -> Option<Obj>
+}
+
+@derive(Copy, Eq, Show)
+priv enum DumpKind { Button, Window, App }
+
+/// Too verbose, endless or localized.
+priv const DUMP_NEVER: [str; 5] = [
+    "AXChildren", "AXChildrenInNavigationOrder", "AXFocusableAncestor", "AXHelp", "AXRoleDescription",
+]
+priv const DUMP_NOT_BUTTON: [str; 5] = ["AXFrame", "AXEdited", "AXFocused", "AXPosition", "AXSize"]
+priv const DUMP_NOT_APP: [str; 3] = [ENHANCED_UI, "AXPreferredLanguage", "AXHidden"]
+
+priv fn has_name(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+priv fn dump_ignores(name: str, kind: DumpKind) -> bool {
+    has_name(DUMP_NEVER, name) || (kind == .Button && has_name(DUMP_NOT_BUTTON, name))
+        || (kind == .App && has_name(DUMP_NOT_APP, name))
+}
+
+/// From -25200 downwards.
+priv const AX_ERROR_NAMES: [str; 15] = [
+    "failure", "illegalArgument", "invalidUIElement", "invalidUIElementObserver", "cannotComplete", "attributeUnsupported",
+    "actionUnsupported", "notificationUnsupported", "notImplemented", "notificationAlreadyRegistered",
+    "notificationNotRegistered", "apiDisabled", "noValue", "parameterizedAttributeUnsupported", "notEnoughPrecision",
+]
+
+priv fn ax_error_name(error: i32) -> str {
+    if error == 0 { return "success" }
+    let i = AX_FAILURE.to_i64() - error.to_i64()
+    if i >= 0 && i < 15 { AX_ERROR_NAMES[i.to_u64()].clone() } else { "$error" }
+}
+
+priv fn quoted(a: wm.Attr<str>) -> str { if a is .Present(s) { "\"$s\"" } else { "nil" } }
+
+priv fn describe_window(id: u32, about: [wm.Attr<Obj>]) -> str needs { AxApi, Rt, Foundation } {
+    let title = quoted(attr_text(about[0]))
+    let role = quoted(attr_text(about[1]))
+    let subrole = quoted(attr_text(about[2]))
+    "AXUIElement(windowId_native=$id, title=$title, role=$role, subrole=$subrole)"
+}
+
+/// An object that `NSJSONSerialization` can write.
+priv fn dump_value(value: Obj, depth: u64, job: Running) -> Obj needs { AxApi, AxDumps, Rt, Foundation } {
+    if is_a(value, c"NSArray") { return array([dump_value(v, depth, job) for v in elements(value)]) }
+    // Booleans become 0 and 1, as in AeroSpace's dumps, and a fraction becomes text. So there is never a number
+    // that JSON doesn't have, at which macOS would throw.
+    if as_int(value) is .Some(n) && AxDumps.is_equal(number(n), value) { return number(n) }
+    if is_element(value) {
+        if attr_text(ax_get(value, "AXRole")) == .Present("AXButton") { return dump_element(value, .Button, depth, job) }
+        if window_id_of(value) is .Present(id) {
+            return text(describe_window(id, ax_get_many(value, ["AXTitle", "AXRole", "AXSubrole"], 0)))
+        }
+    }
+    text(clean_text(AxDumps.description(value)))
+}
+
+priv struct DumpNotes { writable: Vec<str> = [], failed: Vec<str> = [], ignored: Vec<str> = [] }
+
+priv fn put_list(into: Obj, key: str, names: Vec<str>) needs { AxDumps, Rt } {
+    if names.len() > 0 { AxDumps.put(into, text(std.text.join(names, ", ")), text(key)) }
+}
+
+priv fn dump_attribute(into: Obj, e: Obj, name: Obj, mut notes: DumpNotes, depth: u64, job: Running)
+    needs { AxApi, AxDumps, Rt, Foundation } {
+    let key = clean_text(name)
+    let raw: Option<Obj> = .None
+    let error = AxApi.copy_value(e, name, mut raw)
+    if error != 0 { notes.failed.push("get.$key(${ax_error_name(error)})") }
+    let value = match taken(raw) {
+        .Some(v) => dump_value(v, depth + 1, job),
+        .None => AxDumps.null(AxDumps.ns_null()),
+    }
+    AxDumps.put(into, value, text(key))
+    let settable: u8 = 0
+    let refused = AxApi.is_settable(e, name, mut settable)
+    if refused != 0 { notes.failed.push("isWritable.$key(${ax_error_name(refused)})") }
+    if settable != 0 { notes.writable.push(key) }
+}
+
+priv fn dump_element(e: Obj, kind: DumpKind, depth: u64, job: Running) -> Obj needs { AxApi, AxDumps, Rt, Foundation } {
+    let result = AxDumps.make_dictionary(AxDumps.ns_dictionary())
+    if depth > 5 {
+        for key in ["dumpAxRecursive infinite recursion", "Aero.synthetic"] {
+            AxDumps.put(result, AxDumps.make_bool(AxDumps.ns_number(), true), text(key))
+        }
+        return result
+    }
+    let notes = DumpNotes {}
+    let raw: Option<Obj> = .None
+    let error = AxApi.copy_names(e, mut raw)
+    if error != 0 { notes.failed.push("AXUIElementCopyAttributeNames(${ax_error_name(error)})") }
+    let names = if taken(raw) is .Some(list) { elements(list) } else { [] }
+    for name in names {
+        if job.cancelled() { break }
+        if dump_ignores(clean_text(name), kind) {
+            notes.ignored.push(clean_text(name))
+        } else {
+            dump_attribute(result, e, name, mut notes, depth, job)
+        }
+    }
+    put_list(result, "Aero.AxWritable", notes.writable)
+    put_list(result, "Aero.AxFailed", notes.failed)
+    put_list(result, "Aero.AxIgnored", notes.ignored)
+    result
+}
+
+priv const SORTED_KEYS: u64 = 2
+priv const PLAIN_SLASHES: u64 = 8
+
+priv fn json_of(o: Obj) -> str needs { AxApi, AxDumps, Rt } {
+    let data = AxDumps.json_data(AxDumps.ns_json(), o, SORTED_KEYS | PLAIN_SLASHES, 0) ?? { return "{}" }
+    let written = AxApi.init_with_data(Rt.alloc(AxApi.ns_string()), data, UTF8) ?? { return "{}" }
+    to_str(AxApi.autorelease(written))
+}
+
+priv fn ax_dump(e: Obj, kind: DumpKind, job: Running) -> str needs { AxApi, AxDumps, Rt, Foundation } {
+    json_of(dump_element(e, kind, 0, job))
+}

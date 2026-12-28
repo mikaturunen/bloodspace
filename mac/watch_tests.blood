@@ -1,0 +1,76 @@
+namespace mac
+
+priv const MS: u64 = 1_000_000
+
+// test_watch_file
+test "a changed file is reported once it is quiet, also if it is replaced or deleted" {
+    provide { std.sys.Host, WatchCalls, Threads } {
+        let dir = std.r#test.TempDir.with_prefix("bloodspace")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = dir.join("config.toml")?
+        let other = dir.join("new.toml")?
+        let h = Hub.new()
+        defer Hub.release(move h)
+        let w = start_file_watch(h)
+        defer stop_file_watch(move w)
+        std.sys.write_text(file, "a")?
+        watch_path(w, .Some(file.clone()))
+        assert h.next(.Some(50)) == .None
+        let start = std.sys.Clock.now()
+        for _ in 0..5 {
+            std.sys.write_text(file, "b")?
+            assert h.next(.Some(50)) == .None
+        }
+        assert h.next(.Some(2000)) == .Some(.FileChanged)
+        // 200 ms after the last write, not the first
+        assert std.sys.Clock.now() - start >= 380 * MS
+        assert h.next(.Some(300)) == .None
+        for _ in 0..3 {
+            std.sys.write_text(other, "c")?
+            std.sys.Fs.rename(other, file)?
+            assert h.next(.Some(2000)) == .Some(.FileChanged)
+            assert h.next(.Some(250)) == .None
+        }
+        std.sys.write_text(file, "d")?
+        assert h.next(.Some(2000)) == .Some(.FileChanged)
+        std.sys.Fs.remove(file)?
+        assert h.next(.Some(2000)) == .Some(.FileChanged)
+        assert h.next(.Some(300)) == .None
+        std.sys.write_text(file, "e")?
+        assert h.next(.Some(2000)) == .Some(.FileChanged)
+        assert h.next(.Some(300)) == .None
+        watch_path(w, .None)
+        assert h.next(.Some(20)) == .None
+        std.sys.write_text(file, "f")?
+        assert h.next(.Some(400)) == .None
+    }
+}
+
+test "a new path cancels a change of the old one that wasn't reported yet" {
+    provide { std.sys.Host, WatchCalls, Threads } {
+        let dir = std.r#test.TempDir.with_prefix("bloodspace")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let one = dir.join("one")?
+        let two = dir.join("two")?
+        for f in [one.clone(), two.clone()] { std.sys.write_text(f, "a")? }
+        let h = Hub.new()
+        defer Hub.release(move h)
+        let w = start_file_watch(h)
+        defer stop_file_watch(move w)
+        watch_path(w, .Some(one.clone()))
+        assert h.next(.Some(50)) == .None
+        std.sys.write_text(one, "b")?
+        assert h.next(.Some(50)) == .None
+        watch_path(w, .Some(two.clone()))
+        assert h.next(.Some(400)) == .None
+        std.sys.write_text(two, "b")?
+        assert h.next(.Some(2000)) == .Some(.FileChanged)
+    }
+}
+
+test "the next deadline is the earlier one" {
+    assert next_deadline(Watched {}) == .None
+    assert next_deadline(Watched { retry_at: .Some(5) }) == .Some(5)
+    assert next_deadline(Watched { notify_at: .Some(7) }) == .Some(7)
+    assert next_deadline(Watched { notify_at: .Some(7), retry_at: .Some(5) }) == .Some(5)
+}

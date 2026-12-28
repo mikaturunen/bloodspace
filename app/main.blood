@@ -1,0 +1,79 @@
+/// Bloodspace.app: the server on the real macOS, and its watchdog, which is the same program.
+namespace app
+
+/// Everything of macOS that the app and its watchdog use.
+bundle MacCalls = {
+    mac.HostFfi, mac.SystemFfi, mac.UiKit, mac.Foundation, mac.Loops, mac.AxApi, mac.AxObservers,
+    mac.WindowServer, mac.RestorerEntry
+}
+
+extern service Core {
+    @c_symbol("bs_core") fn on_core() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, MacCalls, Core } {
+        // A client that hangs up must not end the app.
+        mac.do_nothing_on(mac.SIGPIPE)
+        if mac.watchdog_args(std.os.args()) is .Some(args) {
+            provide { mac.CrashReport.Live, mac.AppThreads.Holding, mac.Restorer.Live() } {
+                return mac.run_watchdog(args)
+            }
+        }
+        let hub = mac.Hub.new()
+        let outbox = mac.Outbox.new()
+        mac.run_host(hub, outbox, Core.on_core(), { => mac.ui_main_menu() }, mac.QUIT_LIMIT_S)
+        mac.Hub.release(move hub)
+        mac.Outbox.release(move outbox)
+    }
+    common.EXIT_FAIL.to_u8()
+}
+
+@export("bs_core")
+fn on_core(handle: u64) -> u64 {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacCalls } {
+        if mac.CoreStart.take(handle) is .Some(start) {
+            // Before the watchdog replaces it.
+            let stderr = mac.save_stderr()
+            let setup = mac.watchdog_setup(common.socket_path_from_env(), stderr)
+            let status = provide {
+                mac.ChildStderr.Saved(stderr), mac.System.Live(start.hub.share(), start.outbox.share())
+                mac.Ax.Live(start.hub.share(), start.outbox.share()), mac.Ui.Live(start.hub.share())
+                mac.Live(start.hub.share(), start.outbox.share())
+                AppHost(program_and_args(), move setup, start.outbox.share())
+            } { server.run() }
+            mac.CoreStart.finish(move start, status)
+        }
+    }
+    0
+}
+
+priv fn program_and_args() -> Vec<str> needs { std.sys.Env } {
+    let program = match std.sys.Env.arg0_bytes() { .Some(b) => std.text.from_utf8_lossy(b), .None => "" }
+    let all: Vec<str> = [program]
+    all.append_move(std.os.args())
+    all
+}
+
+layer AppHost(move args: Vec<str>, move setup: mac.WatchdogSetup, move outbox: mac.Outbox): server.Host
+    needs {
+        mac.CrashSys, mac.LinkSys, mac.System, mac.Threads, mac.Ui, std.sys.Clock, std.sys.Fs
+        std.sys.Process, std.sys.Stdio
+    } {
+    defer mac.Outbox.release(move outbox)
+
+    fn args() -> Vec<str> { args.clone() }
+    fn wait_for_accessibility() -> bool {
+        if !mac.Ui.wait_for_accessibility() { return false }
+        // Without window management there is nothing to bring back.
+        if !is_read_only(args) { mac.start_watchdog(outbox, setup) }
+        mac.System.start()
+        true
+    }
+    fn is_running(bundle_id: str) -> bool { mac.Ui.is_running(bundle_id) }
+    fn show_error(text: str) { mac.Ui.show_error(text) }
+}
+
+priv fn is_read_only(args: Vec<str>) -> bool {
+    (try server.parse_args(args[0], args.view_of()[1..])) is .Ok(parsed) && parsed.read_only
+}

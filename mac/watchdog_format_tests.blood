@@ -1,0 +1,101 @@
+namespace mac
+
+priv fn draw_text(mut d: std.Tape) -> str {
+    let parts = ["", "a", "ä€", "\n", "\u{0}", "/tmp/x y", "{\"a\": 1}"]
+    let out = ""
+    for _ in 0..d.pick(6) { out.push(parts[d.pick(parts.len())]) }
+    out
+}
+
+priv fn draw_number(mut d: std.Tape) -> f64 { (d.pick(80_000).to_i64() - 40_000).to_f64() / 8.0 }
+
+priv fn draw_rect(mut d: std.Tape) -> common.Rect {
+    common.Rect { x: draw_number(mut d), y: draw_number(mut d), width: draw_number(mut d), height: draw_number(mut d) }
+}
+
+priv fn draw_note(mut d: std.Tape) -> Note {
+    let at = wm.NativeWindow { pid: d.pick(100_000).to_i32(), id: d.draw<u32>() }
+    match d.pick(6) {
+        0 => .Found(Home { at, size: common.Size { width: draw_number(mut d), height: draw_number(mut d) } }),
+        1 => .Gone(at),
+        2 => {
+            let areas: Vec<Area> = []
+            for _ in 0..d.pick(4) { areas.push(Area { screen: draw_rect(mut d), usable: draw_rect(mut d) }) }
+            .Areas(areas)
+        }
+        3 => .CrashFile { path: draw_text(mut d), text: draw_text(mut d) },
+        4 => .Restore,
+        _ => .Clean,
+    }
+}
+
+/// Feeds `bytes` in pieces and returns all complete notes.
+priv fn read_pieces(bytes: [u8], mut d: std.Tape) -> Vec<Note> fails { BadMessage } {
+    let input = std.bytes.Bytes.new()
+    let notes: Vec<Note> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + 1 + d.pick(40), bytes.len())
+        input.push_bytes(bytes[at..end])
+        at = end
+        while read_note(mut input)? is .Some(note) { notes.push(note) }
+    }
+    notes
+}
+
+test "any notes arrive in order, however the pipe cuts them" {
+    verify.property(seed: 61, trials: 300) { mut d =>
+        let sent: Vec<Note> = []
+        for _ in 0..d.pick(8) { sent.push(draw_note(mut d)) }
+        let bytes = std.bytes.Bytes.new()
+        for n in sent { write_note(n, mut bytes) }
+        (try read_pieces(bytes, mut d)) is .Ok(got) && got == sent
+    }
+}
+
+test "of a message that was cut off, nothing arrives" {
+    verify.property(seed: 62, trials: 300) { mut d =>
+        let first = draw_note(mut d)
+        let bytes = std.bytes.Bytes.new()
+        write_note(first, mut bytes)
+        let whole = bytes.len()
+        write_note(draw_note(mut d), mut bytes)
+        let cut = whole + d.pick(bytes.len() - whole)
+        (try read_pieces(bytes.view_of()[..cut], mut d)) is .Ok(got) && got == [first]
+    }
+}
+
+test "nonsense is refused or ignored, and never traps" {
+    verify.property(seed: 63, trials: 1000) { mut d =>
+        let bytes = std.bytes.Bytes.new()
+        if d.pick(2) == 0 { bytes.push_u32_le(d.pick(40).to_u32()) }
+        for _ in 0..d.pick(60) { bytes.push_byte(d.pick(256).to_u8()) }
+        let _ = (try read_pieces(bytes, mut d)).is_ok()
+        true
+    }
+}
+
+priv fn refused(bytes: Vec<u8>) -> bool {
+    let input = std.bytes.Bytes.from_vec(bytes.clone())
+    (try read_note(mut input)) is .Err(_)
+}
+
+test "messages that are too large, too long or unknown are refused" {
+    assert refused([255, 255, 255, 255])
+    assert refused([1, 0, 0, 1])
+    assert refused([0, 0, 0, 0])
+    assert refused([1, 0, 0, 0, 99])
+    // A message with a byte too many.
+    let bytes = std.bytes.Bytes.new()
+    write_note(.Clean, mut bytes)
+    let longer: Vec<u8> = bytes.into_vec()
+    longer[0] += 1
+    longer.push(0)
+    assert refused(longer)
+}
+
+test "a crash file that is too large is left out" {
+    let bytes = std.bytes.Bytes.new()
+    write_note(.CrashFile { path: "a", text: std.text.repeat("x", 17 << 20) }, mut bytes)
+    assert bytes.len() == 0
+}

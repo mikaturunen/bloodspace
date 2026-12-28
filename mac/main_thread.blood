@@ -1,0 +1,25 @@
+/// Work for the main thread. Most of AppKit and Carbon may only be used there.
+///
+/// The main thread never waits for the core. So the core may wait for the main thread.
+namespace mac
+
+pub shareable extern service MainThread {
+    priv fn is_main() -> i32 = "pthread_main_np"
+    @objc("performSelectorOnMainThread:withObject:waitUntilDone:")
+    priv fn perform(o: Obj, method: Sel, argument: Option<Obj>, wait: bool)
+}
+
+pub fn is_main_thread() -> bool needs { MainThread } { MainThread.is_main() != 0 }
+
+/// Calls the method `method` of `o` on the main thread, in the order of these calls and also while a
+/// menu or an alert is open or the app is about to quit. `o` usually has a class from `define_class`, so
+/// that the method finds its state with `handle_of`. macOS keeps `o` until then. The main dispatch queue
+/// won't do: it stands still while an alert is open.
+pub fn on_main(o: Obj, method: str) needs { Rt, MainThread } {
+    MainThread.perform(o, sel(method), .None, false)
+}
+
+/// The same, and waits until the method has returned.
+pub fn on_main_and_wait(o: Obj, method: str) needs { Rt, MainThread } {
+    MainThread.perform(o, sel(method), .None, true)
+}

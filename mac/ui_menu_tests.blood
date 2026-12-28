@@ -1,0 +1,198 @@
+namespace mac
+
+/// One line per item: state, title, shortcut, and "(text)" if it can't be clicked.
+priv fn ui_describe(item: Obj) -> str needs { UiTest } {
+    if UiProbe.is_separator(item) { return "---" }
+    let line = if UiProbe.state(item) == 1 { "* " } else { "" }
+    line.push(to_str(UiKit.title(item)))
+    let key = to_str(UiProbe.key_equivalent(item))
+    if key != "" {
+        assert UiProbe.key_modifiers(item) == UI_COMMAND
+        line.push(" [$key]")
+    }
+    if !UiProbe.is_enabled(item) { line.push(" (text)") }
+    line
+}
+
+priv fn ui_describe_menu(menu: Obj) -> Vec<str> needs { UiTest } {
+    [ui_describe(item) for item in elements(UiProbe.item_array(menu))]
+}
+
+priv fn ui_menu_for(ui: UiParts, model: UiModel) -> Obj needs { UiTest } {
+    ui_test_set_model(ui, model)
+    let menu = ui_new_menu("")
+    ui_fill_menu(ui, menu)
+    menu
+}
+
+priv fn ui_lines_for(ui: UiParts, model: UiModel) -> Vec<str> needs { UiTest } {
+    ui_describe_menu(ui_menu_for(ui, model))
+}
+
+/// Clicks on the first item whose title begins with `prefix`.
+priv fn ui_click(menu: Obj, prefix: str) needs { UiTest } {
+    let clicked = false
+    for item in elements(UiProbe.item_array(menu)) {
+        if clicked || !to_str(UiKit.title(item)).starts_with(prefix) { continue }
+        assert UiProbe.is_enabled(item)
+        if UiProbe.action(item) is .Some(action) {
+            clicked = UiProbe.send_action(ui_app(), action, UiProbe.target(item), item)
+        }
+    }
+    assert clicked
+}
+
+priv fn ui_all_of(parts: [Vec<str>]) -> Vec<str> {
+    let all: Vec<str> = []
+    for part in parts {
+        for line in part { all.push(line.clone()) }
+    }
+    all
+}
+
+test "menu structure" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        let head: Vec<str> = ["Bloodspace v0.0.0-SNAPSHOT SNAPSHO (text)", "Copy to clipboard [c]", "---"]
+        let warnings: Vec<str> = ["Config contains warnings...", "---"]
+        let workspaces: Vec<str> = [
+            "Workspaces: (text)", "* 1 - Safari, \"Quoted\\App\"", "web - Firefox", "3 - Mail", "4", "---",
+        ]
+        let settings = "Experimental UI Settings (No stability guarantees)"
+        let open = "Open config in '${ui_config_editor()}' [,]"
+        let quit = "Quit Bloodspace [q]"
+        let tail: Vec<str> = ["Disable [e]", settings.clone(), open.clone(), "Reload config [r]", quit.clone()]
+        let model = ui_test_model()
+        assert ui_lines_for(ui, model) == ui_all_of([head.clone(), warnings, workspaces.clone(), tail.clone()])
+
+        model.tray.config_has_warnings = false
+        model.accessibility_lost = true
+        let lost: Vec<str> = [
+            "Bloodspace lost macOS accessibility permission, likely due to an update. Restart...", "---",
+        ]
+        assert ui_lines_for(ui, model) == ui_all_of([head.clone(), lost, workspaces, tail])
+
+        model.accessibility_lost = false
+        model.tray.config_has_warnings = true
+        model.tray.enabled = false
+        let disabled: Vec<str> = ["Enable [e]", settings, open, quit.clone()]
+        assert ui_lines_for(ui, model) == ui_all_of([head.clone(), disabled])
+
+        model.granted = false
+        let waiting: Vec<str> = ["Bloodspace needs macOS permission to move windows", "---", quit]
+        assert ui_lines_for(ui, model) == ui_all_of([head, waiting])
+    }
+}
+
+/// Refuses to quit, and counts the attempts.
+@export("bl_test_ui_should_quit")
+fn ui_should_quit(this: Obj, _cmd: Sel, _app: Option<Obj>) -> u64 {
+    provide { Rt } { let _ = std.hot.try_with_box_mut<u64, ()>(handle_of(this), { mut n => n += 1 }) }
+    0
+}
+
+test "menu events" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        let quits = std.hot.box_new<u64>(0)
+        let should_quit = Method { sel: c"applicationShouldTerminate:", imp: UiProbe.on_should_quit().raw(), types: c"Q@:@" }
+        let delegate = Rt.make(ui_define(c"NSObject", c"BSTestQuitDelegate", [should_quit]))
+        set_handle(delegate, quits)
+        UiProbe.set_app_delegate(ui_app(), .Some(delegate))
+        defer UiProbe.set_app_delegate(ui_app(), .None)
+
+        let menu = ui_menu_for(ui, ui_test_model())
+        for title in ["web", "Disable", "Reload config", "Config contains warnings", "Open config in"] { ui_click(menu, title) }
+        assert ui_test_events(ui) == [
+            .Menu(.FocusWorkspace("web")), .Menu(.ToggleEnabled), .Menu(.ReloadConfig { warnings_as_errors: false }),
+            .Menu(.ReloadConfig { warnings_as_errors: true }), .Menu(.OpenConfig),
+        ]
+        ui_click(menu, "Quit")
+        assert std.hot.with_box<u64, u64>(quits, { n => n }) == 1
+        // Outside of an app bundle this only quits.
+        ui_click(ui_menu_for(ui, UiModel { accessibility_lost: true, ..ui_test_model() }), "Bloodspace lost")
+        assert std.hot.with_box<u64, u64>(quits, { n => n }) == 2
+        assert ui_test_events(ui) == []
+    }
+}
+
+priv fn ui_styles_in(menu: Obj) -> Obj needs { UiTest } {
+    for item in elements(UiProbe.item_array(menu)) {
+        if UiProbe.submenu(item) is .Some(styles) { return styles }
+    }
+    ui_new_menu("")
+}
+
+test "style menu" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        let model = ui_test_model()
+        assert ui_describe_menu(ui_styles_in(ui_menu_for(ui, model))) == [
+            "Menu bar style (macOS 14 or later): (text)", "*  -  Monospaced font", " -  System font", " -  Square images",
+            " -  i3 style grouped", " -  i3 style ordered",
+        ]
+        ui_click(ui_styles_in(ui_menu_for(ui, model)), " -  i3 style ordered")
+        assert ui_current_style(ui) == .I3Ordered
+        let styles = ui_styles_in(ui_menu_for(ui, model))
+        assert ui_describe_menu(styles)[5] == "*  -  i3 style ordered"
+        for item in elements(UiProbe.item_array(styles))[1..] { assert UiProbe.image(item) is .Some(_) }
+        let defaults = ui_objects(ui).defaults
+        assert as_str(lookup(defaults, text("displayStyle")) ?? text("")) == .Some("i3Ordered")
+        UiKit.set_value(defaults, text("no such style"), text("displayStyle"))
+        assert ui_current_style(ui) == .MonospacedText
+        UiKit.set_value(defaults, number(3), text("displayStyle"))
+        assert ui_current_style(ui) == .MonospacedText
+        assert ui_test_events(ui) == []
+    }
+}
+
+test "a click asks for the permission prompt again" {
+    provide { UiTest, std.sys.Host } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        ui_click(ui_menu_for(ui, UiModel {}), "Bloodspace needs macOS permission")
+        assert ui_prompt_requested(ui)
+        assert ui_test_events(ui) == []
+    }
+}
+
+test "main menu" {
+    provide { UiTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        let menus = [UiProbe.submenu(item) ?? item for item in elements(UiProbe.item_array(ui_main_menu()))]
+        assert [to_str(UiKit.title(m)) for m in menus] == ["", "Edit", "Window"]
+        assert ui_all_of([ui_describe_menu(m) for m in menus]) == [
+            "Quit Bloodspace [q]", "Copy [c]", "Select All [a]", "Close [w]",
+        ]
+    }
+}
+
+test "the picture shows that Bloodspace waits or is disabled" {
+    provide { UiTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let _ = ui_app()
+        let name_of = [
+            to_str(UiProbe.description(i) ?? text("symbol")) for i in [
+                ui_status_image(UiModel { granted: false, ..ui_test_model() }, .SystemText) ?? text("")
+                ui_status_image(UiModel { granted: true, tray: wm.Tray { text: "x", enabled: false } }, .SystemText) ?? text("")
+                ui_status_image(ui_test_model(), .SystemText) ?? text("")
+            ]
+        ]
+        assert name_of[2] == ui_test_model().tray.text
+        assert name_of[0] != name_of[2] && name_of[1] != "x" && name_of[0] != name_of[1]
+    }
+}

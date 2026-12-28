@@ -93,11 +93,11 @@ run 1 "compiler is missing" env HOME="$tmp/home" "$repo/tools/build-app.sh" --ou
 run 1 "xcode-select --install" env DEVELOPER_DIR=/nonexistent "$repo/tools/build-app.sh" --out "$tmp/b"
 # Test code that the app reaches. The rest of the program stays as it is.
 sed -i '' 's/^        let hub = /        provide { wm.FakeMac() } { if wm.FakeCtl.crash_file() is .Some(_) { return 1 } }\
-&/' "$repo/app_native/main.blood"
-grep -q FakeMac "$repo/app_native/main.blood" || fail "the test code wasn't planted"
+&/' "$repo/app/main.blood"
+grep -q FakeMac "$repo/app/main.blood" || fail "the test code wasn't planted"
 run 1 "test code would get into the app" build --out "$tmp/b"
 grep -q '^FakeState$' "$tmp/out" || fail "the build doesn't name the test code"
-git -C "$repo" checkout -q app_native
+git -C "$repo" checkout -q app
 sed -i '' 's/<string>15.0</<string>14.0</' "$repo/app/Info.plist"
 run 1 "isn't built for macOS 14.0" build --out "$tmp/b"
 git -C "$repo" checkout -q app

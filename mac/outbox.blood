@@ -1,0 +1,134 @@
+/// What the watchdog has to know to bring the windows back if the app dies.
+namespace mac
+
+/// A window as it was when it was found.
+@derive(Copy, Eq, Show)
+pub struct Home { pub at: wm.NativeWindow, pub size: common.Size }
+
+/// A screen, and the part of it without the menu bar and the Dock.
+@derive(Copy, Eq, Show)
+pub struct Area { pub screen: common.Rect, pub usable: common.Rect }
+
+@derive(Eq, Show)
+pub enum Note {
+    Found(Home)
+    Gone(wm.NativeWindow)
+    /// Replaces the last ones.
+    Areas(Vec<Area>)
+    /// To write after a crash. Replaces the last one.
+    CrashFile { path: str, text: str }
+    /// Put the windows back, but this is no crash.
+    Restore
+    /// The app ends on purpose, and its windows are where they belong.
+    Clean
+}
+
+/// Any thread posts, and only the thread that writes to the watchdog takes.
+pub struct Outbox { priv state: Shared<Mutex<OutboxState>>, priv wakes: Shared<std.sync.Semaphore>, priv empties: Shared<std.sync.Semaphore> }
+
+priv struct OutboxState {
+    notes: Vec<Note> = []
+    /// Somebody writes the notes to a watchdog.
+    has_writer: bool = false
+    /// The writer has taken notes that it hasn't written yet.
+    writing: bool = false
+    /// There will never be a watchdog again.
+    closed: bool = false
+    ended: Option<i32> = .None
+}
+
+pub fn Outbox.new() -> Outbox {
+    Outbox {
+        state: Shared.new_mutex<OutboxState>(OutboxState {})
+        wakes: Shared.new(std.sync.Semaphore.new(0))
+        empties: Shared.new(std.sync.Semaphore.new(0))
+    }
+}
+
+pub fn Outbox.share(o: Outbox) -> Outbox {
+    Outbox { state: o.state.share(), wakes: o.wakes.share(), empties: o.empties.share() }
+}
+
+pub fn Outbox.release(move o: Outbox) {
+    let Outbox { state, wakes, empties } = o
+    Shared.release_mutex(move state)
+    Shared.release(move wakes)
+    Shared.release(move empties)
+}
+
+/// Never waits for the watchdog. Of waiting `Areas` and `CrashFile` only the last stays.
+pub fn Outbox.post(o: Outbox, note: Note) {
+    o.state.with_mutex { mut s =>
+        if s.closed { return }
+        if note is .Areas(_) { s.notes.retain { n => !(n is .Areas(_)) } }
+        if note is .CrashFile { .. } { s.notes.retain { n => !(n is .CrashFile { .. }) } }
+        s.notes.push(note.clone())
+    }
+    o.wakes.with { w => w.release(1) }
+}
+
+/// For the writer: from now on `flush` waits for it. False if the outbox is closed.
+pub fn Outbox.start_writing(o: Outbox) -> bool {
+    o.state.with_mutex { mut s =>
+        s.has_writer = !s.closed
+        s.has_writer
+    }
+}
+
+/// Waits for notes and takes all of them, in order.
+pub fn Outbox.take(o: Outbox) -> Vec<Note> { o.take_for(NO_WATCHDOG) ?? [] }
+
+priv const NO_WATCHDOG: i32 = 0
+
+/// Like `take`, for the writer. The notes of the call before count as written now. `.None` once the watchdog
+/// with the process id `watchdog` has ended.
+pub fn Outbox.take_for(o: Outbox, watchdog: i32) -> Option<Vec<Note>> {
+    o.written()
+    while true {
+        let all: Option<Vec<Note>> = o.state.with_mutex { mut s =>
+            if s.ended == .Some(watchdog) { return .None }
+            s.writing = s.notes.len() > 0
+            .Some(std.mem.replace(mut s.notes, []))
+        }
+        if !(all is .Some(notes) && notes.len() == 0) { return all }
+        o.wakes.with { w => w.acquire(1) }
+    }
+    .None
+}
+
+/// The watchdog has the notes that were taken.
+pub fn Outbox.written(o: Outbox) {
+    o.state.with_mutex { mut s => s.writing = false }
+    o.empties.with { e => e.release(1) }
+}
+
+/// Tells the writer that this watchdog has ended.
+pub fn Outbox.watchdog_ended(o: Outbox, pid: i32) {
+    o.state.with_mutex { mut s => s.ended = .Some(pid) }
+    o.wakes.with { w => w.release(1) }
+}
+
+/// Whether this watchdog is gone. Its process id can belong to another program then.
+pub fn Outbox.has_ended(o: Outbox, pid: i32) -> bool { o.state.with_mutex { mut s => s.ended == .Some(pid) } }
+
+/// There is no watchdog anymore, so nobody waits for one and further notes are dropped.
+pub fn Outbox.close(o: Outbox) {
+    o.state.with_mutex { mut s =>
+        s.closed = true
+        s.has_writer = false
+        s.notes = []
+    }
+    o.empties.with { e => e.release(1) }
+}
+
+/// Waits until the watchdog has every note so far, so that the process may end. True at once if there
+/// is no watchdog. False if it takes longer than `limit_ms`.
+pub fn Outbox.flush(o: Outbox, limit_ms: u64) -> bool needs { std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + limit_ms * 1_000_000
+    while o.state.with_mutex({ mut s => s.has_writer && (s.writing || s.notes.len() > 0) }) {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let _ = o.empties.with { e => e.acquire_timeout(1, std.time.nanos(deadline - now)) }
+    }
+    true
+}

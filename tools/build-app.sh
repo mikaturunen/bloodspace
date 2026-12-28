@@ -82,7 +82,7 @@ app=$stage/Bloodspace.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/bin" "$stage/completion"
 # With symbols, so that the report after a crash names functions, and for the check below.
 # This also writes a folder with debug information next to the program, which stays out of the app.
-build app_native.main --symbols -o "$tmp/Bloodspace"
+build app.main --symbols -o "$tmp/Bloodspace"
 cp "$tmp/Bloodspace" "$app/Contents/MacOS/Bloodspace"
 build login_item.main -o "$app/Contents/MacOS/remove-login-item"
 nm "$tmp/Bloodspace" 2>/dev/null >"$tmp/symbols"

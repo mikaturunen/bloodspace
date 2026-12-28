@@ -1,0 +1,140 @@
+/// The event queue: the only way from macOS to the core. Any thread posts, and only the core waits. So
+/// it also carries the few other things that one part has to tell another.
+namespace mac
+
+/// Shared by all threads. The core checks what it waits for again after every wake-up.
+pub struct Hub { priv state: Shared<Mutex<HubState>>, priv wakes: Shared<std.sync.Semaphore> }
+
+priv struct HubState {
+    /// In the order in which the core gets them.
+    events: Vec<wm.MacEvent> = []
+    keys: Vec<wm.Hotkey> = []
+    quitting: bool = false
+    ended_apps: Vec<i32> = []
+    permission_observer: Option<Obj> = .None
+}
+
+pub fn Hub.new() -> Hub {
+    Hub { state: Shared.new_mutex<HubState>(HubState {}), wakes: Shared.new(std.sync.Semaphore.new(0)) }
+}
+
+pub fn Hub.share(h: Hub) -> Hub { Hub { state: h.state.share(), wakes: h.wakes.share() } }
+
+pub fn Hub.release(move h: Hub) {
+    let Hub { state, wakes } = h
+    Shared.release_mutex(move state)
+    Shared.release(move wakes)
+}
+
+/// Wakes the core. Call it after changing what the core waits for.
+pub fn Hub.wake(h: Hub) { h.wakes.with { w => if w.available_permits() == 0 { w.release(1) } } }
+
+/// Sleeps until somebody wakes the core. False once the time `deadline` of `Clock.now` has passed.
+pub fn Hub.sleep(h: Hub, deadline: Option<u64>) -> bool needs { std.sys.Clock } {
+    let until = deadline ?? {
+        h.wakes.with { w => w.acquire(1) }
+        return true
+    }
+    let now = std.sys.Clock.now()
+    if now >= until { return false }
+    let left = std.time.nanos(until - now)
+    let _ = h.wakes.with { w => w.acquire_timeout(1, left) }
+    true
+}
+
+/// The order of the cases of `wm.MacEvent`.
+priv fn rank(e: wm.MacEvent) -> u8 {
+    match e {
+        .Quit => 0, .Request => 1, .KeyPressed(_) => 2, .Menu(_) => 3, .LeftMouseUp => 4, .MouseMoved => 5,
+        .WindowMoved(_) => 6, .WindowResized(_) => 7, .FileChanged => 8, .ScreensChanged => 9,
+        .AppActivated => 10, .AppHidden => 11, .Notification(_) => 12,
+    }
+}
+
+priv const LAST_URGENT: u8 = 3
+
+priv fn HubState.insert(mut s: HubState, e: wm.MacEvent) {
+    let each_one_counts = e is .Request | .KeyPressed(_) | .Menu(_)
+    if !each_one_counts { s.events.retain { x => x != e } }
+    let mine = rank(e)
+    let at = s.events.find_index({ x => rank(x) > mine }) ?? s.events.len()
+    let _ = (try s.events.insert(at, e.clone())).is_ok()
+}
+
+pub fn Hub.post(h: Hub, e: wm.MacEvent) {
+    h.state.with_mutex { mut s => s.insert(e) }
+    h.wake()
+}
+
+/// Whether an event waits that cancels a `Cancellable` read.
+pub fn Hub.urgent_waits(h: Hub) -> bool {
+    h.state.with_mutex { mut s => s.events.len() > 0 && rank(s.events[0]) <= LAST_URGENT }
+}
+
+pub fn Hub.next(h: Hub, timeout_ms: Option<u64>) -> Option<wm.MacEvent> needs { std.sys.Clock } {
+    let deadline: Option<u64> = match timeout_ms {
+        .Some(ms) => .Some(std.sys.Clock.now() + ms * 1_000_000),
+        .None => .None,
+    }
+    while true {
+        let first = h.state.with_mutex { mut s => s.events.try_remove(0) }
+        if first is .Some(_) || !h.sleep(deadline) { return first }
+    }
+    .None
+}
+
+/// Makes `keys` the current hotkeys. A press that still waits follows its key to the new index, and is
+/// dropped if the key isn't among them: the binding of the mode at that time counts.
+pub fn Hub.set_keys(h: Hub, keys: Vec<wm.Hotkey>) {
+    h.state.with_mutex { mut s =>
+        let events: Vec<wm.MacEvent> = []
+        for e in s.events {
+            if e is .KeyPressed(old) {
+                let key = s.keys.get_cloned(old) ?? { continue }
+                if keys.find_index({ k => k == key }) is .Some(i) { events.push(.KeyPressed(i)) }
+            } else {
+                events.push(e.clone())
+            }
+        }
+        s.events = events
+        s.keys = keys.clone()
+    }
+}
+
+pub fn Hub.keys(h: Hub) -> Vec<wm.Hotkey> { h.state.with_mutex { mut s => s.keys.clone() } }
+
+/// Ignores a key that isn't a hotkey anymore.
+pub fn Hub.key_pressed(h: Hub, key: wm.Hotkey) {
+    h.state.with_mutex { mut s =>
+        if s.keys.find_index({ k => k == key }) is .Some(i) { s.insert(.KeyPressed(i)) }
+    }
+    h.wake()
+}
+
+/// Ends every wait of the core, now and later, and posts `Quit`. A wait for anything but an event asks
+/// `is_quitting` after each `sleep`.
+pub fn Hub.quit(h: Hub) {
+    h.state.with_mutex { mut s =>
+        s.quitting = true
+        s.insert(.Quit)
+    }
+    h.wake()
+}
+
+pub fn Hub.is_quitting(h: Hub) -> bool { h.state.with_mutex { mut s => s.quitting } }
+
+/// Remembers that a process has ended, for `take_ended_apps`.
+pub fn Hub.app_ended(h: Hub, pid: i32) { h.state.with_mutex { mut s => s.ended_apps.push(pid) } }
+
+/// The processes that ended since the last call, so that their threads can end too.
+pub fn Hub.take_ended_apps(h: Hub) -> Vec<i32> {
+    h.state.with_mutex { mut s => std.mem.replace(mut s.ended_apps, []) }
+}
+
+/// `o` hears about `permission_lost` in its method `permissionLost:`. It must live as long as the app.
+pub fn Hub.observe_permission(h: Hub, o: Obj) { h.state.with_mutex { mut s => s.permission_observer = .Some(o) } }
+
+/// macOS refuses the accessibility API although the permission was granted.
+pub fn Hub.permission_lost(h: Hub) needs { Rt, MainThread } {
+    if h.state.with_mutex({ mut s => s.permission_observer }) is .Some(o) { on_main(o, "permissionLost:") }
+}

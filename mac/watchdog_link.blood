@@ -1,0 +1,255 @@
+/// The app's end of the watchdog: starts it, sends it what the `Outbox` gets, and starts another one if it dies.
+namespace mac
+
+priv const RESTARTS: u64 = 3
+
+@repr(C) @derive(Copy)
+priv struct PipeEnds { read: i32, write: i32 }
+
+pub shareable extern service LinkSys {
+    priv fn pipe(mut ends: PipeEnds) -> i32 = "pipe"
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn kill(pid: i32, signal: i32) -> i32 = "kill"
+    priv fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    priv fn environ_address() -> u64 = "_NSGetEnviron"
+    priv fn load(mut to: u64, from: u64, size: u64) -> u64 = "memcpy"
+    // Both opaque types are one pointer on macOS.
+    priv fn files_init(mut files: u64) -> i32 = "posix_spawn_file_actions_init"
+    priv fn files_destroy(mut files: u64) -> i32 = "posix_spawn_file_actions_destroy"
+    priv fn files_dup2(mut files: u64, from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    priv fn files_open(mut files: u64, fd: i32, path: std.ffi.CStr, flags: i32, mode: u16) -> i32 = "posix_spawn_file_actions_addopen"
+    priv fn attr_init(mut attr: u64) -> i32 = "posix_spawnattr_init"
+    priv fn attr_destroy(mut attr: u64) -> i32 = "posix_spawnattr_destroy"
+    priv fn attr_flags(mut attr: u64, flags: i16) -> i32 = "posix_spawnattr_setflags"
+    priv fn attr_mask(mut attr: u64, mut mask: u32) -> i32 = "posix_spawnattr_setsigmask"
+    priv fn attr_defaults(mut attr: u64, mut signals: u32) -> i32 = "posix_spawnattr_setsigdefault"
+    priv fn spawn(mut pid: i32, path: std.ffi.CStr, mut files: u64, mut attr: u64, @ptr args: [u64], env: u64) -> i32 = "posix_spawn"
+    @c_symbol("bs_watchdog_writer") priv fn on_writer() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("bs_watchdog_waiter") priv fn on_waiter() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+/// What the writer's thread owns. `log` is the file that has the app's stderr now.
+priv struct Link { outbox: Outbox, program: str, args: WatchdogArgs, original_stderr: i32, log: Option<i32> }
+
+/// A watchdog that runs, and the pipe to it.
+@derive(Copy)
+priv struct Watchdog { pid: i32, pipe: i32 }
+
+/// What `start_watchdog` needs to know. `original_stderr` comes from `save_stderr`.
+pub struct WatchdogSetup { pub lock_path: str, pub original_stderr: i32, pub temp_dir: str }
+
+/// The setup for the server on `socket`, which waits for this lock when it starts.
+pub fn watchdog_setup(socket: str, original_stderr: i32) -> WatchdogSetup needs { std.sys.Env } {
+    let temp_dir = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    WatchdogSetup { lock_path: "$socket.restoring", original_stderr, temp_dir }
+}
+
+/// Starts the watchdog and sends it everything from `outbox` from now on. Unless stderr is a terminal, it goes to a file
+/// from here on, and only the watchdog writes that to the original one.
+/// Call it once, and only after the user has granted the permission.
+pub fn start_watchdog(outbox: Outbox, setup: WatchdogSetup) needs {
+    CrashSys, LinkSys, Threads, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} {
+    let program = std.sys.Process.self_path() catch {
+        e => {
+            std.sys.Stdio.eprintln("Can't find this program for the watchdog: $e")
+            outbox.close()
+            return
+        }
+    }
+    let log = move_stderr_to_file(setup.temp_dir)
+    let args = WatchdogArgs { lock_path: setup.lock_path.clone(), has_log: log is .Some(_) }
+    let _ = outbox.start_writing()
+    let link = Link { outbox: outbox.share(), program, args, original_stderr: setup.original_stderr, log }
+    match move std.hot.try_box_new_shared<Link>(move link) {
+        .Ok(handle) => {
+            if !start_thread(LinkSys.on_writer(), handle) { give_up(std.hot.box_into_inner<Link>(handle)) }
+        }
+        .Err(back) => give_up(move back),
+    }
+}
+
+@export("bs_watchdog_writer")
+fn on_writer(handle: u64) -> u64 {
+    provide { CrashSys, LinkSys, Threads, std.sys.Host } {
+        let _ = Threads.set_name(c"watchdog writer")
+        if std.hot.try_box_into_inner<Link>(handle) is .Some(link) { write_to_watchdogs(move link) }
+    }
+    0
+}
+
+priv fn write_to_watchdogs(move link: Link) needs { CrashSys, LinkSys, Threads, std.sys.Fs, std.sys.Stdio } {
+    let known = Known {}
+    for _ in 0..=RESTARTS {
+        let watchdog = spawn_watchdog(link) ?? { break }
+        wait_for_end(link.outbox, watchdog.pid)
+        if send_notes(link.outbox, watchdog, mut known) {
+            release_link(move link)
+            return
+        }
+        // It may only have closed its pipe. Two of them would both move the windows.
+        if !link.outbox.has_ended(watchdog.pid) { let _ = LinkSys.kill(watchdog.pid, SIGKILL) }
+        let _ = LinkSys.close(watchdog.pipe)
+        std.sys.Stdio.eprintln("The watchdog has ended")
+    }
+    give_up(move link)
+}
+
+/// Without a watchdog, the app goes on.
+priv fn give_up(move link: Link) needs { CrashSys, std.sys.Fs, std.sys.Stdio } {
+    if link.log is .Some(file) { move_stderr_back(link.original_stderr, file) }
+    std.sys.Stdio.eprintln("Bloodspace runs without its watchdog. After a crash, windows would stay off screen")
+    link.outbox.close()
+    release_link(move link)
+}
+
+priv fn release_link(move link: Link) {
+    let Link { outbox, .. } = link
+    Outbox.release(move outbox)
+}
+
+/// First everything that another watchdog already knew, then every new note. True after the last note of the
+/// app. Then the pipe stays open, because its end tells the watchdog that the app has ended. False if the
+/// watchdog has ended.
+priv fn send_notes(outbox: Outbox, watchdog: Watchdog, mut known: Known) -> bool needs { CrashSys } {
+    let notes = known_notes(known)
+    while true {
+        let bytes = std.bytes.Bytes.new()
+        for n in notes { write_note(n, mut bytes) }
+        if !write_fd(watchdog.pipe, bytes) { return false }
+        if known.last is .Some(_) {
+            outbox.written()
+            return true
+        }
+        notes = outbox.take_for(watchdog.pid) ?? { return false }
+        for n in notes { learn(mut known, n) }
+    }
+    false
+}
+
+/// What a new watchdog has to be told.
+priv struct Known {
+    homes: Map<u32, Home> = Map.new()
+    areas: Option<Note> = .None
+    crash_file: Option<Note> = .None
+    /// `Restore` or `Clean`, after which the app ends.
+    last: Option<Note> = .None
+}
+
+fn learn(mut k: Known, note: Note) {
+    match note {
+        .Found(home) => k.homes.insert(home.at.id, home),
+        .Gone(w) => {
+            let _ = k.homes.remove(w.id)
+        }
+        .Areas(_) => { k.areas = .Some(note.clone()) }
+        .CrashFile { .. } => { k.crash_file = .Some(note.clone()) }
+        .Restore | .Clean => { if k.last is .None { k.last = .Some(note.clone()) } }
+    }
+}
+
+fn known_notes(k: Known) -> Vec<Note> {
+    let all: Vec<Note> = [Note.Found(home) for home in k.homes.values()]
+    for one in [k.areas.clone(), k.crash_file.clone(), k.last.clone()] {
+        if one is .Some(note) { all.push(note.clone()) }
+    }
+    all
+}
+
+// ---- The process ----
+
+priv const OPEN_TO_WRITE: i32 = 1
+/// SETSIGDEF, SETSIGMASK, SETSID and CLOEXEC_DEFAULT: a session of its own, and no file of the app but those below.
+priv const WATCHDOG_SPAWN_FLAGS: i16 = 0x4 | 0x8 | 0x400 | 0x4000
+
+priv fn spawn_watchdog(link: Link) -> Option<Watchdog> needs { CrashSys, LinkSys, std.sys.Stdio } {
+    let (input, output) = private_pipe() ?? {
+        std.sys.Stdio.eprintln("Can't open a pipe to the watchdog")
+        return .None
+    }
+    let pid: i32 = 0
+    let error = spawn_with_files(link, input, mut pid)
+    let _ = LinkSys.close(input)
+    if error == 0 { return .Some(Watchdog { pid, pipe: output }) }
+    let _ = LinkSys.close(output)
+    std.sys.Stdio.eprintln("Can't start the watchdog: error $error")
+    .None
+}
+
+/// Its ends to read and to write, both closed in started programs.
+priv fn private_pipe() -> Option<(i32, i32)> needs { CrashSys, LinkSys } {
+    let ends = PipeEnds { read: -1, write: -1 }
+    if LinkSys.pipe(mut ends) != 0 { return .None }
+    let input = private_fd(ends.read) ?? -1
+    let output = private_fd(ends.write) ?? -1
+    let _ = LinkSys.close(ends.read)
+    let _ = LinkSys.close(ends.write)
+    if input >= 0 && output >= 0 { return .Some((input, output)) }
+    for fd in [input, output] {
+        if fd >= 0 { let _ = LinkSys.close(fd) }
+    }
+    .None
+}
+
+/// Returns 0 or an error number.
+priv fn spawn_with_files(link: Link, input: i32, mut pid: i32) -> i32 needs { LinkSys } {
+    let files: u64 = 0
+    let attr: u64 = 0
+    let none: u32 = 0
+    let all: u32 = std.u32.MAX
+    let _ = LinkSys.files_init(mut files)
+    let _ = LinkSys.attr_init(mut attr)
+    let _ = LinkSys.files_dup2(mut files, input, 0)
+    let _ = LinkSys.files_open(mut files, 1, c"/dev/null", OPEN_TO_WRITE, 0)
+    let _ = LinkSys.files_dup2(mut files, link.original_stderr, STDERR)
+    if link.log is .Some(file) { let _ = LinkSys.files_dup2(mut files, file, LOG_FD) }
+    let _ = LinkSys.attr_mask(mut attr, mut none)
+    let _ = LinkSys.attr_defaults(mut attr, mut all)
+    let _ = LinkSys.attr_flags(mut attr, WATCHDOG_SPAWN_FLAGS)
+    let env: u64 = 0
+    let _ = LinkSys.load(mut env, LinkSys.environ_address(), 8)
+    let error = provide { std.mem.Arena } {
+        // A path with a NUL can't exist.
+        let words = [std.ffi.CStr.from_str(w) ?? c"" for w in watchdog_command_line(link.program, link.args)]
+        let args = [w.as_ptr() for w in words]
+        args.push(0)
+        LinkSys.spawn(mut pid, words[0], mut files, mut attr, args, env)
+    }
+    let _ = LinkSys.files_destroy(mut files)
+    let _ = LinkSys.attr_destroy(mut attr)
+    error
+}
+
+// ---- Its end ----
+
+priv struct Waiter { outbox: Outbox, pid: i32 }
+
+/// Collects the process when it ends and tells the writer, on a thread of its own.
+priv fn wait_for_end(outbox: Outbox, pid: i32) needs { LinkSys, Threads } {
+    match move std.hot.try_box_new_shared<Waiter>(Waiter { outbox: outbox.share(), pid }) {
+        .Ok(handle) => {
+            // Without the thread, the writer notices the end when it writes the next time.
+            if !start_thread(LinkSys.on_waiter(), handle) { release_waiter(std.hot.box_into_inner<Waiter>(handle)) }
+        }
+        .Err(back) => release_waiter(move back),
+    }
+}
+
+priv fn release_waiter(move w: Waiter) {
+    let Waiter { outbox, .. } = w
+    Outbox.release(move outbox)
+}
+
+@export("bs_watchdog_waiter")
+fn on_waiter(handle: u64) -> u64 {
+    provide { LinkSys, Threads } {
+        let _ = Threads.set_name(c"watchdog waiter")
+        if std.hot.try_box_into_inner<Waiter>(handle) is .Some(w) {
+            let status: i32 = 0
+            while (try LinkSys.waitpid(w.pid, mut status, 0)) is .Err(e) && e.code == std.os.EINTR {}
+            w.outbox.watchdog_ended(w.pid)
+            release_waiter(move w)
+        }
+    }
+    0
+}

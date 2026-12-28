@@ -1,0 +1,99 @@
+/// `Ax` on the real macOS.
+namespace mac
+
+pub shareable extern service WindowServer {
+    priv fn copy_windows(options: u32, relative_to: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    @c_symbol("kCGWindowNumber") priv fn number_key() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCGWindowLayer") priv fn layer_key() -> std.ffi.Ptr<Obj>
+    priv fn load(mut to: Option<Obj>, from: std.ffi.Ptr<Obj>, size: u64) -> u64 = "memcpy"
+}
+
+/// `kCGWindowListExcludeDesktopElements`, and all others.
+priv const ALL_WINDOWS: u32 = 1 << 4
+
+/// The layers of the windows in a list from `CGWindowListCopyWindowInfo`.
+priv fn levels_in(list: Obj) -> Map<u32, i64> needs { WindowServer, Rt, Foundation } {
+    let levels: Map<u32, i64> = Map.new()
+    let number_key: Option<Obj> = .None
+    let layer_key: Option<Obj> = .None
+    let _ = WindowServer.load(mut number_key, WindowServer.number_key(), 8)
+    let _ = WindowServer.load(mut layer_key, WindowServer.layer_key(), 8)
+    for w in elements(list) {
+        if int_in(w, number_key) is .Some(id) && int_in(w, layer_key) is .Some(layer) { levels.insert(id.to_u32(), layer) }
+    }
+    levels
+}
+
+priv fn int_in(d: Obj, key: Option<Obj>) -> Option<i64> needs { Rt, Foundation } { as_int(lookup(d, key?)?) }
+
+priv fn read_levels() -> Map<u32, i64> needs { WindowServer, AxApi, Rt, Foundation } {
+    let pool = Rt.pool_push()
+    defer Rt.pool_pop(pool)
+    if taken(WindowServer.copy_windows(ALL_WINDOWS, 0)) is .Some(list) { levels_in(list) } else { Map.new() }
+}
+
+/// The window server answers this, not the app. As in AeroSpace, one look per window is enough.
+priv fn level_reply(levels: Shared<Mutex<Map<u32, i64>>>, id: u32) -> wm.AxReply
+    needs { WindowServer, AxApi, Rt, Foundation } {
+    if !levels.with_mutex({ mut known => known.contains(id) }) {
+        let now = read_levels()
+        levels.with_mutex { mut known => known = now.clone() }
+    }
+    match levels.with_mutex({ mut known => known.lookup(id) }) { .Some(layer) => .Level(layer), .None => .Absent }
+}
+
+/// The time that all apps together have for `requests`.
+priv fn read_limit_ms(requests: [wm.AxRequest], mode: wm.ReadMode) -> u64 {
+    if mode is .Startup { return 10_000 }
+    // Hundreds of questions, and somebody waits for the answer.
+    for r in requests { if r is .DumpWindow(_) | .DumpApp { .. } { return 10_000 } }
+    1000
+}
+
+/// Each question to a hung app takes a second. Quitting must not wait for all of them.
+priv const SET_FRAME_LIMIT_MS: u64 = 3000
+
+pub layer Ax.Live(move hub: Hub, move outbox: Outbox): Ax needs {
+    Rt, Foundation, Threads, Loops, AxApi, AxObservers, WindowServer, std.sys.Clock
+} {
+    let levels: Shared<Mutex<Map<u32, i64>>> = Shared.new_mutex<Map<u32, i64>>(Map.new())
+    let jobs: Jobs = Jobs.new(hub)
+    defer Jobs.close(move jobs)
+    defer Hub.release(move hub)
+    defer Outbox.release(move outbox)
+
+    fn read(requests: Vec<wm.AxRequest>, mode: wm.ReadMode) -> Option<Vec<wm.AxReply>> {
+        let asks: Vec<Ask> = [Ask.Ax(r) for r in requests]
+        let known: Vec<Option<wm.AxReply>> = []
+        for a in asks {
+            known.push(if a.pid() <= 0 { .Some(.Absent) } else {
+                if a is .Ax(.Level(w)) { .Some(level_reply(levels, w.id)) } else { .None }
+            })
+        }
+        provide { AppThreads.Observing(hub.share(), outbox.share()) } {
+            jobs.read(asks, known, mode is .Cancellable, read_limit_ms(requests, mode))
+        }
+    }
+    fn window_is_at(p: common.Point) -> Option<bool> {
+        let replies = provide { AppThreads.Observing(hub.share(), outbox.share()) } {
+            jobs.read([Ask.WindowAt(p)], [Option<wm.AxReply>.None], true, 1000)
+        }
+        if replies is .Some(all) && all[0] is .Count(n) { .Some(n > 0) } else { .None }
+    }
+    fn set_frame(w: wm.NativeWindow, change: wm.FrameChange, wait: bool) {
+        jobs.write(w, .Frame(change), if wait { SET_FRAME_LIMIT_MS } else { 0 })
+    }
+    fn set_native_fullscreen(w: wm.NativeWindow, on: bool) { jobs.write(w, .Fullscreen(on), 0) }
+    fn set_native_minimized(w: wm.NativeWindow, on: bool) { jobs.write(w, .Minimized(on), 0) }
+    fn close_window(w: wm.NativeWindow) { jobs.write(w, .Close, 0) }
+    fn focus_window(w: wm.NativeWindow, app_only: bool) {
+        if !app_only {
+            jobs.write(w, .Focus, 0)
+            return
+        }
+        jobs.cancel_focus()
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        activate_app(w.pid)
+    }
+}

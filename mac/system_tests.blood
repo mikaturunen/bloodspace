@@ -1,0 +1,78 @@
+namespace mac
+
+extern service SystemProbe {
+    @c_symbol("kCFRunLoopDefaultMode") fn default_mode() -> std.ffi.Ptr<u8>
+    fn run_loop(mode: Obj, seconds: f64, once: u8) -> i32 = "CFRunLoopRunInMode"
+    @objc_class("NSBlockOperation") fn operation() -> Class
+    @objc("blockOperationWithBlock:") fn with_block(c: Class, b: Block) -> Obj
+    @objc("start") fn start(o: Obj)
+}
+
+test "text is composed" {
+    provide { Rt, SystemCalls } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        assert compose("Cafe\u{301} e\u{308} x") == "Caf\u{e9} \u{eb} x"
+        assert compose("Caf\u{e9}") == "Caf\u{e9}"
+        assert compose("") == ""
+        assert compose("e\u{301}\u{0}e\u{301}") == "\u{e9}\u{0}\u{e9}"
+    }
+}
+
+test "the mouse blocks post events" {
+    provide { std.sys.Host, Rt, SystemCalls, SystemProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_system_state(Hub.new(), Outbox.new())
+        defer release_system_state(move s)
+        let o = make_system_object(s)
+        for imp in [SystemCalls.on_mouse_up().raw(), SystemCalls.on_mouse_moved().raw()] {
+            SystemProbe.start(SystemProbe.with_block(SystemProbe.operation(), make_block(imp, handle_of(o))))
+        }
+        assert s.hub.next(.Some(0)) == .Some(.LeftMouseUp)
+        assert s.hub.next(.Some(0)) == .Some(.MouseMoved)
+        assert s.hub.next(.Some(0)) == .None
+        retire_system_object(o)
+    }
+}
+
+test "a mouse event has its place" {
+    provide { SystemCalls } {
+        let event = SystemCalls.mouse_event(0, MOVED_EVENT, MousePoint { x: 12.0, y: 34.0 }, 0)
+        assert event != 0
+        let at = SystemCalls.event_location(event)
+        SystemCalls.release_event(event)
+        assert at.x == 12.0 && at.y == 34.0
+    }
+}
+
+// Without `start`, which watches the real mouse.
+test "System.Live answers, and looks at the screens on the main thread" {
+    let hub = Hub.new()
+    let outbox = Outbox.new()
+    provide { std.sys.Host, Rt, Foundation, MainThread, Threads, ChildStderr.Own, SystemFfi, SystemProbe } {
+        provide { System.Live(hub.share(), outbox.share()) } {
+            let pool = Rt.pool_push()
+            defer Rt.pool_pop(pool)
+            assert System.os_version().starts_with("Version ")
+            assert System.composed("e\u{301}") == "\u{e9}"
+            assert System.login_session_id() is .Some(_)
+            assert System.app_version(1) == wm.AppVersion {}
+            assert !System.terminate_app(-5)
+            assert System.screens() == []
+            System.watch_mouse_moves(false)
+            System.set_hotkeys([])
+            let _ = SystemProbe.run_loop(constant(SystemProbe.default_mode()), 0.05, 0)
+            let screens = System.screens()
+            outbox.post(.Clean)
+            let notes: Vec<Note> = if screens.is_empty() { [.Clean] } else { [.Areas(areas_of(screens)), .Clean] }
+            assert outbox.take() == notes
+            assert hub.next(.Some(0)) == .None
+            let _ = System.mouse_location()
+            let _ = System.secure_input_enabled()
+            assert !System.running_apps().is_empty()
+        }
+    }
+    Hub.release(move hub)
+    Outbox.release(move outbox)
+}

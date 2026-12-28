@@ -1,0 +1,26 @@
+/// Signals of the app and its watchdog.
+namespace mac
+
+pub const SIGHUP: i32 = 1
+pub const SIGINT: i32 = 2
+pub const SIGKILL: i32 = 9
+pub const SIGPIPE: i32 = 13
+pub const SIGTERM: i32 = 15
+priv const SA_RESTART: i32 = 2
+
+@repr(C) @derive(Copy)
+priv struct SignalAction { handler: u64, mask: u32, flags: i32 }
+
+pub shareable extern service HostSys {
+    priv fn sigaction(signal: i32, action: SignalAction, old: u64) -> i32 = "sigaction"
+    @c_symbol("bs_do_nothing") priv fn nothing() -> std.ffi.CFn<fn(i32) -> ()>
+}
+
+@c_fn("bs_do_nothing", signal_safe: true)
+fn on_signal(_signal: i32) {}
+
+/// Not `SIG_IGN`: started programs inherit that and then can't be stopped.
+pub fn do_nothing_on(signal: i32) needs { HostSys } {
+    let action = SignalAction { handler: HostSys.nothing().raw(), mask: 0, flags: SA_RESTART }
+    let _ = HostSys.sigaction(signal, action, 0)
+}

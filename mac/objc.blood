@@ -1,0 +1,122 @@
+/// The Objective-C runtime: objects, text, pools, blocks and classes that are defined in Blood.
+///
+/// Whoever gets an object from `make`, `alloc` or a `copy` method releases it. Any other object lives
+/// until the current pool ends, unless it is retained.
+namespace mac
+
+@derive(Copy, Eq)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+@derive(Copy, Eq)
+@repr(transparent) pub struct Class { priv raw: u64 }
+@derive(Copy, Eq)
+@repr(transparent) pub struct Sel { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) pub struct Block { priv raw: u64 }
+
+pub shareable extern service Rt {
+    fn class_named(name: std.ffi.CStr) -> Option<Class> = "objc_getClass"
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop"
+    fn retain(o: Obj) -> Obj = "objc_retain"
+    fn release(o: Obj) = "objc_release"
+    @objc("new") fn make(c: Class) -> Obj
+    @objc("alloc") fn alloc(c: Class) -> Obj
+
+    priv fn sel_named(name: std.ffi.CStr) -> Sel = "sel_registerName"
+    priv fn allocate_class(superclass: Class, name: std.ffi.CStr, extra: u64) -> Option<Class> = "objc_allocateClassPair"
+    priv fn add_method(c: Class, sel: Sel, imp: u64, types: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_ivar(c: Class, name: std.ffi.CStr, size: u64, log2_align: u8, types: std.ffi.CStr) -> bool = "class_addIvar"
+    priv fn register_class(c: Class) = "objc_registerClassPair"
+    priv fn set_ivar(o: Obj, name: std.ffi.CStr, value: u64) -> u64 = "object_setInstanceVariable"
+    priv fn get_ivar(o: Obj, name: std.ffi.CStr, mut value: u64) -> u64 = "object_getInstanceVariable"
+
+    @objc_class("NSString") priv fn ns_string() -> Class
+    @objc("stringWithUTF8String:") priv fn string(c: Class, s: std.ffi.CStr) -> Option<Obj>
+    @objc("UTF8String") priv fn utf8(s: Obj) -> Option<str>
+
+    @c_symbol("_NSConcreteGlobalBlock") priv fn global_block() -> std.ffi.Ptr<u8>
+    priv fn calloc(count: u64, size: u64) -> u64 = "calloc"
+    priv fn store_block(to: u64, value: BlockLayout, size: u64) -> u64 = "memcpy"
+    priv fn store_descriptor(to: u64, value: BlockDescriptor, size: u64) -> u64 = "memcpy"
+    priv fn load_block(mut to: BlockLayout, at: Block, size: u64) -> u64 = "memcpy"
+}
+
+/// Objects that are only borrowed live until `body` ends. Every thread needs a pool.
+pub fn with_pool<R: ?Discard>(body: || -> R from { body }) -> R needs { Rt } {
+    let pool = Rt.pool_push()
+    defer Rt.pool_pop(pool)
+    body()
+}
+
+/// Lives until the pool ends. Text after a NUL is lost.
+pub fn text(s: str) -> Obj needs { Rt } {
+    provide { std.mem.Arena } {
+        let whole = s.split("\u{0}")[0].clone()
+        Rt.string(Rt.ns_string(), std.ffi.CStr.from_str(whole) ?? c"") ?? Rt.make(Rt.ns_string())
+    }
+}
+
+/// `o` must be an `NSString`.
+pub fn to_str(o: Obj) -> str needs { Rt } { Rt.utf8(o) ?? "" }
+
+pub fn sel(name: str) -> Sel needs { Rt } {
+    provide { std.mem.Arena } { Rt.sel_named(std.ffi.CStr.from_str(name) ?? c"") }
+}
+
+// ---- Classes ----
+
+/// `imp` is the `raw()` of a `CFn` whose C signature is (self, _cmd, arguments), as `types` says.
+@derive(Copy)
+pub struct Method { pub sel: std.ffi.CStr, pub imp: u64, pub types: std.ffi.CStr }
+
+/// Defines a class once per process. A later call with the same name gives the same class. `.None` if
+/// there is no such superclass.
+pub fn define_class(superclass: std.ffi.CStr, name: std.ffi.CStr, methods: [Method]) -> Option<Class>
+    needs { Rt } {
+    if Rt.class_named(name) is .Some(known) { return .Some(known) }
+    let c = Rt.allocate_class(Rt.class_named(superclass)?, name, 0)?
+    assert Rt.add_ivar(c, c"blood_handle", 8, 3, c"Q")
+    for m in methods { assert Rt.add_method(c, Rt.sel_named(m.sel), m.imp, m.types) }
+    Rt.register_class(c)
+    .Some(c)
+}
+
+/// Gives an object of a class from `define_class` the `std.hot` handle that its methods need.
+pub fn set_handle(o: Obj, handle: u64) needs { Rt } { let _ = Rt.set_ivar(o, c"blood_handle", handle) }
+
+pub fn handle_of(o: Obj) -> u64 needs { Rt } {
+    let handle: u64 = 0
+    let _ = Rt.get_ivar(o, c"blood_handle", mut handle)
+    handle
+}
+
+// ---- Blocks ----
+
+/// Clang's layout of a block, with one captured value: the handle.
+@repr(C) @derive(Copy)
+priv struct BlockLayout { isa: u64, flags: u32, reserved: u32, invoke: u64, descriptor: u64, handle: u64 }
+@repr(C) @derive(Copy)
+priv struct BlockDescriptor { reserved: u64, size: u64 }
+
+priv const BLOCK_SIZE: u64 = 40
+/// macOS neither copies nor frees such a block.
+priv const BLOCK_IS_GLOBAL: u32 = 1 << 28
+
+/// A block that lives as long as the process, so make each one only once. `invoke` is the `raw()` of
+/// a `CFn` that gets the block itself first and then the block's arguments.
+pub fn make_block(invoke: u64, handle: u64) -> Block needs { Rt } {
+    let descriptor = Rt.calloc(1, 16)
+    let raw = Rt.calloc(1, BLOCK_SIZE)
+    assert descriptor != 0 && raw != 0
+    let _ = Rt.store_descriptor(descriptor, BlockDescriptor { reserved: 0, size: BLOCK_SIZE }, 16)
+    let isa = Rt.global_block().raw()
+    let layout = BlockLayout { isa, flags: BLOCK_IS_GLOBAL, reserved: 0, invoke, descriptor, handle }
+    let _ = Rt.store_block(raw, layout, BLOCK_SIZE)
+    Block { raw }
+}
+
+pub fn handle_of_block(b: Block) -> u64 needs { Rt } {
+    let layout = BlockLayout { isa: 0, flags: 0, reserved: 0, invoke: 0, descriptor: 0, handle: 0 }
+    let _ = Rt.load_block(mut layout, b, BLOCK_SIZE)
+    layout.handle
+}

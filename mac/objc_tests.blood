@@ -1,0 +1,100 @@
+namespace mac
+
+extern service Probe {
+    @objc_class("NSBlockOperation") fn operation() -> Class
+    @objc("blockOperationWithBlock:") fn with_block(c: Class, b: Block) -> Obj
+    @objc("start") fn start(o: Obj)
+    @objc("probe:") fn probe(o: Obj, argument: Obj) -> i64
+    @c_symbol("bs_test_probe") fn on_probe() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> i64>
+    @c_symbol("bs_test_block") fn on_block() -> std.ffi.CFn<fn(Block) -> ()>
+    @c_symbol("bs_test_thread") fn on_thread() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+@export("bs_test_probe")
+fn on_probe(this: Obj, _cmd: Sel, argument: Obj) -> i64 {
+    provide { Rt } {
+        let said = to_str(argument)
+        std.hot.try_with_box_mut<Vec<str>, i64>(handle_of(this), { mut seen =>
+            seen.push(said.clone())
+            seen.len().to_i64()
+        }) ?? -1
+    }
+}
+
+@export("bs_test_block")
+fn on_block(b: Block) {
+    provide { Rt } {
+        let _ = std.hot.try_with_box_mut<u64, ()>(handle_of_block(b), { mut n => n += 1 })
+    }
+}
+
+/// Recurses deeply, and posts an event if that works.
+@export("bs_test_thread")
+fn on_thread(handle: u64) -> u64 {
+    if std.hot.try_box_into_inner<Hub>(handle) is .Some(h) {
+        if deep(20_000) == 20_000 { h.post(.Request) }
+        Hub.release(move h)
+    }
+    0
+}
+
+priv fn deep(n: u64) -> u64 { if n == 0 { 0 } else { 1 + deep(n - 1) } }
+
+test "text goes to macOS and back" {
+    provide { Rt } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        for s in ["", "a", "ä €", "e\u{301}"] { assert to_str(text(s)) == s }
+        assert to_str(text("a\u{0}b")) == "a"
+    }
+}
+
+test "macOS calls a method of a class defined in Blood, with its state" {
+    provide { Rt } { provide { Probe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let probe = Method { sel: c"probe:", imp: Probe.on_probe().raw(), types: c"q@:@" }
+        let .Some(c) = define_class(c"NSObject", c"BSTestProbe", [probe]) else {
+            assert false
+            return
+        }
+        assert define_class(c"NSObject", c"BSTestProbe", [probe]) == .Some(c)
+        assert define_class(c"NoSuchClass", c"BSTestOther", []) == .None
+        let handles = [std.hot.box_new<Vec<str>>([]), std.hot.box_new<Vec<str>>([])]
+        let objects = [Rt.make(c), Rt.make(c)]
+        for i in 0..2 { set_handle(objects[i], handles[i]) }
+        assert Probe.probe(objects[0], text("a")) == 1
+        assert Probe.probe(objects[0], text("b")) == 2
+        assert Probe.probe(objects[1], text("c")) == 1
+        assert std.hot.box_take<Vec<str>>(handles[0]) == ["a", "b"]
+        assert std.hot.box_take<Vec<str>>(handles[1]) == ["c"]
+        for o in objects { Rt.release(o) }
+    } }
+}
+
+test "macOS calls a block, with its state" {
+    provide { Rt } { provide { Probe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let count = std.hot.box_new<u64>(0)
+        let block = make_block(Probe.on_block().raw(), count)
+        for _ in 0..3 { Probe.start(Probe.with_block(Probe.operation(), block)) }
+        assert std.hot.box_take<u64>(count) == 3
+    } }
+}
+
+test "a thread of its own has a deep stack and can post events" {
+    provide { Threads, Probe, std.sys.Host } {
+        let h = Hub.new()
+        defer Hub.release(move h)
+        let handle: u64 = match std.hot.try_box_new_shared<Hub>(h.share()) {
+            .Ok(raw) => raw,
+            .Err(back) => {
+                Hub.release(move back)
+                0
+            },
+        }
+        assert start_thread(Probe.on_thread(), handle)
+        assert h.next(.Some(5000)) == .Some(.Request)
+    }
+}

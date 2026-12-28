@@ -6,9 +6,9 @@ namespace app_test
 
 extern service TestCalls {
     fn usleep(us: u32) -> i32 = "usleep"
-    @objc_class("NSObject") fn ns_object() -> native.Class
+    @objc_class("NSObject") fn ns_object() -> mac.Class
     @c_symbol("bs_app_test_core") fn on_core() -> std.ffi.CFn<fn(u64) -> u64>
-    @c_symbol("bs_app_test_nested") fn on_nested() -> std.ffi.CFn<fn(native.Obj, native.Sel, u64) -> ()>
+    @c_symbol("bs_app_test_nested") fn on_nested() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, u64) -> ()>
     @c_symbol("NSModalPanelRunLoopMode") fn modal_mode() -> std.ffi.Ptr<u8>
     fn load(mut to: u64, from: std.ffi.Ptr<u8>, size: u64) -> u64 = "memcpy"
     fn run_loop(mode: u64, seconds: f64, once: u8) -> i32 = "CFRunLoopRunInMode"
@@ -18,69 +18,69 @@ extern service TestCalls {
 fn say(text: str) needs { std.sys.Stdio } { let _ = (try std.sys.Stdio.write_out("$text\n")).is_ok() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, native.HostFfi, native.SystemFfi, native.UiKit, native.Foundation, TestCalls } {
-        native.do_nothing_on(native.SIGPIPE)
+    provide { std.sys.Host, mac.HostFfi, mac.SystemFfi, mac.UiKit, mac.Foundation, TestCalls } {
+        mac.do_nothing_on(mac.SIGPIPE)
         let args = std.os.args()
-        if native.watchdog_args(args) is .Some(watchdog) { return be_watchdog(watchdog) }
+        if mac.watchdog_args(args) is .Some(watchdog) { return be_watchdog(watchdog) }
         if args.len() < 3 {
             std.sys.Stdio.eprintln("Use app_test/run.sh")
             return 2
         }
         if args[0] == "messages" { return print_messages() }
-        let hub = native.Hub.new()
-        let outbox = native.Outbox.new()
-        native.run_host(hub, outbox, TestCalls.on_core(), { => native.ui_main_menu() }, 1.0)
-        native.Hub.release(move hub)
-        native.Outbox.release(move outbox)
+        let hub = mac.Hub.new()
+        let outbox = mac.Outbox.new()
+        mac.run_host(hub, outbox, TestCalls.on_core(), { => mac.ui_main_menu() }, 1.0)
+        mac.Hub.release(move hub)
+        mac.Outbox.release(move outbox)
         1
     }
 }
 
 // ---- The watchdog ----
 
-priv fn be_watchdog(args: native.WatchdogArgs) -> u8 needs {
-    native.CrashSys, native.HostSys, native.Rt, native.SystemFfi, std.sys.Clock, std.sys.Env, std.sys.Fs,
+priv fn be_watchdog(args: mac.WatchdogArgs) -> u8 needs {
+    mac.CrashSys, mac.HostSys, mac.Rt, mac.SystemFfi, std.sys.Clock, std.sys.Env, std.sys.Fs,
     std.sys.Process, std.sys.Stdio
 } {
     std.sys.Stdio.eprintln("watchdog: pid ${std.sys.Process.pid()}")
     if std.sys.Env.var("APP_TEST_WATCHDOG_DIES") is .Some(_) { return 1 }
     let slow = std.sys.Env.var("APP_TEST_SLOW_RESTORE") is .Some(_)
-    provide { FakeRestorer(slow), FakeReport } { native.run_watchdog(args) }
+    provide { FakeRestorer(slow), FakeReport } { mac.run_watchdog(args) }
 }
 
-layer FakeRestorer(slow: bool): native.Restorer needs { std.sys.Clock, std.sys.Stdio } {
-    fn found(home: native.Home) {
+layer FakeRestorer(slow: bool): mac.Restorer needs { std.sys.Clock, std.sys.Stdio } {
+    fn found(home: mac.Home) {
         std.sys.Stdio.eprintln("restorer: found ${home.at.pid}/${home.at.id} ${home.size.width}x${home.size.height}")
     }
     fn gone(w: wm.NativeWindow) { std.sys.Stdio.eprintln("restorer: gone ${w.pid}/${w.id}") }
-    fn restore(areas: Vec<native.Area>, limit_ms: u64) {
+    fn restore(areas: Vec<mac.Area>, limit_ms: u64) {
         std.sys.Stdio.eprintln("restorer: restore on ${areas.len()} screens within $limit_ms ms")
         if slow { std.sys.Clock.sleep(std.time.millis(1500)) }
         std.sys.Stdio.eprintln("restorer: done")
     }
 }
 
-layer FakeReport: native.CrashReport needs { std.sys.Stdio } {
+layer FakeReport: mac.CrashReport needs { std.sys.Stdio } {
     fn publish(report: str) { std.sys.Stdio.eprintln("report: ${report.replace("\n", " | ")}") }
 }
 
 /// What an app would send, for a test that cuts it off.
 priv fn print_messages() -> u8 needs { std.sys.Stdio } {
     let bytes = std.bytes.Bytes.new()
-    for n in sample_notes("/nonexistent/world") { native.write_note(n, mut bytes) }
-    native.write_note(.Clean, mut bytes)
+    for n in sample_notes("/nonexistent/world") { mac.write_note(n, mut bytes) }
+    mac.write_note(.Clean, mut bytes)
     if (try std.sys.Stdio.write_out(bytes)).is_ok() { 0 } else { 1 }
 }
 
 // ---- The core ----
 
-priv fn sample_notes(crash_file: str) -> Vec<native.Note> {
+priv fn sample_notes(crash_file: str) -> Vec<mac.Note> {
     let screen = common.Rect { x: 0.0, y: 0.0, width: 1000.0, height: 800.0 }
     let size = common.Size { width: 640.0, height: 480.0 }
     [
-        .Areas([native.Area { screen, usable: screen }])
-        .Found(native.Home { at: wm.NativeWindow { pid: 7, id: 1 }, size })
-        .Found(native.Home { at: wm.NativeWindow { pid: 7, id: 2 }, size })
+        .Areas([mac.Area { screen, usable: screen }])
+        .Found(mac.Home { at: wm.NativeWindow { pid: 7, id: 1 }, size })
+        .Found(mac.Home { at: wm.NativeWindow { pid: 7, id: 2 }, size })
         .Gone(wm.NativeWindow { pid: 7, id: 1 })
         .CrashFile { path: crash_file.clone(), text: "an old world" }
         .CrashFile { path: crash_file.clone(), text: "saved world" }
@@ -89,18 +89,18 @@ priv fn sample_notes(crash_file: str) -> Vec<native.Note> {
 
 @export("bs_app_test_core")
 fn on_core(handle: u64) -> u64 {
-    provide { std.sys.Host, std.tasks.PoolTasks, native.HostFfi, native.Foundation, native.SystemFfi, TestCalls } {
-        if native.CoreStart.take(handle) is .Some(start) {
+    provide { std.sys.Host, std.tasks.PoolTasks, mac.HostFfi, mac.Foundation, mac.SystemFfi, TestCalls } {
+        if mac.CoreStart.take(handle) is .Some(start) {
             let args = std.os.args()
-            let original_stderr = native.save_stderr()
+            let original_stderr = mac.save_stderr()
             if args[0] != "read-only" {
-                native.start_watchdog(start.outbox, native.watchdog_setup(args[2], original_stderr))
+                mac.start_watchdog(start.outbox, mac.watchdog_setup(args[2], original_stderr))
             }
             for n in sample_notes(args[1]) { start.outbox.post(n) }
             std.sys.Stdio.eprintln("core: a line on stderr")
             if args[0] == "child" { start_child(start.hub, start.outbox, original_stderr) }
             let status = run_mode(args[0], start.hub)
-            native.CoreStart.finish(move start, status)
+            mac.CoreStart.finish(move start, status)
         }
     }
     0
@@ -108,21 +108,21 @@ fn on_core(handle: u64) -> u64 {
 
 /// Starts a program that outlives the app and its watchdog. `System.start` must not run here, because it
 /// watches the user's mouse.
-priv fn start_child(hub: native.Hub, outbox: native.Outbox, original_stderr: i32) needs {
-    native.Foundation, native.MainThread, native.Rt, native.SystemFfi, native.Threads
+priv fn start_child(hub: mac.Hub, outbox: mac.Outbox, original_stderr: i32) needs {
+    mac.Foundation, mac.MainThread, mac.Rt, mac.SystemFfi, mac.Threads
 } {
     provide {
-        native.ChildStderr.Saved(original_stderr)
-        native.System.Live(hub.share(), outbox.share())
+        mac.ChildStderr.Saved(original_stderr)
+        mac.System.Live(hub.share(), outbox.share())
     } {
         let script = "echo child: early >&2; sleep 2; echo child: late >&2 && echo child: fine >&2"
-        native.System.spawn("/bin/sh", ["-c", script], Map.new())
+        mac.System.spawn("/bin/sh", ["-c", script], Map.new())
     }
 }
 
 /// Returns the exit status.
-priv fn run_mode(mode: str, hub: native.Hub) -> i32 needs {
-    native.MainThread, native.Rt, TestCalls, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
+priv fn run_mode(mode: str, hub: mac.Hub) -> i32 needs {
+    mac.MainThread, mac.Rt, TestCalls, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
 } {
     match mode {
         "exit-0" => 0,
@@ -176,22 +176,22 @@ priv fn trap() -> i32 {
     sum
 }
 
-priv fn wait_for_quit(hub: native.Hub) needs { std.sys.Clock, std.sys.Stdio } {
+priv fn wait_for_quit(hub: mac.Hub) needs { std.sys.Clock, std.sys.Stdio } {
     say("core: waiting")
     let event = hub.next(.None)
     say("core: got ${event ?? .Request}, quitting ${hub.is_quitting()}")
 }
 
 /// Like an alert, which runs a loop of its own in this mode, but shows nothing.
-priv fn start_nested_loop() needs { native.MainThread, native.Rt, TestCalls } {
-    let nested = native.Method { sel: c"nested:", imp: TestCalls.on_nested().raw(), types: c"v@:@" }
-    if native.define_class(c"NSObject", c"BSTestNested", [nested]) is .Some(c) {
-        native.on_main(native.Rt.make(c), "nested:")
+priv fn start_nested_loop() needs { mac.MainThread, mac.Rt, TestCalls } {
+    let nested = mac.Method { sel: c"nested:", imp: TestCalls.on_nested().raw(), types: c"v@:@" }
+    if mac.define_class(c"NSObject", c"BSTestNested", [nested]) is .Some(c) {
+        mac.on_main(mac.Rt.make(c), "nested:")
     }
 }
 
 @export("bs_app_test_nested")
-fn on_nested(_this: native.Obj, _cmd: native.Sel, _argument: u64) {
+fn on_nested(_this: mac.Obj, _cmd: mac.Sel, _argument: u64) {
     provide { TestCalls, std.sys.Host } {
         let mode: u64 = 0
         let _ = TestCalls.load(mut mode, TestCalls.modal_mode(), 8)

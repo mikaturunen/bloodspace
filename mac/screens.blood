@@ -1,0 +1,79 @@
+/// The screens. The main thread publishes a copy, and nobody waits for the main thread.
+namespace mac
+
+pub shareable extern service ScreenCalls {
+    @objc_class("NSScreen") priv fn ns_screen() -> Class
+    @objc("screens") priv fn all(c: Class) -> Obj
+    @objc("screensHaveSeparateSpaces") priv fn separate_spaces(c: Class) -> bool
+    @objc("localizedName") priv fn name(screen: Obj) -> Option<Obj>
+    @objc("frame") priv fn frame(screen: Obj) -> ScreenFrame
+    @objc("visibleFrame") priv fn visible_frame(screen: Obj) -> ScreenFrame
+}
+
+/// `NSRect`. AppKit's y grows upwards from the bottom of the main screen.
+@repr(C) @derive(Copy)
+priv struct ScreenFrame { x: f64, y: f64, width: f64, height: f64 }
+
+priv struct FoundScreen { name: str, frame: ScreenFrame, visible: ScreenFrame }
+
+/// The screens as the core sees them.
+priv struct ScreenList { screens: Vec<wm.Screen> = [], separate_spaces: bool = false }
+
+@derive(Copy, Eq, Show)
+priv enum ScreensUpdate { Same, First, Changed }
+
+priv fn flipped(r: ScreenFrame, main_height: f64) -> common.Rect {
+    common.Rect { x: r.x, y: main_height - (r.y + r.height), width: r.width, height: r.height }
+}
+
+/// `NSScreen.mainScreen` is the focused screen. The main one has the menu bar and the origin.
+priv fn main_screen(found: Vec<FoundScreen>) -> u64 {
+    found.find_index({ s => s.frame.x == 0.0 && s.frame.y == 0.0 }) ?? 0
+}
+
+priv fn screens_of(found: Vec<FoundScreen>) -> Vec<wm.Screen> {
+    if found.is_empty() { return [] }
+    let main = main_screen(found)
+    let height = found[main].frame.height
+    [wm.Screen {
+        appkit_id: i + 1
+        name: found[i].name.clone()
+        rect: flipped(found[i].frame, height)
+        visible_rect: flipped(found[i].visible, height)
+        is_main: i == main
+    } for i in 0..found.len()]
+}
+
+priv fn areas_of(screens: Vec<wm.Screen>) -> Vec<Area> {
+    [Area { screen: s.rect, usable: s.visible_rect } for s in screens]
+}
+
+/// There are no screens while displays are being reconfigured. Then the last ones stay.
+priv fn update_screens(mut list: ScreenList, now: Vec<wm.Screen>) -> ScreensUpdate {
+    if now.is_empty() || now == list.screens { return .Same }
+    let first = list.screens.is_empty()
+    list.screens = now.clone()
+    if first { .First } else { .Changed }
+}
+
+priv fn find_screens() -> Vec<FoundScreen> needs { Rt, Foundation, ScreenCalls } {
+    let all = elements(ScreenCalls.all(ScreenCalls.ns_screen()))
+    [FoundScreen {
+        name: optional_text(ScreenCalls.name(s)) ?? ""
+        frame: ScreenCalls.frame(s)
+        visible: ScreenCalls.visible_frame(s)
+    } for s in all]
+}
+
+/// Only on the main thread.
+priv fn publish_screens(s: SystemState) needs { Rt, Foundation, ScreenCalls } {
+    let separate = ScreenCalls.separate_spaces(ScreenCalls.ns_screen())
+    let now = screens_of(find_screens())
+    let update = s.data.with_mutex { mut d =>
+        d.screens.separate_spaces = separate
+        update_screens(mut d.screens, now)
+    }
+    if update is .Same { return }
+    s.outbox.post(.Areas(areas_of(now)))
+    if update is .Changed { s.hub.post(.ScreensChanged) }
+}

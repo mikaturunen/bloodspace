@@ -1,0 +1,48 @@
+/// The run loop of an app thread.
+namespace mac
+
+pub shareable extern service Loops {
+    @c_symbol("kCFRunLoopDefaultMode") priv fn default_mode_at() -> std.ffi.Ptr<u64>
+    priv fn load(mut to: u64, from: std.ffi.Ptr<u64>, size: u64) -> u64 = "memcpy"
+    priv fn create_source(allocator: u64, order: i64, mut context: SourceContext) -> u64 = "CFRunLoopSourceCreate"
+    @c_symbol("bs_jobs_woken") priv fn on_woken() -> std.ffi.CFn<fn(u64) -> ()>
+    fn current() -> u64 = "CFRunLoopGetCurrent"
+    fn add_source(run_loop: u64, source: u64, mode: u64) = "CFRunLoopAddSource"
+    fn remove_source(run_loop: u64, source: u64, mode: u64) = "CFRunLoopRemoveSource"
+    /// Returns after it has handled one source, if `once`, or after `seconds`.
+    fn run(mode: u64, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
+    fn signal(source: u64) = "CFRunLoopSourceSignal"
+    fn wake_up(run_loop: u64) = "CFRunLoopWakeUp"
+    fn invalidate(source: u64) = "CFRunLoopSourceInvalidate"
+    fn release(o: u64) = "CFRelease"
+}
+
+/// `CFRunLoopSourceContext`.
+@repr(C)
+priv struct SourceContext {
+    version: i64 = 0
+    info: u64 = 0
+    retain: u64 = 0
+    release: u64 = 0
+    copy_description: u64 = 0
+    equal: u64 = 0
+    hash: u64 = 0
+    schedule: u64 = 0
+    cancel: u64 = 0
+    perform: u64
+}
+
+/// The loop only has to return: its thread looks for a job after every turn.
+@export("bs_jobs_woken")
+fn on_woken(_info: u64) {}
+
+pub fn default_mode() -> u64 needs { Loops } {
+    let mode: u64 = 0
+    let _ = Loops.load(mut mode, Loops.default_mode_at(), 8)
+    mode
+}
+
+/// Once signalled, it ends the current or the next wait of the run loop. The caller releases it.
+priv fn make_source() -> u64 needs { Loops } {
+    Loops.create_source(0, 0, mut SourceContext { perform: Loops.on_woken().raw() })
+}

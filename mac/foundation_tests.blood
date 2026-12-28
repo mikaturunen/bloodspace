@@ -1,0 +1,15 @@
+namespace mac
+
+test "lists and numbers go to macOS and back" {
+    provide { Rt, Foundation } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let list = array([text("a"), number(-5), number(1 << 40), array([])])
+        let all = elements(list)
+        assert all.len() == 4
+        assert [as_str(o) for o in all] == [.Some("a"), .None, .None, .None]
+        assert [as_int(o) for o in all] == [.None, .Some(-5), .Some(1 << 40), .None]
+        assert as_float(all[1]) == .Some(-5.0)
+        assert elements(all[3]).len() == 0
+    }
+}

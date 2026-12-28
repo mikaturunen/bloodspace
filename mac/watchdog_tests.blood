@@ -1,0 +1,57 @@
+namespace mac
+
+test "only the private argument makes a watchdog" {
+    for has_log in [false, true] {
+        let args = WatchdogArgs { lock_path: "/tmp/a b.restoring", has_log }
+        let words = watchdog_command_line("/x/Bloodspace", args)
+        assert words[0] == "/x/Bloodspace"
+        assert watchdog_args(words.view_of()[1..]) == .Some(args)
+    }
+    let others: Vec<Vec<str>> = [[], ["--read-only"], ["--config-path", WATCHDOG_MARK.clone()], [WATCHDOG_MARK.clone()]]
+    for words in others { assert watchdog_args(words) == .None }
+}
+
+/// What a watchdog knows that heard `notes`. The windows by id.
+priv fn heard(notes: Vec<Note>) -> (Vec<str>, Option<Note>, Option<Note>, Option<Note>) {
+    let homes: Map<u32, Home> = Map.new()
+    let areas: Option<Note> = .None
+    let crash_file: Option<Note> = .None
+    let last: Option<Note> = .None
+    for n in notes {
+        match n {
+            .Found(home) => homes.insert(home.at.id, home),
+            .Gone(w) => {
+                let _ = homes.remove(w.id)
+            }
+            .Areas(_) => { areas = .Some(n.clone()) }
+            .CrashFile { .. } => { crash_file = .Some(n.clone()) }
+            .Restore | .Clean => { if last is .None { last = .Some(n.clone()) } }
+        }
+    }
+    let windows = ["$h" for h in homes.values()]
+    windows.sort()
+    (windows, move areas, move crash_file, move last)
+}
+
+test "another watchdog gets to know everything that counts, and nothing twice" {
+    verify.property(seed: 64, trials: 300) { mut d =>
+        let known = Known {}
+        let all: Vec<Note> = []
+        for _ in 0..d.pick(30) {
+            let id = d.pick(4).to_u32()
+            let at = wm.NativeWindow { pid: 1, id }
+            let size = common.Size { width: d.pick(5).to_f64(), height: 1.0 }
+            let note: Note = match d.pick(7) {
+                0 | 1 | 2 => .Found(Home { at, size }),
+                3 => .Gone(at),
+                4 => .Areas([]),
+                5 => .CrashFile { path: "p", text: "$id" },
+                _ => if id == 0 { .Clean } else { .Restore },
+            }
+            learn(mut known, note)
+            all.push(note)
+        }
+        let again = known_notes(known)
+        heard(again) == heard(all) && again.len() <= 4 + 3
+    }
+}

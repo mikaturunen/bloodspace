@@ -27,8 +27,8 @@ git config core.hooksPath .githooks
 
 | Script | Tests |
 |---|---|
-| `mac/test/run.sh` | The shim's event queue, app threads, byte format, processes and file watch, without calling other apps; also with the address, undefined behaviour and thread sanitizers |
-| `mac/test_ui/run.sh` | Menu, windows and alerts without showing them, and how the host ends after a quit, a signal or a trap; also with sanitizers |
+| `blood test mac --asan`, `blood test mac --tsan` | The macOS layer with the address and thread sanitizers: event queue, app threads, processes, file watch. Set `BLOOD_NO_VERDICT_CACHE=1`, or an old result may be shown |
+| `app_test/run.sh` | How the app ends, with real processes, the real host and the real watchdog around a fake core: quit, signals, a trap, a hang, `kill -9`, a dying watchdog. Takes `--asan` or `--tsan`. Moves no window |
 | `cli/test/run.sh` | The built client against a scripted server on a temporary socket |
 | `tools/e2e.sh` | The real client against the server on a fake macOS: commands, events, hung apps, quitting, crash recovery. Uses its own socket and home |
 | `tools/test-install.sh` | Builds the app, then installs, updates and removes it in a temporary folder; also the shell completion. Never starts the app |

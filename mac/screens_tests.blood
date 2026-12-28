@@ -1,0 +1,72 @@
+namespace mac
+
+priv fn found(name: str, frame: (f64, f64, f64, f64), visible: (f64, f64, f64, f64)) -> FoundScreen {
+    FoundScreen {
+        name: name.clone()
+        frame: ScreenFrame { x: frame.0, y: frame.1, width: frame.2, height: frame.3 }
+        visible: ScreenFrame { x: visible.0, y: visible.1, width: visible.2, height: visible.3 }
+    }
+}
+
+priv fn rect(x: f64, y: f64, width: f64, height: f64) -> common.Rect { common.Rect { x, y, width, height } }
+
+test "screens have the main one's top left corner as origin" {
+    let all = screens_of([
+        found("", (-100.0, 1080.0, 100.0, 200.0), (-100.0, 1080.0, 100.0, 200.0)),
+        found("Main", (0.0, 0.0, 1920.0, 1080.0), (0.0, 0.0, 1920.0, 1055.0)),
+    ])
+    let left = rect(-100.0, -200.0, 100.0, 200.0)
+    let main = rect(0.0, 0.0, 1920.0, 1080.0)
+    let usable = rect(0.0, 25.0, 1920.0, 1055.0)
+    assert all == [
+        wm.Screen { appkit_id: 1, name: "", rect: left, visible_rect: left, is_main: false },
+        wm.Screen { appkit_id: 2, name: "Main", rect: main, visible_rect: usable, is_main: true },
+    ]
+    assert areas_of(all) == [Area { screen: left, usable: left }, Area { screen: main, usable }]
+}
+
+test "without a screen at the origin the first one is the main one" {
+    let one: (f64, f64, f64, f64) = (5.0, 0.0, 10.0, 10.0)
+    let two: (f64, f64, f64, f64) = (15.0, 0.0, 10.0, 20.0)
+    assert [s.is_main for s in screens_of([found("a", one, one), found("b", two, two)])] == [true, false]
+}
+
+test "the last screens stay while displays are being reconfigured" {
+    let at: (f64, f64, f64, f64) = (0.0, 0.0, 10.0, 10.0)
+    let one = screens_of([found("a", at, at)])
+    let other = screens_of([found("b", at, at)])
+    let list = ScreenList {}
+    assert update_screens(mut list, []) == .Same
+    assert update_screens(mut list, one) == .First
+    assert update_screens(mut list, one) == .Same
+    assert update_screens(mut list, []) == .Same
+    assert list.screens == one
+    assert update_screens(mut list, other) == .Changed
+    assert list.screens == other
+}
+
+// test_screens
+test "screens of this Mac" {
+    provide { std.sys.Host, Rt, Foundation, ScreenCalls } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_system_state(Hub.new(), Outbox.new())
+        defer release_system_state(move s)
+        publish_screens(s)
+        publish_screens(s)
+        let all = s.data.with_mutex { mut d => d.screens.screens.clone() }
+        for i in 0..all.len() {
+            let r = all[i].rect
+            let v = all[i].visible_rect
+            assert all[i].appkit_id == i + 1
+            assert r.width > 0.0 && r.height > 0.0
+            assert v.x >= r.x && v.y >= r.y && v.width <= r.width && v.height <= r.height
+            if all[i].is_main { assert r.x == 0.0 && r.y == 0.0 }
+        }
+        assert all.is_empty() || all.filter({ x => x.is_main }).len() == 1
+        assert s.hub.next(.Some(0)) == .None
+        s.outbox.post(.Clean)
+        let notes: Vec<Note> = if all.is_empty() { [.Clean] } else { [.Areas(areas_of(all)), .Clean] }
+        assert s.outbox.take() == notes
+    }
+}
