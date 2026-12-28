@@ -88,3 +88,15 @@ Format:
 - Answer: Yes. It describes a change in AeroSpace v0.20.0, and Bloodspace has no such version.
 - Based on: `Sources/Cli/_main.swift`
 - Changed: nothing
+
+## Q13: What happens to a queued key press when the mode changes?
+- Asked by: 2 and 1d, 2026-12-28
+- Answer: It runs the new mode's binding of the same key, and is dropped if there is none. So a quickly typed `alt-r`, `h` works. The orchestrator first said to drop all of them; that was wrong.
+- Based on: `HotkeyBinding.swift`, which looks up the binding when the handler runs
+- Changed: the comment of `set_hotkeys` in `wm/mac.blood`
+
+## Q14: How does read-only mode avoid changing windows?
+- Asked by: 2, 2026-12-28
+- Answer: The layer `wm.ReadOnlyMac` drops the calls that upstream guards. The server wraps its macOS layer in it.
+- Based on: the `isReadOnly` checks upstream
+- Changed: nothing yet

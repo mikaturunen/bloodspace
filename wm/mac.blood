@@ -249,7 +249,8 @@ pub shareable service Mac {
     /// Like `set_frame`, but waits until it is done. Only for quitting.
     fn set_frame_and_wait(w: NativeWindow, change: FrameChange)
 
-    /// Replaces all registered hotkeys. `KeyPressed` reports an index into `keys`.
+    /// Replaces all registered hotkeys. `KeyPressed` reports an index into `keys`. A press that is still
+    /// queued gets the index of the same key in the new list, and is dropped if the key isn't there.
     fn set_hotkeys(keys: Vec<Hotkey>)
     fn secure_input_enabled() -> bool
 
