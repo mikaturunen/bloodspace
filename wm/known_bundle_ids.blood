@@ -1,0 +1,84 @@
+/// Apps that need their own window type rules.
+namespace wm
+
+@derive(Copy, Eq, Show)
+pub enum KnownBundleId {
+    OnePassword
+    ActivityMonitor
+    Alacritty
+    BraveBrowser
+    Chrome
+    CleanShotX
+    Codex
+    Emacs
+    Finder
+    Ghostty
+    Gimp
+    IphoneSimulator
+    Iterm2
+    Kitty
+    Outlook
+    PhotoBooth
+    Qutebrowser
+    Rex
+    ScreenStudio
+    Slack
+    Steam
+    Typeless
+    Wezterm
+    WisprFlow
+    Xcode
+    ZenBrowser
+    Zoom
+    MozillaFirefox
+    MozillaFirefoxDeveloperEdition
+    MozillaFirefoxNightly
+    Vscode
+    Vscodium
+}
+
+pub fn KnownBundleId.from_str(id: str) -> Option<KnownBundleId> {
+    match id {
+        "com.1password.1password" => .Some(.OnePassword),
+        "com.apple.ActivityMonitor" => .Some(.ActivityMonitor),
+        "org.alacritty" => .Some(.Alacritty),
+        "com.brave.Browser" => .Some(.BraveBrowser),
+        "com.google.Chrome" => .Some(.Chrome),
+        "pl.maketheweb.cleanshotx" => .Some(.CleanShotX),
+        "com.openai.codex" => .Some(.Codex),
+        "org.gnu.Emacs" => .Some(.Emacs),
+        "com.apple.finder" => .Some(.Finder),
+        "com.mitchellh.ghostty" => .Some(.Ghostty),
+        "org.gimp.gimp-2.10" => .Some(.Gimp),
+        "com.apple.iphonesimulator" => .Some(.IphoneSimulator),
+        "com.googlecode.iterm2" => .Some(.Iterm2),
+        "net.kovidgoyal.kitty" => .Some(.Kitty),
+        "com.microsoft.Outlook" => .Some(.Outlook),
+        "com.apple.PhotoBooth" => .Some(.PhotoBooth),
+        "org.qutebrowser.qutebrowser" => .Some(.Qutebrowser),
+        "com.superlogical.rex" => .Some(.Rex),
+        "com.timpler.screenstudio" => .Some(.ScreenStudio),
+        "com.tinyspeck.slackmacgap" => .Some(.Slack),
+        "com.valvesoftware.steam.helper" => .Some(.Steam),
+        "now.typeless.desktop" => .Some(.Typeless),
+        "com.github.wez.wezterm" => .Some(.Wezterm),
+        "com.electron.wispr-flow" => .Some(.WisprFlow),
+        "com.apple.dt.Xcode" => .Some(.Xcode),
+        "app.zen-browser.zen" => .Some(.ZenBrowser),
+        "us.zoom.xos" => .Some(.Zoom),
+        "org.mozilla.firefox" => .Some(.MozillaFirefox),
+        "org.mozilla.firefoxdeveloperedition" => .Some(.MozillaFirefoxDeveloperEdition),
+        "org.mozilla.nightly" => .Some(.MozillaFirefoxNightly),
+        "com.microsoft.VSCode" => .Some(.Vscode),
+        "com.vscodium" => .Some(.Vscodium),
+        _ => .None,
+    }
+}
+
+pub fn KnownBundleId.is_firefox(id: KnownBundleId) -> bool {
+    id is .MozillaFirefox | .MozillaFirefoxDeveloperEdition | .MozillaFirefoxNightly | .ZenBrowser
+}
+
+pub fn RunningApp.known_id(app: RunningApp) -> Option<KnownBundleId> {
+    if app.bundle_id is .Some(id) { KnownBundleId.from_str(id) } else { .None }
+}

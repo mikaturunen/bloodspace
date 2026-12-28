@@ -1,0 +1,299 @@
+namespace wm.tests
+
+/// One case from upstream's `axDumps`. See `testdata/ax_dumps_tests.blood`.
+pub struct AxDump {
+    pub bundle_id: Option<str>
+    pub policy: wm.ActivationPolicy
+    pub level: Option<i64>
+    pub snapshot: wm.AxSnapshot
+    pub window_type: wm.WindowType
+    pub is_dialog: bool
+}
+
+priv fn check_window_type(d: AxDump) {
+    let app = app_of(d.bundle_id.clone(), d.policy)
+    assert wm.window_type(d.snapshot, app, d.level) == .Some(d.window_type)
+    assert wm.is_dialog_heuristic(d.snapshot, app, d.level) == .Some(d.is_dialog)
+    assert wm.is_window_heuristic(d.snapshot, app, d.level) == .Some(d.window_type != .Popup)
+}
+
+priv fn app_of(move bundle_id: Option<str>, policy: wm.ActivationPolicy) -> wm.RunningApp {
+    wm.RunningApp {
+        pid: 1
+        bundle_id
+        name: .None
+        exec_path: .None
+        bundle_path: .None
+        policy
+        hidden: false
+    }
+}
+
+priv fn regular(bundle_id: str) -> wm.RunningApp { app_of(.Some(bundle_id.clone()), .Regular) }
+
+const ON: wm.Attr<wm.AxButton> = .Present(wm.AxButton { enabled: .Present(true) })
+const OFF: wm.Attr<wm.AxButton> = .Present(wm.AxButton { enabled: .Present(false) })
+const HUNG: wm.Attr<wm.AxButton> = .Present(wm.AxButton { enabled: .Timeout })
+
+/// A window with all buttons that work, without focus.
+priv fn full() -> wm.AxSnapshot {
+    wm.AxSnapshot {
+        subrole: .Present("AXStandardWindow")
+        title: .Present("Notes")
+        close_button: ON
+        fullscreen_button: ON
+        zoom_button: ON
+        minimize_button: ON
+        is_focused: .Present(false)
+        is_main: .Present(false)
+        is_focused_window_of_app: .Present(false)
+    }
+}
+
+/// A context menu. Every popup rule has to look at every attribute to recognise it.
+priv fn popup() -> wm.AxSnapshot {
+    wm.AxSnapshot {
+        subrole: .Present("AXUnknown")
+        title: .Present("")
+        is_focused: .Present(false)
+        is_main: .Present(false)
+        is_focused_window_of_app: .Present(false)
+    }
+}
+
+const ATTRIBUTES: u64 = 10
+
+priv fn time_out(s: wm.AxSnapshot, attribute: u64) -> wm.AxSnapshot {
+    let out = s.clone()
+    match attribute {
+        0 => out.subrole = .Timeout,
+        1 => out.title = .Timeout,
+        2 => out.identifier = .Timeout,
+        3 => out.close_button = .Timeout,
+        4 => out.fullscreen_button = .Timeout,
+        5 => out.zoom_button = .Timeout,
+        6 => out.minimize_button = .Timeout,
+        7 => out.is_focused = .Timeout,
+        8 => out.is_main = .Timeout,
+        _ => out.is_focused_window_of_app = .Timeout,
+    }
+    out
+}
+
+/// The attributes, by the numbers of `time_out`, whose timeout leaves the type unknown.
+priv fn needed(s: wm.AxSnapshot, app: wm.RunningApp) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..ATTRIBUTES {
+        if wm.window_type(time_out(s, i), app, .Some(0)) == .None { out.push(i) }
+    }
+    out
+}
+
+test "an ordinary window needs only the subrole, close and fullscreen buttons" {
+    assert wm.window_type(full(), regular("a.b"), .Some(0)) == .Some(.Window)
+    assert needed(full(), regular("a.b")) == [0, 3, 4]
+}
+
+test "an ordinary popup needs everything except the identifier" {
+    assert wm.window_type(popup(), regular("a.b"), .Some(0)) == .Some(.Popup)
+    assert needed(popup(), regular("a.b")) == [0, 1, 3, 4, 5, 6, 7, 8, 9]
+}
+
+test "a Firefox window also needs the minimize button" {
+    assert wm.window_type(full(), regular("org.mozilla.firefox"), .Some(0)) == .Some(.Window)
+    assert needed(full(), regular("org.mozilla.firefox")) == [0, 3, 4, 6]
+}
+
+test "a Firefox popup needs everything except the identifier and title" {
+    assert wm.window_type(popup(), regular("org.mozilla.firefox"), .Some(0)) == .Some(.Popup)
+    assert needed(popup(), regular("org.mozilla.firefox")) == [0, 3, 4, 5, 6, 7, 8, 9]
+}
+
+test "only Ghostty and Xcode need the identifier" {
+    assert needed(full(), regular("com.mitchellh.ghostty")) == [0, 2, 3, 4]
+    assert needed(full(), regular("com.apple.dt.Xcode")) == [0, 2, 3, 4]
+    let quick = wm.AxSnapshot {
+        identifier: .Present("com.mitchellh.ghostty.quickTerminal")
+        ..full()
+    }
+    assert wm.window_type(quick, regular("com.mitchellh.ghostty"), .Some(0)) == .Some(.Popup)
+    assert needed(quick, regular("com.mitchellh.ghostty")) == [2]
+    let open = wm.AxSnapshot { identifier: .Present("open_quickly"), ..full() }
+    assert wm.window_type(open, regular("com.apple.dt.Xcode"), .Some(0)) == .Some(.Popup)
+    assert needed(open, regular("com.apple.dt.Xcode")) == [2]
+}
+
+test "iTerm2 without a fullscreen button is decided by that button alone" {
+    let s = wm.AxSnapshot { fullscreen_button: .Absent, ..full() }
+    assert wm.window_type(s, regular("com.googlecode.iterm2"), .Some(0)) == .Some(.Popup)
+    assert needed(s, regular("com.googlecode.iterm2")) == [4]
+}
+
+test "an accessory app without a close button is decided by that button alone, except Steam" {
+    let s = wm.AxSnapshot { close_button: .Absent, ..full() }
+    let app = app_of(.Some("a.b"), .Accessory)
+    assert wm.window_type(s, app, .Some(0)) == .Some(.Popup)
+    assert needed(s, app) == [3]
+    let steam = app_of(.Some("com.valvesoftware.steam.helper"), .Accessory)
+    assert wm.window_type(s, steam, .Some(0)) == .Some(.Window)
+    assert needed(s, steam) == [0, 3, 4]
+}
+
+test "an Emacs child frame is decided by the subrole alone" {
+    let s = wm.AxSnapshot { subrole: .Present("AXFloatingWindow"), ..full() }
+    assert wm.window_type(s, regular("org.gnu.Emacs"), .Some(0)) == .Some(.Popup)
+    assert needed(s, regular("org.gnu.Emacs")) == [0]
+}
+
+test "a hung enabled attribute of a button matters where a rule reads it" {
+    let fullscreen = wm.AxSnapshot { fullscreen_button: HUNG, ..full() }
+    let minimize = wm.AxSnapshot { minimize_button: HUNG, ..full() }
+    let close = wm.AxSnapshot { close_button: HUNG, ..full() }
+    for id in ["a.b", "com.mitchellh.ghostty", "com.superlogical.rex", "org.gnu.Emacs"] {
+        assert wm.window_type(fullscreen, regular(id), .Some(0)) == .None
+        assert wm.is_window_heuristic(fullscreen, regular(id), .Some(0)) == .Some(true)
+        assert wm.window_type(minimize, regular(id), .Some(0)) == .Some(.Window)
+        assert wm.window_type(close, regular(id), .Some(0)) == .Some(.Window)
+    }
+    assert wm.window_type(minimize, regular("org.mozilla.firefox"), .Some(0)) == .None
+    let both = wm.AxSnapshot { fullscreen_button: OFF, close_button: HUNG, ..full() }
+    assert wm.window_type(both, regular("com.mitchellh.ghostty"), .Some(0)) == .None
+    assert wm.window_type(both, regular("com.superlogical.rex"), .Some(0)) == .None
+    assert wm.window_type(both, regular("a.b"), .Some(0)) == .Some(.Dialog)
+}
+
+test "Rex without a fullscreen button floats without a look at the close button" {
+    let s = wm.AxSnapshot { fullscreen_button: .Absent, close_button: HUNG, ..full() }
+    assert wm.window_type(s, regular("com.superlogical.rex"), .Some(0)) == .Some(.Dialog)
+    assert wm.window_type(s, regular("com.mitchellh.ghostty"), .Some(0)) == .None
+}
+
+test "apps with reliable levels have windows only at the normal level" {
+    let hung = wm.AxSnapshot {
+        subrole: .Timeout
+        identifier: .Timeout
+        close_button: .Timeout
+        fullscreen_button: .Timeout
+    }
+    let ids = [
+        "com.tinyspeck.slackmacgap"
+        "com.google.Chrome"
+        "org.mozilla.firefox"
+        "org.mozilla.firefoxdeveloperedition"
+        "org.mozilla.nightly"
+        "app.zen-browser.zen"
+        "com.brave.Browser"
+        "com.timpler.screenstudio"
+        "pl.maketheweb.cleanshotx"
+        "com.googlecode.iterm2"
+        "com.microsoft.Outlook"
+        "com.openai.codex"
+        "com.electron.wispr-flow"
+        "com.apple.finder"
+        "now.typeless.desktop"
+    ]
+    for id in ids {
+        assert wm.window_type(hung, regular(id), .Some(3)) == .Some(.Popup)
+        assert wm.window_type(hung, regular(id), .None) == .Some(.Popup)
+        assert wm.window_type(hung, regular(id), .Some(0)) == .None
+        assert wm.window_type(full(), regular(id), .Some(0)) == .Some(.Window)
+    }
+    assert wm.window_type(full(), regular("a.b"), .Some(3)) == .Some(.Window)
+}
+
+test "some apps always float, before any attribute is read" {
+    let hung = wm.AxSnapshot { subrole: .Timeout }
+    assert wm.is_dialog_heuristic(hung, regular("com.apple.iphonesimulator"), .Some(0)) == .Some(true)
+    assert wm.is_dialog_heuristic(hung, regular("com.1password.1password"), .Some(3)) == .Some(true)
+    assert wm.is_dialog_heuristic(hung, regular("com.1password.1password"), .Some(0)) == .None
+    assert wm.is_dialog_heuristic(hung, regular("com.apple.PhotoBooth"), .Some(0)) == .None
+    assert wm.window_type(full(), regular("com.apple.PhotoBooth"), .Some(0)) == .Some(.Dialog)
+}
+
+test "these apps tile without a working fullscreen button" {
+    let s = wm.AxSnapshot { fullscreen_button: OFF, ..full() }
+    let ids = [
+        "org.gimp.gimp-2.10"
+        "com.google.Chrome"
+        "com.apple.ActivityMonitor"
+        "org.alacritty"
+        "net.kovidgoyal.kitty"
+        "com.github.wez.wezterm"
+        "org.qutebrowser.qutebrowser"
+        "com.googlecode.iterm2"
+        "org.gnu.Emacs"
+        "com.microsoft.VSCode"
+        "com.vscodium"
+        "com.valvesoftware.steam.helper"
+    ]
+    for id in ids { assert wm.window_type(s, regular(id), .Some(0)) == .Some(.Window) }
+    assert wm.window_type(s, app_of(.None, .Regular), .Some(0)) == .Some(.Dialog)
+    assert wm.window_type(s, regular("us.zoom.xos"), .Some(0)) == .Some(.Dialog)
+}
+
+test "a missing focused or main attribute speaks against a popup, except in Firefox" {
+    let focused = wm.AxSnapshot { is_focused: .Absent, subrole: .Present("AXDialog"), ..popup() }
+    let main = wm.AxSnapshot { is_main: .Absent, subrole: .Present("AXDialog"), ..popup() }
+    for s in [focused, main] {
+        assert wm.window_type(s, regular("a.b"), .Some(0)) == .Some(.Dialog)
+        assert wm.window_type(s, regular("org.mozilla.firefox"), .Some(0)) == .Some(.Popup)
+    }
+}
+
+test "the title counts only for a popup without a real one" {
+    let dialog = wm.AxSnapshot { subrole: .Present("AXDialog"), ..popup() }
+    for title in ["", "Window"] {
+        let s = wm.AxSnapshot { title: .Present(title.clone()), ..dialog.clone() }
+        assert wm.window_type(s, regular("a.b"), .Some(0)) == .Some(.Popup)
+    }
+    let untitled = wm.AxSnapshot { title: .Absent, ..dialog.clone() }
+    assert wm.window_type(untitled, regular("a.b"), .Some(0)) == .Some(.Popup)
+    let titled = wm.AxSnapshot { title: .Present("Open"), ..dialog.clone() }
+    assert wm.window_type(titled, regular("a.b"), .Some(0)) == .Some(.Dialog)
+}
+
+priv const SOME_IDS: [str; 9] = [
+    "a.b", "org.mozilla.firefox", "com.mitchellh.ghostty", "com.superlogical.rex"
+    "com.apple.dt.Xcode", "com.googlecode.iterm2", "org.gnu.Emacs", "org.qutebrowser.qutebrowser"
+    "com.valvesoftware.steam.helper"
+]
+
+priv fn draw_flag(mut t: std.Tape) -> wm.Attr<bool> {
+    match t.pick(3) { 0 => .Absent, 1 => .Present(false), _ => .Present(true) }
+}
+
+priv fn draw_button(mut t: std.Tape) -> wm.Attr<wm.AxButton> {
+    if t.pick(3) == 0 { .Absent } else { .Present(wm.AxButton { enabled: draw_flag(mut t) }) }
+}
+
+priv fn draw_text(mut t: std.Tape, options: [str]) -> wm.Attr<str> {
+    let i = t.pick(options.len() + 1)
+    if i == options.len() { .Absent } else { .Present(options[i].clone()) }
+}
+
+priv fn draw_snapshot(mut t: std.Tape) -> wm.AxSnapshot {
+    wm.AxSnapshot {
+        subrole: draw_text(mut t, ["AXStandardWindow", "AXDialog", "AXFloatingWindow", "AXUnknown"])
+        title: draw_text(mut t, ["", "Window", "Notes"])
+        identifier: draw_text(mut t, ["open_quickly", "com.mitchellh.ghostty.quickTerminal", "x"])
+        close_button: draw_button(mut t)
+        fullscreen_button: draw_button(mut t)
+        zoom_button: draw_button(mut t)
+        minimize_button: draw_button(mut t)
+        is_focused: draw_flag(mut t)
+        is_main: draw_flag(mut t)
+        is_focused_window_of_app: draw_flag(mut t)
+    }
+}
+
+test "a timeout can hide the type but never change it" {
+    verify.property(seed: 1, trials: 1000) { mut t =>
+        let s = draw_snapshot(mut t)
+        let policy: wm.ActivationPolicy = if t.pick(2) == 0 { .Regular } else { .Accessory }
+        let app = app_of(.Some(SOME_IDS[t.pick(9)].clone()), policy)
+        let level: Option<i64> = if t.pick(4) == 0 { .None } else { .Some(0) }
+        let whole = wm.window_type(s, app, level)
+        let cut = wm.window_type(time_out(s, t.pick(ATTRIBUTES)), app, level)
+        whole != .None && (cut == .None || cut == whole)
+    }
+}
