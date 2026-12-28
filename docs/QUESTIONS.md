@@ -145,4 +145,4 @@ Format:
 - Asked by: 6b, 2026-12-28
 - Answer: The lone half becomes U+FFFD and the rest of the title stays. The Objective-C layer made the whole title empty by mistake.
 - Based on: small programs by 6b for the conversion itself. That AeroSpace shows the same is expected from how its language converts text, and not run
-- Changed: the text conversion in `native/ax_api.blood`
+- Changed: the text conversion in `mac/ax_api.blood`
