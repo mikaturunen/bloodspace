@@ -96,8 +96,9 @@ their config. Child processes get `BLOODSPACE_*` variables and the `AEROSPACE_*`
 | 1a | `common`: argument parsers, help text, protocol | yes |
 | 1b | `wm` shell, config parser, key maps | yes |
 | 1c | `wm` tree, monitors (`rearrangeMonitors`), focus, layout, frozen and persisted world | yes |
-| 1d | `mac` AX shim, live layer, window heuristics | yes |
+| 1d | `mac` AX shim and live layer | yes |
 | 1e | `mac` native UI (see the checklist) | yes |
+| 1f | `wm` window type heuristics, tested against the upstream dumps | yes |
 | 2 | `wm` sessions: refresh, normalisation, closed-windows cache, window detection, focus callbacks | no, needs 1b and 1c |
 | 3a | tree-changing commands | yes |
 | 3b | query commands, format, JSON output, remaining commands | yes |
