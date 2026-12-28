@@ -1,0 +1,41 @@
+/// Makes `wm.FakeMac` slow where macOS is slow, and gives it real files.
+namespace server_fake
+
+/// As long as macOS waits for an app that hangs.
+const HANG_MS: u64 = 1000
+
+/// The server saves its layout in /tmp under the user's name. Here it goes to the test's `home`, so
+/// that a test never touches the layout of a real Bloodspace.
+priv fn real_path(home: str, path: str) -> str {
+    let prefix = "/tmp/bloodspace-"
+    if path.starts_with(prefix) { std.path.join(home, path[prefix.len()..].clone()) } else { path.clone() }
+}
+
+layer TestMac(move home: str): wm.Mac needs { wm.Mac, Pending, std.sys.Clock, std.sys.Fs } {
+    fn read(requests: Vec<wm.AxRequest>, mode: wm.ReadMode) -> Option<Vec<wm.AxReply>> {
+        let cancellable = mode is .Cancellable
+        if cancellable && Pending.wait_for_urgent(0) { return .None }
+        let replies = wm.Mac.read(requests, mode)?
+        if replies.any({ r => r is .Timeout }) {
+            Pending.count_slow_read()
+            if cancellable {
+                if Pending.wait_for_urgent(HANG_MS) { return .None }
+            } else {
+                std.sys.Clock.sleep(std.time.millis(HANG_MS.to_i64()))
+            }
+        }
+        .Some(replies)
+    }
+
+    fn read_file(path: str) -> wm.FileText {
+        let file = real_path(home, path)
+        if !(std.sys.Fs.exists(file) ?? false) { return .Missing }
+        let text: Option<str> = try std.sys.Fs.read_text(file)
+        match text { .Some(t) => .Text(t.clone()), .None => .Unreadable("not UTF-8") }
+    }
+    fn write_file(path: str, text: str) -> bool {
+        (try std.sys.write_text(real_path(home, path), text)).is_ok()
+    }
+    fn remove_file(path: str) { let _ = try std.sys.Fs.remove(real_path(home, path)) }
+    ..
+}

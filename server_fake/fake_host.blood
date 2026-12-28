@@ -1,0 +1,42 @@
+/// The program around the server.
+namespace server_fake
+
+struct HostSetup {
+    /// Without the program.
+    args: Vec<str> = []
+    /// The bundle id of another app that runs.
+    running: Option<str> = .None
+    /// The Accessibility permission is missing until `FakeAccess.answer`.
+    asks: bool = false
+}
+
+/// `FAKE_RUNNING` has a bundle id, and `FAKE_ASK=1` takes the permission away.
+fn setup_from_env() -> HostSetup needs { std.sys.Env } {
+    HostSetup {
+        args: std.os.args()
+        running: std.sys.Env.var_non_empty("FAKE_RUNNING")
+        asks: std.sys.Env.var_non_empty("FAKE_ASK") is .Some(_)
+    }
+}
+
+shareable service FakeAccess {
+    fn answer(granted: bool)
+}
+
+priv fn release_answers(move c: std.sync.Channel<bool>) { std.sync.Channel.release(move c) }
+
+layer FakeHost(move setup: HostSetup): server.Host, FakeAccess {
+    let answers: std.sync.Channel<bool> = std.sync.Channel.new<bool>(0)
+    defer release_answers(move answers)
+
+    fn args() -> Vec<str> {
+        let out: Vec<str> = ["server_fake"]
+        out.append_move(setup.args.clone())
+        out
+    }
+    fn wait_for_accessibility() -> bool {
+        !setup.asks || (answers.recv() ?? false)
+    }
+    fn is_running(bundle_id: str) -> bool { setup.running == .Some(bundle_id.clone()) }
+    fn answer(granted: bool) { let _ = answers.send(granted) }
+}

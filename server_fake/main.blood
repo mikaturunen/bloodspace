@@ -1,2 +1,43 @@
-/// The server on a fake macOS, for end-to-end tests: not implemented yet.
+/// The server on a fake macOS, for end-to-end tests. `tools/e2e.sh` drives it with the real client and
+/// with the control channel (`control.blood`). It's never part of the app and can't reach the real
+/// windows, because it doesn't depend on `mac`.
 namespace server_fake
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, wm.FakeMac } {
+        // Without it, the test would take the place of the user's own Bloodspace.
+        let socket = std.sys.Env.var_non_empty(common.ENV_SOCKET) ?? {
+            std.sys.Stdio.eprintln("Set ${common.ENV_SOCKET} to a path for this test")
+            return 2
+        }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let setup = setup_from_env()
+        provide { FakeEvents, TestMac(move home), FakeHost(move setup) } { run_fake(socket).to_u8() }
+    }
+}
+
+/// Runs the server and next to it the control channel.
+fn run_fake(socket: str) -> i32 needs {
+    FakeAccess, Pending, server.Host, wm.FakeCtl, wm.Mac, wm.MacEvents, std.sys.Env, std.sys.Fs,
+    std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks
+} {
+    let path = "$socket.ctl"
+    let listener = std.sys.Unix.listen_with_mode(path, 16, 0o600) catch {
+        e => {
+            std.sys.Stdio.eprintln("The control channel failed: $e")
+            return 2
+        }
+    }
+    let code: i32 = 0
+    scope {
+        let control = fork { serve_control(listener) }
+        // See `server.run_core`.
+        let kick = fork { () }
+        code = server.run()
+        kick.join_ok()
+        control.cancel()
+    }
+    std.sys.Net.close_quiet(move listener)
+    let _ = try std.sys.Fs.remove(path)
+    code
+}
