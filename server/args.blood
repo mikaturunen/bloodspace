@@ -1,0 +1,49 @@
+/// The arguments of the app itself, following `initServerArgs` in `initAppBundle.swift`.
+namespace server
+
+@derive(Eq, Show)
+struct ServerArgs { config_path: Option<str> = .None, read_only: bool = false }
+
+/// Ends the program early with a text for stdout or stderr.
+@derive(Eq, Show)
+struct Exit { code: i32, out: str = "", err: str = "" }
+
+priv fn help(program: str) -> str {
+    """
+    USAGE: $program [<options>]
+
+    OPTIONS:
+      -h, --help              Print help
+      -v, --version           Print Bloodspace.app version
+      --config-path <path>    Config path. It will take priority over ~/.bloodspace.toml
+                              and $${XDG_CONFIG_HOME}/bloodspace/bloodspace.toml
+      --read-only             Disable window management.
+                              Useful if you want to use only debug-windows or other query commands.
+    """
+}
+
+priv fn bad_args(message: str) -> Exit { Exit { code: common.EXIT_FAIL, err: message.clone() } }
+
+/// `args` doesn't include the program. Doesn't check whether the config exists.
+fn parse_args(program: str, args: [str]) -> ServerArgs fails { Exit } {
+    for a in args {
+        if a == "-h" || a == "--help" { fail Exit { code: common.EXIT_OK, out: help(program) } }
+    }
+    let parsed = ServerArgs {}
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--version" | "-v" => fail Exit { code: common.EXIT_OK, out: common.version_and_hash() }
+            "--config-path" => {
+                i += 1
+                if i == args.len() { fail bad_args("Missing <path> in --config-path flag") }
+                parsed.config_path = .Some(args[i].clone())
+            }
+            "--read-only" => { parsed.read_only = true }
+            // AeroSpace also names the first argument here, not the wrong one.
+            _ => fail bad_args("Unrecognized flag '${args[0]}'")
+        }
+        i += 1
+    }
+    parsed
+}

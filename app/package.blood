@@ -3,7 +3,7 @@ Package {
     deps: [
         Dep { name: "common" }
         Dep { name: "wm" }
-        Dep { name: "server" }
+        Dep { name: "server", caps: [.Env, .Fs, .Net, .Scheduler, .Stdio] }
         Dep { name: "mac", allow_ffi: true }
     ]
 }

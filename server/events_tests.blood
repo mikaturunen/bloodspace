@@ -1,0 +1,26 @@
+namespace server
+
+priv fn text(e: wm.ServerEvent) -> str { event_message(e).encode() }
+
+test "events have the fields of AeroSpace's" {
+    let window = common.WindowId { raw: 5 }
+    assert text(.FocusChanged { window: .Some(window), workspace: "a" })
+        == "{\"_event\":\"focus-changed\",\"windowId\":5,\"workspace\":\"a\"}"
+    assert text(.FocusChanged { window: .None, workspace: "a" })
+        == "{\"_event\":\"focus-changed\",\"workspace\":\"a\"}"
+    assert text(.FocusedMonitorChanged { workspace: "a", monitor: 2 })
+        == "{\"_event\":\"focused-monitor-changed\",\"monitorId\":2,\"workspace\":\"a\"}"
+    assert text(.FocusedWorkspaceChanged { workspace: "b", prev_workspace: "a" })
+        == "{\"_event\":\"focused-workspace-changed\",\"prevWorkspace\":\"a\",\"workspace\":\"b\"}"
+    assert text(.ModeChanged { mode: .None }) == "{\"_event\":\"mode-changed\"}"
+    assert text(.BindingTriggered { mode: "main", binding: "alt-h" })
+        == "{\"_event\":\"binding-triggered\",\"binding\":\"alt-h\",\"mode\":\"main\"}"
+    let detected: wm.ServerEvent = .WindowDetected {
+        window
+        workspace: .Some("a")
+        app_bundle_id: .Some("x.y")
+        app_name: .None
+    }
+    assert text(detected)
+        == "{\"_event\":\"window-detected\",\"appBundleId\":\"x.y\",\"windowId\":5,\"workspace\":\"a\"}"
+}

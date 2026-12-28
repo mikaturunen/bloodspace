@@ -1,0 +1,35 @@
+/// What subscribers get for each event.
+namespace server
+
+fn event_message(e: wm.ServerEvent) -> common.EventMessage {
+    match e {
+        .FocusChanged { window, workspace } => common.EventMessage {
+            event: .FocusChanged
+            window_id: window
+            workspace: .Some(workspace.clone())
+        }
+        .FocusedMonitorChanged { workspace, monitor } => common.EventMessage {
+            event: .FocusedMonitorChanged
+            workspace: .Some(workspace.clone())
+            monitor_id: .Some(monitor)
+        }
+        .FocusedWorkspaceChanged { workspace, prev_workspace } => common.EventMessage {
+            event: .FocusedWorkspaceChanged
+            workspace: .Some(workspace.clone())
+            prev_workspace: .Some(prev_workspace.clone())
+        }
+        .ModeChanged { mode } => common.EventMessage { event: .ModeChanged, mode: mode.clone() }
+        .WindowDetected { window, workspace, app_bundle_id, app_name } => common.EventMessage {
+            event: .WindowDetected
+            window_id: .Some(window)
+            workspace: workspace.clone()
+            app_bundle_id: app_bundle_id.clone()
+            app_name: app_name.clone()
+        }
+        .BindingTriggered { mode, binding } => common.EventMessage {
+            event: .BindingTriggered
+            mode: .Some(mode.clone())
+            binding: .Some(binding.clone())
+        }
+    }
+}

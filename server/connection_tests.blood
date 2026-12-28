@@ -1,0 +1,171 @@
+namespace server
+
+priv fn request(args: Vec<str>) -> common.ClientRequest { common.ClientRequest { args: args.clone() } }
+priv fn request_bytes(args: Vec<str>) -> Vec<u8> { common.frame(request(args).encode()) }
+
+priv fn connected() -> Connection {
+    let c = Connection {}
+    c.receive(common.encode_u32(common.PROTOCOL_VERSION))
+    assert c.next_work() == .None
+    let _ = sent(mut c)
+    c
+}
+
+/// Everything the client can read now.
+priv fn sent(mut c: Connection) -> Vec<u8> {
+    let out = c.output.view_of()[c.sent..].to_vec()
+    c.did_send(out.len())
+    out
+}
+
+priv fn sent_messages(mut c: Connection) -> Vec<str> {
+    let bytes = sent(mut c)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let size = std.bytes.load_u32_le(bytes, at).to_u64()
+        out.push(std.text.from_utf8_slice(bytes.view_of()[at + 4..at + 4 + size]) ?? "?")
+        at += size + 4
+    }
+    out
+}
+
+priv fn sent_answer(mut c: Connection) -> common.ServerAnswer {
+    let messages = sent_messages(mut c)
+    assert messages.len() == 1
+    match common.ServerAnswer.decode(std.bytes.of_str(messages[0])) {
+        .Ok(a) => a.clone()
+        .Err(_) => answer(-1, "", "")
+    }
+}
+
+test "every client gets the version, and a wrong one is closed" {
+    let c = Connection {}
+    c.receive(common.encode_u32(7))
+    assert c.next_work() == .None
+    assert !c.is_done()
+    assert sent(mut c) == common.encode_u32(common.PROTOCOL_VERSION)
+    assert c.is_done()
+}
+
+test "requests come one at a time" {
+    let c = connected()
+    c.receive(request_bytes(["a"]))
+    c.receive(request_bytes(["b"]))
+    assert c.next_work() == .Some(.Run(request(["a"])))
+    assert !c.wants_input()
+    assert c.next_work() == .None
+    c.finish(answer(0, "x", ""))
+    assert sent_answer(mut c) == answer(0, "x", "")
+    assert c.next_work() == .Some(.Run(request(["b"])))
+}
+
+test "bad JSON is answered and the connection stays open" {
+    let c = connected()
+    c.receive(common.frame("{\"a\""))
+    c.receive(request_bytes(["a"]))
+    assert c.next_work() is .Some(_)
+    let a = sent_answer(mut c)
+    assert a.exit_code == 2
+    assert a.stderr == "Can't parse request 'Optional(\"{\\\"a\\\"\")'.\nError: The data couldn’t be read because it isn’t in the correct format."
+}
+
+test "a huge size is refused at once" {
+    let c = connected()
+    c.receive(common.encode_u32(std.u32.MAX))
+    assert c.next_work() == .None
+    assert sent_answer(mut c).stderr == "Error: The request is longer than 67108864 bytes"
+    assert c.is_done()
+}
+
+test "subscribing" {
+    let c = connected()
+    c.receive(request_bytes(["subscribe", "mode-changed"]))
+    let work = c.next_work()
+    assert work == .Some(.Subscribe { events: [.ModeChanged], send_initial: true })
+    let mode = common.EventMessage { event: .ModeChanged, mode: .Some("main") }
+    // Too early: the core hasn't answered yet.
+    c.notify(mode)
+    assert sent_messages(mut c).is_empty()
+    c.subscribe([.ModeChanged], [mode.clone()])
+    c.notify(common.EventMessage { event: .FocusChanged })
+    c.notify(mode)
+    assert sent_messages(mut c) == [mode.encode(), mode.encode()]
+    assert c.wants_input()
+    assert !c.is_done()
+    c.ended = true
+    assert c.is_done()
+}
+
+test "bad arguments of subscribe" {
+    let c = connected()
+    c.receive(request_bytes(["subscribe"]))
+    assert c.next_work() == .None
+    assert sent_answer(mut c).stderr == "Either --all or at least one <event> must be specified"
+    c.receive(request_bytes(["subscribe", "-h"]))
+    assert c.next_work() == .None
+    assert sent_answer(mut c).stdout.starts_with("USAGE: subscribe")
+}
+
+test "a subscriber that doesn't read is dropped" {
+    let c = connected()
+    c.subscribe([.ModeChanged], [])
+    let e = common.EventMessage { event: .ModeChanged, mode: .Some("main") }
+    let count: u64 = 0
+    while !c.is_done() {
+        c.notify(e)
+        count += 1
+    }
+    assert count * (e.encode().len() + 4) > MAX_BACKLOG
+    assert (count - 1) * (e.encode().len() + 4) <= MAX_BACKLOG
+}
+
+test "a client that stopped sending still gets its answer" {
+    let c = connected()
+    c.receive(request_bytes(["a"]))
+    assert c.next_work() is .Some(_)
+    c.finish(answer(0, "x", ""))
+    c.ended = true
+    assert !c.is_done()
+    assert sent_answer(mut c).stdout == "x"
+    assert c.is_done()
+}
+
+priv fn conversation() -> Vec<u8> {
+    let out = common.encode_u32(common.PROTOCOL_VERSION)
+    let requests: Vec<Vec<str>> = [["list-modes"], ["echo", "é"], ["subscribe", "--bad"], ["true"]]
+    for args in requests {
+        out.append_move(request_bytes(args))
+        out.append_move(common.frame("[]"))
+    }
+    out
+}
+
+/// What the client gets and what the core sees, if the bytes arrive in these pieces. Like the real
+/// loop, it reads only while the connection wants input.
+priv fn replay(bytes: [u8], cuts: Vec<u64>) -> (Vec<u8>, Vec<str>) {
+    let c = Connection {}
+    let seen: Vec<str> = []
+    let from: u64 = 0
+    for cut in cuts {
+        c.receive(bytes[from..cut])
+        from = cut
+        while c.next_work() is .Some(work) {
+            seen.push("$work")
+            c.finish(answer(0, "", ""))
+        }
+    }
+    (sent(mut c), seen)
+}
+
+test "it doesn't matter how the bytes are split" {
+    let bytes = conversation()
+    let whole = replay(bytes, [bytes.len()])
+    assert whole.1.len() == 3
+    verify.property(seed: 1, trials: 200) { mut t =>
+        let cuts: Vec<u64> = [t.pick(bytes.len()) for _ in 0..t.pick(20)]
+        cuts.push(bytes.len())
+        cuts.sort()
+        replay(bytes, cuts) == whole
+    }
+}
