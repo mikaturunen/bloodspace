@@ -74,6 +74,7 @@ static void *run_core(void *host) {
     if (trap != 0) {
       NSString *report = trap_report(trap);
       bs_ax_restore_all(BS_RESTORE_LIMIT_MS);
+      bs_app_save_crash_file();
       NSLog(@"The core trapped. %@", report);
       bs_app_report_crash(report);
       // The core left its state as it was, so nothing of it may run anymore, not even exit handlers.

@@ -34,6 +34,9 @@ pub struct FakeState {
     pub now_ms: u64 = 0
     pub files: Map<str, str> = Map.new()
     pub unreadable: Set<str> = Set.new()
+    /// What `write_file_on_crash` keeps.
+    pub crash_file: Option<(str, str)> = .None
+    pub last_spawn_env: Map<str, str> = Map.new()
     pub tray: Tray = Tray {}
     pub window_is_at: Option<bool> = .Some(true)
     pub ask_to_restore: bool = false
@@ -71,6 +74,9 @@ pub shareable service FakeCtl {
     fn set_window_is_at(answer: Option<bool>)
     fn set_ask_to_restore(answer: bool)
     fn focused() -> Option<NativeWindow>
+    /// The path and the text that a crash would write.
+    fn crash_file() -> Option<(str, str)>
+    fn last_spawn_env() -> Map<str, str>
     fn clear_log()
 }
 
@@ -205,8 +211,10 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
     fn set_hotkeys(keys: Vec<Hotkey>) { st.with_mutex { mut s => s.hotkeys = keys.clone() } }
     fn secure_input_enabled() -> bool { st.with_mutex { mut s => s.secure_input } }
     fn spawn(program: str, args: Vec<str>, env: Map<str, str>) {
-        let _ = env.len()
-        st.with_mutex { mut s => s.log.push("spawn $program ${std.text.join(args, " ")}") }
+        st.with_mutex { mut s =>
+            s.log.push("spawn $program ${std.text.join(args, " ")}")
+            s.last_spawn_env = env.clone()
+        }
     }
     fn change_volume(change: AudioChange, show: bool) {
         st.with_mutex { mut s => s.log.push("volume $change $show") }
@@ -224,11 +232,17 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         st.with_mutex { mut s => { let _ = s.files.insert(path.clone(), text.clone()) } }
         true
     }
-    fn show_message(title: str, body: str) {
+    fn show_message(title: str, body: str, has_warnings: bool) {
+        let _ = has_warnings
         st.with_mutex { mut s => s.log.push("message $title: $body") }
     }
     fn set_tray(tray: Tray) { st.with_mutex { mut s => s.tray = tray.clone() } }
     fn set_start_at_login(on: bool) { st.with_mutex { mut s => s.log.push("start-at-login $on") } }
+    fn last_spawn_env() -> Map<str, str> { st.with_mutex { mut s => s.last_spawn_env.clone() } }
+    fn os_version() -> str { "Version 26.0 (Build 1)" }
+    fn app_version(pid: i32) -> AppVersion {
+        AppVersion { short: .Some("1.$pid"), build: .Some("$pid") }
+    }
     fn tray() -> Tray { st.with_mutex { mut s => s.tray.clone() } }
 
     fn watch_mouse_moves(on: bool) { st.with_mutex { mut s => s.log.push("watch-mouse $on") } }
@@ -237,6 +251,10 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
         st.with_mutex { mut s => s.window_is_at }
     }
     fn remove_file(path: str) { st.with_mutex { mut s => { let _ = s.files.remove(path) } } }
+    fn write_file_on_crash(path: str, text: str) {
+        st.with_mutex { mut s => s.crash_file = .Some((path.clone(), text.clone())) }
+    }
+    fn crash_file() -> Option<(str, str)> { st.with_mutex { mut s => s.crash_file.clone() } }
     fn watch_file(path: Option<str>) { st.with_mutex { mut s => s.log.push("watch-file $path") } }
     fn open_in_editor(path: str) { st.with_mutex { mut s => s.log.push("open $path") } }
     fn login_session_id() -> Option<u32> { .Some(1) }

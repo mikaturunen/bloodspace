@@ -25,6 +25,9 @@ blood check >/dev/null 2>&1 || gap "blood check fails"
 lint=$(blood lint 2>&1 | grep -c ' lint\[')
 [ "$lint" = 0 ] || gap "$lint lint findings"
 blood test 2>&1 | tail -1 | grep -q '^ok ' || gap "blood test fails"
+for t in mac/test/run.sh mac/test_ui/run.sh cli/test/run.sh; do
+  "$t" >/dev/null 2>&1 || gap "$t fails or is missing"
+done
 [ ! -x tools/build-app.sh ] || tools/build-app.sh >/dev/null 2>&1 || gap "the app doesn't build"
 [ ! -x tools/e2e.sh ] || tools/e2e.sh >/dev/null 2>&1 || gap "the end-to-end test fails"
 [ ! -s docs/CONFORMANCE.md ] || ! grep -q '| open |' docs/CONFORMANCE.md || gap "open conformance findings"

@@ -1,7 +1,0 @@
-/// What this client was built from. The server sends the same text with each answer.
-namespace cli.client
-
-priv const VERSION: str = "0.0.0-SNAPSHOT"
-priv const GIT_HASH: str = "SNAPSHOT"
-
-fn client_version_and_hash() -> str { "$VERSION $GIT_HASH" }

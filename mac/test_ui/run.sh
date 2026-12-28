@@ -21,7 +21,8 @@ fail() { echo "FAILED: $*" >&2; failed=1; }
 host_case() {
   mode=$1 want=$2 signal=$3
   shift 3
-  "$out/host" "$mode" 2>"$out/log" &
+  rm -f "$out/world"
+  "$out/host" "$mode" "$out/world" 2>"$out/log" &
   pid=$!
   (sleep 20; kill -KILL "$pid") 2>/dev/null &
   watchdog=$!
@@ -40,6 +41,11 @@ host_case() {
   for text in "$@"; do
     grep -q -- "$text" "$out/log" || { fail "$mode/$signal: no '$text' in the output"; cat "$out/log" >&2; }
   done
+  # Only a trap leaves the file.
+  case $mode in
+    trap*) [ "$(cat "$out/world" 2>/dev/null)" = "saved world" ] || fail "$mode/$signal: the crash file wasn't written" ;;
+    *) [ ! -e "$out/world" ] || fail "$mode/$signal: a crash file without a crash" ;;
+  esac
   ! grep -q unreachable "$out/log" || fail "$mode/$signal: the core went on after a trap"
 }
 

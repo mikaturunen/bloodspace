@@ -31,6 +31,10 @@ pub struct RunningApp {
     pub hidden: bool
 }
 
+/// `CFBundleShortVersionString` and `CFBundleVersion` of an app.
+@derive(Eq, Show)
+pub struct AppVersion { pub short: Option<str> = .None, pub build: Option<str> = .None }
+
 /// One accessibility attribute. A slow app gives `Timeout`, which isn't the same as `Absent`.
 @derive(Copy, Eq, Show)
 pub enum Attr<T> { Present(T), Absent, Timeout }
@@ -220,6 +224,9 @@ pub shareable service Mac {
     fn running_apps() -> Vec<RunningApp>
     fn frontmost_pid() -> Option<i32>
     fn screen_is_locked() -> bool
+    /// Such as "Version 26.5.1 (Build 25F80)".
+    fn os_version() -> str
+    fn app_version(pid: i32) -> AppVersion
     /// Joins letters and separate accents into single characters where Unicode has them, so that
     /// equal-looking texts match. macOS and users write both forms.
     fn composed(text: str) -> str
@@ -259,11 +266,14 @@ pub shareable service Mac {
     /// Replaces the file in one step. Returns false if that failed.
     fn write_file(path: str, text: str) -> bool
     fn remove_file(path: str)
+    /// The host writes `text` to `path` if the core traps. A new call replaces the last one.
+    fn write_file_on_crash(path: str, text: str)
     /// Watches one file instead of the previous one. `.None` stops it.
     fn watch_file(path: Option<str>)
     fn open_in_editor(path: str)
-    /// Shows a window with a text, such as the errors in the config.
-    fn show_message(title: str, body: str)
+    /// Shows a window with a text, such as the errors in the config. An empty `body` closes it.
+    /// `has_warnings` makes the window's reload button report warnings again.
+    fn show_message(title: str, body: str, has_warnings: bool)
     fn set_tray(tray: Tray)
     /// The lock badge that explains why hotkeys don't work. Showing it twice does nothing.
     fn show_secure_input(on: bool)

@@ -22,6 +22,8 @@ size_t bs_app_args(uint8_t *out, size_t cap);
 // Shows the menu bar item, then waits until the user grants the permission. False if the app is asked
 // to quit meanwhile.
 bool bs_app_wait_for_accessibility(void);
+// Keeps a file that the host writes if the core traps. A new call replaces the last one.
+void bs_app_write_file_on_crash(const uint8_t *path, size_t path_len, const uint8_t *text, size_t text_len);
 // Whether another process with this bundle id runs.
 bool bs_app_is_running(const uint8_t *bundle_id, size_t len);
 
@@ -29,6 +31,8 @@ bool bs_app_is_running(const uint8_t *bundle_id, size_t len);
 void bs_app_set_args(int argc, char *const *argv);
 // Ends every wait of the core, now and later.
 void bs_app_cancel_waits(void);
+// Writes the file that the core left for a crash, if there is one.
+void bs_app_save_crash_file(void);
 
 #ifdef __OBJC__
 #import <AppKit/AppKit.h>

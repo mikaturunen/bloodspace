@@ -1,10 +1,6 @@
 /// The socket to the server: connecting, the version handshake, and messages.
 namespace cli.client
 
-/// Overrides the socket's path, so that a test can run its own server. AeroSpace has no such
-/// variable.
-pub const ENV_SOCKET: str = "BLOODSPACE_SOCKET"
-
 priv const MAX_READ: u64 = 262_144
 
 /// Why there is no usable connection. `Socket` holds an errno.
@@ -46,17 +42,9 @@ priv fn errno(kind: std.sys.IoKind) -> i32 {
     }
 }
 
-fn socket_path() -> str needs { std.sys.Env } {
-    std.sys.Env.var_non_empty(ENV_SOCKET) ?? common.socket_path(user_name())
-}
-
-priv fn user_name() -> str needs { std.sys.Env } {
-    std.sys.Env.var_non_empty("USER") ?? std.sys.Env.var_non_empty("LOGNAME") ?? ""
-}
-
 /// Connects to the server and compares the protocol versions.
 fn open_connection() -> std.os.Fd needs { std.sys.Env, std.sys.Net, std.sys.Unix } fails { ConnectError } {
-    let fd = try { std.sys.Unix.connect(socket_path())? } catch {
+    let fd = try { std.sys.Unix.connect(common.socket_path_from_env())? } catch {
         e => fail ConnectError.Socket(errno(e.kind))
     }
     errdefer std.sys.Net.close_quiet(move fd)

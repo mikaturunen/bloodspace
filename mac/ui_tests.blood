@@ -56,10 +56,3 @@ test "an argument that is not UTF-8 becomes empty and keeps its place" {
     let bytes: Vec<u8> = ['a', 0, 0xff, 0, 'b', 0]
     assert split_args(bytes) == ["a", "", "b"]
 }
-
-test "message reports warnings" {
-    assert reports_warnings("Parsed '/a' with 2 warning(s). Feel free to close this window.\n\nx")
-    assert reports_warnings("Failed to parse '/a'. 1 error(s). 10 warning(s)\n\nx")
-    assert !reports_warnings("Failed to parse '/a'. 1 error(s). 0 warning(s)\n\n3 warning(s)")
-    assert !reports_warnings("")
-}

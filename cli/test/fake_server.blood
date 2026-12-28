@@ -80,7 +80,7 @@ priv fn answer(
         exit_code
         stdout: stdout.clone()
         stderr: stderr.clone()
-        server_version_and_hash: cli.client.client_version_and_hash()
+        server_version_and_hash: common.version_and_hash()
     })?
 }
 

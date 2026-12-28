@@ -19,6 +19,31 @@ size_t bs_app_args(uint8_t *out, size_t cap) {
   return arguments.length;
 }
 
+// MARK: The file for a crash
+
+static NSData *crash_text;
+static NSString *crash_path;
+
+static NSObject *crash_lock(void) {
+  static NSObject *lock;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ lock = [NSObject new]; });
+  return lock;
+}
+
+void bs_app_write_file_on_crash(const uint8_t *path, size_t path_len, const uint8_t *text, size_t text_len) {
+  @synchronized(crash_lock()) {
+    crash_path = [[NSString alloc] initWithBytes:path length:path_len encoding:NSUTF8StringEncoding];
+    crash_text = [NSData dataWithBytes:text length:text_len];
+  }
+}
+
+void bs_app_save_crash_file(void) {
+  @synchronized(crash_lock()) {
+    if (crash_path.length) [crash_text writeToFile:crash_path atomically:YES];
+  }
+}
+
 // MARK: Waits of the core
 
 // Guards the two flags and the answers of `ask`.
