@@ -34,7 +34,7 @@ start() {
   shift 2
   rm -f "$world"
   : >"$log"
-  env "$@" "$program" "$mode" "$world" "$lock" >>"$log" 2>>"$log" &
+  env "$@" "$program" "$mode" "$world" "$out/socket" >>"$log" 2>>"$log" &
   app=$!
   # So that a hanging app ends the test.
   (sleep 30; kill -KILL "$app") >/dev/null 2>&1 &
@@ -150,7 +150,7 @@ watch() {
   got=$?
 }
 no_reports
-"$program" messages "$world" "$lock" >"$out/messages"
+"$program" messages "$world" "$out/socket" >"$out/messages"
 size=$(wc -c <"$out/messages")
 case="all messages"; watch "$size"
 [ "$got" = 0 ] || fail "status $got"

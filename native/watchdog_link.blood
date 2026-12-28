@@ -35,11 +35,20 @@ priv struct Link { outbox: Outbox, program: str, args: WatchdogArgs, original_st
 @derive(Copy)
 priv struct Watchdog { pid: i32, pipe: i32 }
 
+/// What `start_watchdog` needs to know. `original_stderr` comes from `save_stderr`.
+pub struct WatchdogSetup { pub lock_path: str, pub original_stderr: i32, pub temp_dir: str }
+
+/// The setup for the server on `socket`, which waits for this lock when it starts.
+pub fn watchdog_setup(socket: str, original_stderr: i32) -> WatchdogSetup needs { std.sys.Env } {
+    let temp_dir = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    WatchdogSetup { lock_path: "$socket.restoring", original_stderr, temp_dir }
+}
+
 /// Starts the watchdog and sends it everything from `outbox` from now on. Unless stderr is a terminal, it goes to a file
-/// from here on, and only the watchdog writes that to `original_stderr`, which comes from `save_stderr`.
+/// from here on, and only the watchdog writes that to the original one.
 /// Call it once, and only after the user has granted the permission.
-pub fn start_watchdog(outbox: Outbox, lock_path: str, original_stderr: i32) needs {
-    CrashSys, LinkSys, Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+pub fn start_watchdog(outbox: Outbox, setup: WatchdogSetup) needs {
+    CrashSys, LinkSys, Threads, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
 } {
     let program = std.sys.Process.self_path() catch {
         e => {
@@ -48,10 +57,10 @@ pub fn start_watchdog(outbox: Outbox, lock_path: str, original_stderr: i32) need
             return
         }
     }
-    let log = move_stderr_to_file()
-    let args = WatchdogArgs { lock_path: lock_path.clone(), has_log: log is .Some(_) }
+    let log = move_stderr_to_file(setup.temp_dir)
+    let args = WatchdogArgs { lock_path: setup.lock_path.clone(), has_log: log is .Some(_) }
     let _ = outbox.start_writing()
-    let link = Link { outbox: outbox.share(), program, args, original_stderr, log }
+    let link = Link { outbox: outbox.share(), program, args, original_stderr: setup.original_stderr, log }
     match move std.hot.try_box_new_shared<Link>(move link) {
         .Ok(handle) => {
             if !start_thread(LinkSys.on_writer(), handle) { give_up(std.hot.box_into_inner<Link>(handle)) }

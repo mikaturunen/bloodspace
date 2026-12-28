@@ -49,14 +49,13 @@ fn private_fd(fd: i32) -> i32 needs { CrashSys } fails { std.os.Errno } {
 /// itself goes to a file later.
 pub fn save_stderr() -> i32 needs { CrashSys } { private_fd(STDERR) ?? STDERR }
 
-/// Sends stderr to a deleted file and returns its descriptor. `.None` if stderr is a terminal, where the user sees
+/// Sends stderr to a deleted file in `temp_dir` and returns its descriptor. `.None` if stderr is a terminal, where the user sees
 /// everything anyway, or if it fails.
-fn move_stderr_to_file() -> Option<i32> needs {
-    CrashSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+fn move_stderr_to_file(temp_dir: str) -> Option<i32> needs {
+    CrashSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
 } {
     if std.sys.Stdio.is_tty(STDERR) { return .None }
-    let dir = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
-    let path = std.path.join(dir, "bloodspace-stderr-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    let path = std.path.join(temp_dir, "bloodspace-stderr-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
     try {
         let opened = std.sys.Fs.open(path, .ReadWriteCreateNew)?
         defer std.sys.Fs.close_quiet(move opened)

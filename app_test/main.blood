@@ -1,7 +1,7 @@
 /// The real host and the real watchdog around a fake core, to test how the app ends with real processes.
 /// `app_test/run.sh` drives it. It shows nothing on screen, calls no other app and is never part of the app.
 ///
-/// Arguments: MODE, the path for the crash file, the path of the lock.
+/// Arguments: MODE, the path for the crash file, the path of the socket, which only gives the lock its name.
 namespace app_test
 
 extern service TestCalls {
@@ -93,7 +93,9 @@ fn on_core(handle: u64) -> u64 {
         if native.CoreStart.take(handle) is .Some(start) {
             let args = std.os.args()
             let original_stderr = native.save_stderr()
-            if args[0] != "read-only" { native.start_watchdog(start.outbox, args[2], original_stderr) }
+            if args[0] != "read-only" {
+                native.start_watchdog(start.outbox, native.watchdog_setup(args[2], original_stderr))
+            }
             for n in sample_notes(args[1]) { start.outbox.post(n) }
             std.sys.Stdio.eprintln("core: a line on stderr")
             if args[0] == "child" { start_child(start.hub, start.outbox, original_stderr) }

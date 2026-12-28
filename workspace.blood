@@ -1,1 +1,1 @@
-Workspace { members: ["common", "wm", "mac", "native", "server", "app", "server_fake", "cli", "app_test", "login_item"], toolchain: "0.0.25" }
+Workspace { members: ["common", "wm", "mac", "native", "server", "app", "server_fake", "cli", "app_test", "login_item", "app_native"], toolchain: "0.0.25" }

@@ -1,0 +1,31 @@
+/// Stands in for the parts that aren't merged yet. The app must not be started with these: not implemented yet.
+namespace app_native
+
+layer UnfinishedRestorer: native.Restorer {
+    fn found(_home: native.Home) {}
+    fn gone(_w: wm.NativeWindow) {}
+    fn restore(_areas: Vec<native.Area>, _limit_ms: u64) {}
+}
+
+layer UnfinishedAx: native.Ax {
+    fn read(_requests: Vec<wm.AxRequest>, _mode: wm.ReadMode) -> Option<Vec<wm.AxReply>> { .None }
+    fn window_is_at(_p: common.Point) -> Option<bool> { .None }
+    fn set_frame(_w: wm.NativeWindow, _change: wm.FrameChange, _wait: bool) {}
+    fn set_native_fullscreen(_w: wm.NativeWindow, _on: bool) {}
+    fn set_native_minimized(_w: wm.NativeWindow, _on: bool) {}
+    fn close_window(_w: wm.NativeWindow) {}
+    fn focus_window(_w: wm.NativeWindow, _app_only: bool) {}
+}
+
+layer UnfinishedUi: native.Ui {
+    fn set_tray(_tray: wm.Tray) {}
+    fn show_message(_title: str, _body: str, _has_warnings: bool) {}
+    fn show_secure_input(_on: bool) {}
+    fn show_volume(_level: f64, _muted: bool) {}
+    fn set_start_at_login(_on: bool) {}
+    fn open_in_editor(_path: str) {}
+    fn ask_to_restore() -> bool { false }
+    fn wait_for_accessibility() -> bool { false }
+    fn is_running(_bundle_id: str) -> bool { false }
+    fn show_error(_text: str) {}
+}
