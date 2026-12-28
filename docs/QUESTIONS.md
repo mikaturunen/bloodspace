@@ -28,3 +28,9 @@ Format:
 - Answer: Only `LICENSE` at the root, with the copyright lines of Mika Turunen and Nikita Bobko. The app bundle includes it. Code copied from another project must be reported so that its notice can be handled.
 - Based on: the user's words
 - Changed: `tools/done.sh` checks both copyright lines and that `legal/` stays away
+
+## Q3: What must the live layer put into `AxSnapshot` when a value is missing?
+- Asked by: 1f, 2026-12-28
+- Answer: Keep `Absent` separate from `Present(false)` for `is_focused` and `is_main`; a missing value counts against a popup. `is_focused_window_of_app` is `Timeout` if the app's focused window or the window's own id times out, and `Present(false)` if the app has no focused window. An unknown window level is `Absent`, which rules treat as "not normal".
+- Based on: `AxUiElementWindowType.swift`, all 139 upstream dumps
+- Changed: nothing

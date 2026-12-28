@@ -78,7 +78,7 @@ deliberate difference.
     to a socket.
 12. **Child processes** start detached with a custom environment and are reaped, so no zombies remain.
 13. **Decisions in Blood, mechanics in the shim.** Window heuristics run on an `AxSnapshot` with nested
-    button attributes and the app's focused window, tested against the 132 upstream `axDumps`. These
+    button attributes and the app's focused window, tested against the 139 upstream `axDumps`. These
     are JSON5, which `std.json` rejects, so they need a small reader or a conversion step.
 
 ## Naming
