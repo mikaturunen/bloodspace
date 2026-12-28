@@ -36,6 +36,53 @@ test "the mouse blocks post events" {
     }
 }
 
+/// Doesn't watch the mouse. Its monitor is a text.
+priv struct FakeMonitors { log: Vec<str> = [], blocks: Vec<Block> = [] }
+
+layer MouseMonitors.Recorded(move fake: Shared<Mutex<FakeMonitors>>): MouseMonitors needs { Rt } {
+    fn add(events: u64, handler: Block) -> Option<Obj> {
+        fake.with_mutex { mut f =>
+            f.log.push("add $events")
+            f.blocks.push(handler)
+        }
+        .Some(text("the monitor"))
+    }
+    fn remove(monitor: Obj) { fake.with_mutex { mut f => f.log.push("remove ${to_str(monitor)}") } }
+}
+
+/// With `NSEventMaskMouseMoved`.
+priv const WATCH: str = "add 32"
+priv const UNWATCH: str = "remove the monitor"
+
+test "mouse moves are watched once, and not anymore when nobody needs them" {
+    provide { std.sys.Host, Rt, SystemCalls, SystemProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_system_state(Hub.new(), Outbox.new())
+        defer release_system_state(move s)
+        let o = make_system_object(s)
+        let fake = Shared.new_mutex<FakeMonitors>(FakeMonitors {})
+        defer Shared.release_mutex(move fake)
+        provide { MouseMonitors.Recorded(fake.share()) } {
+            let steps: Vec<(bool, Vec<str>)> = [
+                (false, []), (true, [WATCH]), (true, []), (false, [UNWATCH]), (false, []), (true, [WATCH]), (false, [UNWATCH]),
+            ]
+            for (on, want) in steps {
+                s.data.with_mutex { mut d => d.watches_moves = on }
+                apply_mouse(s, handle_of(o))
+                assert fake.with_mutex { mut f => std.mem.replace(mut f.log, []) } == want
+            }
+        }
+        let blocks = fake.with_mutex { mut f => f.blocks.clone() }
+        // A block lives forever, so there is only one.
+        assert blocks.len() == 2 && blocks[0].raw == blocks[1].raw
+        SystemProbe.start(SystemProbe.with_block(SystemProbe.operation(), blocks[0]))
+        assert s.hub.next(.Some(0)) == .Some(.MouseMoved)
+        assert s.hub.next(.Some(0)) == .None
+        retire_system_object(o)
+    }
+}
+
 test "a mouse event has its place" {
     provide { SystemCalls } {
         let event = SystemCalls.mouse_event(0, MOVED_EVENT, MousePoint { x: 12.0, y: 34.0 }, 0)

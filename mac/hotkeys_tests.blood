@@ -75,3 +75,50 @@ test "a press becomes an event of its key" {
         assert s.hub.next(.Some(0)) == .None
     }
 }
+
+/// Refuses the key code 13. The reference of a key is its id times 100.
+layer HotkeyRegistry.Recorded(move log: Shared<Mutex<Vec<str>>>): HotkeyRegistry {
+    fn register(code: u32, modifiers: u32, id: HotkeyId, mut registered: u64) -> i32 {
+        assert id.signature == HOTKEY_SIGNATURE
+        log.with_mutex { mut l => l.push("register $code with $modifiers as ${id.id}") }
+        if code == 13 { return -9878 }
+        registered = id.id.to_u64() * 100
+        0
+    }
+    fn unregister(registered: u64) -> i32 {
+        log.with_mutex { mut l => l.push("unregister $registered") }
+        0
+    }
+}
+
+test "registered hotkeys are remembered, and refused ones are tried again" {
+    provide { std.sys.Host, Rt, HotkeyCalls } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_system_state(Hub.new(), Outbox.new())
+        defer release_system_state(move s)
+        let log = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex(move log)
+        provide { HotkeyRegistry.Recorded(log.share()) } {
+            let steps: Vec<(Vec<wm.Hotkey>, Vec<str>)> = [
+                ([hotkey(1), hotkey(2)], ["register 1 with 2048 as 1", "register 2 with 2048 as 2"])
+                ([hotkey(2), hotkey(1)], [])
+                ([hotkey(2), hotkey(13)], ["unregister 100", "register 13 with 2048 as 3"])
+                ([hotkey(2), hotkey(13)], ["register 13 with 2048 as 4"])
+                ([hotkey(3), hotkey(2)], ["register 3 with 2048 as 5"])
+            ]
+            for (keys, want) in steps {
+                s.hub.set_keys(keys)
+                apply_hotkeys(s)
+                assert log.with_mutex { mut l => std.mem.replace(mut l, []) } == want
+            }
+            for id in [2u32, 5, 1] { hotkey_pressed(s, HotkeyId { signature: HOTKEY_SIGNATURE, id }) }
+            assert s.hub.next(.Some(0)) == .Some(.KeyPressed(1))
+            assert s.hub.next(.Some(0)) == .Some(.KeyPressed(0))
+            assert s.hub.next(.Some(0)) == .None
+            s.hub.set_keys([])
+            apply_hotkeys(s)
+            assert log.with_mutex { mut l => l.clone() } == ["unregister 200", "unregister 500"]
+        }
+    }
+}

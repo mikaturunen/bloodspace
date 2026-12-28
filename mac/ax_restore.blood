@@ -3,7 +3,7 @@
 namespace mac
 
 /// How the watchdog reaches the windows of an app. Tests put a fake one here.
-priv service Reach {
+pub service Reach {
     /// The app itself. For `drop`.
     fn app(pid: i32) -> Obj
     fn listed(app: Obj) -> wm.Attr<Vec<Element>>
@@ -13,14 +13,14 @@ priv service Reach {
     /// `AXEnhancedUserInterface`.
     fn animates(app: Obj) -> wm.Attr<bool>
     fn set_animates(app: Obj, on: bool)
-    /// No request to this window takes longer than a tenth of a second from now on.
-    fn hurry(w: Obj)
+    /// No request to `o`, the app or a window, takes longer than this from now on.
+    fn limit(o: Obj, seconds: f32)
     /// What the other functions give lives until the job ends, unless it is kept.
     fn keep(o: Obj)
     fn drop(o: Obj)
 }
 
-priv layer Reach.Live: Reach needs { AxApi, Rt, Foundation } {
+pub layer Reach.Live: Reach needs { AxApi, AxWire, Rt, Foundation } {
     fn app(pid: i32) -> Obj {
         limit_ax_requests()
         AxApi.app_element(pid)
@@ -42,7 +42,7 @@ priv layer Reach.Live: Reach needs { AxApi, Rt, Foundation } {
     fn set_frame(w: Obj, change: wm.FrameChange, job: Running) { change_frame(w, change, job) }
     fn animates(app: Obj) -> wm.Attr<bool> { attr_bool(ax_get(app, ENHANCED_UI)) }
     fn set_animates(app: Obj, on: bool) { ax_set_bool(app, ENHANCED_UI, on) }
-    fn hurry(w: Obj) { let _ = AxApi.set_timeout(w, 0.1) }
+    fn limit(o: Obj, seconds: f32) { let _ = AxWire.set_timeout(o, seconds) }
     fn keep(o: Obj) { let _ = Rt.retain(o) }
     fn drop(o: Obj) { Rt.release(o) }
 }
@@ -75,6 +75,29 @@ priv fn centred(size: common.Size, now: Option<common.Rect>, areas: [Area]) -> c
     }
 }
 
+// ---- How long to wait for an app ----
+
+/// An app that is only busy has this long to answer all questions of a look or a restore together. After it, an app
+/// that hangs still has to be told about all its windows, within the limit of the watchdog for everything.
+priv const PATIENCE_MS: u64 = 1000
+/// Seconds for a request to an app that is out of time. It gets the request, whether or not somebody waits.
+priv const HURRY: f32 = 0.02
+
+@derive(Copy)
+priv struct Patience { until: u64, hangs: bool = false }
+
+priv fn new_patience() -> Patience needs { std.sys.Clock } {
+    Patience { until: std.sys.Clock.now() + PATIENCE_MS * 1_000_000 }
+}
+
+priv fn Patience.is_over(p: Patience) -> bool needs { std.sys.Clock } { p.hangs || std.sys.Clock.now() >= p.until }
+
+/// Before the next `requests` to `o`: together they get the time that is left.
+priv fn Patience.share_out(p: Patience, o: Obj, requests: u64) needs { Reach, std.sys.Clock } {
+    let left = if p.is_over() { 0.0 } else { (p.until - std.sys.Clock.now()).to_f64() / 1.0e9 }
+    Reach.limit(o, std.num.max((left / requests.to_f64()).to_f32(), HURRY))
+}
+
 // ---- An app and the windows that the watchdog holds ----
 
 priv const FIRST_DELAY_MS: u64 = 1000
@@ -104,11 +127,18 @@ priv fn hold_if_wanted(mut k: Keeper, e: Element) needs { Reach } {
 
 /// An app lists only the windows of the current Space, and not the background tabs. So each window is
 /// held from the moment the app has found it.
-priv fn look_for_missing(mut k: Keeper) needs { Reach, std.sys.Clock } {
+priv fn look_for_missing(mut k: Keeper, mut p: Patience) needs { Reach, std.sys.Clock } {
     if !lacks_some(k) { return }
+    p.share_out(k.app, 1)
     let list = Reach.listed(k.app)
     if list is .Present(all) { for e in all { hold_if_wanted(mut k, e) } }
-    if !(list is .Timeout) && lacks_some(k) && Reach.focused(k.app) is .Present(e) { hold_if_wanted(mut k, e) }
+    if list is .Timeout { p.hangs = true }
+    if !p.hangs && lacks_some(k) {
+        p.share_out(k.app, 1)
+        let focused = Reach.focused(k.app)
+        if focused is .Present(e) { hold_if_wanted(mut k, e) }
+        if focused is .Timeout { p.hangs = true }
+    }
     k.next_look = std.sys.Clock.now() + k.delay_ms * 1_000_000
 }
 
@@ -123,35 +153,61 @@ priv fn look_if_due(mut k: Keeper) -> f64 needs { Reach, std.sys.Clock } {
     if !lacks_some(k) { return FOREVER }
     if std.sys.Clock.now() >= k.next_look {
         k.delay_ms = std.num.min(k.delay_ms * 2, LAST_DELAY_MS)
-        look_for_missing(mut k)
+        look_for_missing(mut k, mut new_patience())
     }
     let now = std.sys.Clock.now()
     if k.next_look > now { (k.next_look - now).to_f64() / 1.0e9 } else { 0.0 }
 }
 
-/// Moves what it can. An app that hangs is asked nothing more, but still told where its windows go.
+/// Moves what it can. An app that hangs is asked nothing more, but still told where its windows go: first the
+/// place of each one, because the time may not be enough for the sizes too.
 priv fn restore_windows(mut k: Keeper, homes: [Home], areas: [Area], job: Running) needs { Reach, std.sys.Clock } {
     keep_only(mut k, [h.at.id for h in homes])
+    let p = new_patience()
+    p.share_out(k.app, 1)
     let animates = Reach.animates(k.app)
-    let hangs = animates is .Timeout
-    if animates is .Present(true) { Reach.set_animates(k.app, false) }
-    let missing: Vec<Home> = []
-    for h in homes {
-        if held_window(k, h.at.id) is .Some(w) { put_home(w, h, areas, job, mut hangs) } else { missing.push(h) }
+    if animates is .Timeout { p.hangs = true }
+    if animates is .Present(true) {
+        p.share_out(k.app, 1)
+        Reach.set_animates(k.app, false)
     }
-    if !hangs { look_for_missing(mut k) }
-    for h in missing { if held_window(k, h.at.id) is .Some(w) { put_home(w, h, areas, job, mut hangs) } }
-    if animates is .Present(true) { Reach.set_animates(k.app, true) }
+    let missing: Vec<Home> = []
+    let unsized: Vec<Resize> = []
+    for h in homes {
+        if held_window(k, h.at.id) is .Some(w) { put_home(w, h, areas, job, mut p, mut unsized) } else { missing.push(h) }
+    }
+    if !p.hangs { look_for_missing(mut k, mut p) }
+    for h in missing {
+        if held_window(k, h.at.id) is .Some(w) { put_home(w, h, areas, job, mut p, mut unsized) }
+    }
+    for r in unsized {
+        p.share_out(r.w, 1)
+        Reach.set_frame(r.w, wm.FrameChange { top_left: .None, size: .Some(r.size) }, job)
+    }
+    if animates is .Present(true) {
+        p.share_out(k.app, 1)
+        Reach.set_animates(k.app, true)
+    }
 }
 
-priv fn put_home(w: Obj, home: Home, areas: [Area], job: Running, mut hangs: bool) needs { Reach } {
-    let now = if hangs { wm.Attr<common.Rect>.Timeout } else { Reach.frame(w) }
-    if now is .Timeout {
-        hangs = true
-        Reach.hurry(w)
+/// A window that is in its place and still needs its size.
+@derive(Copy)
+priv struct Resize { w: Obj, size: common.Size }
+
+/// As long as there is time, all at once: a window can refuse a place with its old size.
+priv fn put_home(w: Obj, home: Home, areas: [Area], job: Running, mut p: Patience, mut unsized: Vec<Resize>)
+    needs { Reach, std.sys.Clock } {
+    let now: Option<common.Rect> = .None
+    if !p.hangs {
+        p.share_out(w, 1)
+        match Reach.frame(w) { .Present(r) => { now = .Some(r) }, .Timeout => { p.hangs = true }, .Absent => {} }
     }
-    let to = centred(home.size, if now is .Present(r) { .Some(r) } else { .None }, areas)
-    Reach.set_frame(w, wm.FrameChange { top_left: .Some(to.top_left()), size: .Some(to.size()) }, job)
+    let to = centred(home.size, now, areas)
+    let is_late = p.is_over()
+    p.share_out(w, 3)
+    let size: Option<common.Size> = if is_late { .None } else { .Some(to.size()) }
+    Reach.set_frame(w, wm.FrameChange { top_left: .Some(to.top_left()), size }, job)
+    if is_late { unsized.push(Resize { w, size: to.size() }) }
 }
 
 /// `app` is a box of this thread.
@@ -169,7 +225,7 @@ pub layer Backend.Holding: Backend needs { Reach, std.sys.Clock } {
             .Hold(ids) => {
                 keep_only(mut k, ids)
                 k.delay_ms = FIRST_DELAY_MS
-                look_for_missing(mut k)
+                look_for_missing(mut k, mut new_patience())
             },
             .Restore { homes, areas } => restore_windows(mut k, homes, areas, job),
             _ => {},
@@ -193,7 +249,7 @@ pub shareable extern service RestorerEntry {
 @export("bs_ax_restorer_thread")
 fn on_restorer_thread(ticket: u64) -> u64 {
     provide { std.sys.Host, Rt, Foundation, Threads, Loops, AxApi } {
-        provide { Reach.Live, Backend.Holding } { run_app(ticket) }
+        provide { AxWire.Live, Reach.Live, Backend.Holding } { run_app(ticket) }
     }
     0
 }

@@ -1,5 +1,12 @@
 namespace mac
 
+extern service VolumeProbe {
+    @objc_class("NSAppleScript") fn ns_script() -> Class
+    @objc("initWithSource:") fn init_script(o: Obj, source: Obj) -> Obj
+    @objc("executeAndReturnError:") fn execute(script: Obj, error: u64) -> Option<Obj>
+    @objc("stringValue") fn string_value(result: Obj) -> Option<Obj>
+}
+
 test "each change writes the level first and then whether it is muted" {
     assert volume_writes(.Up, .Some(0.5), true) == [.Level(0.5625), .Muted(false)]
     assert volume_writes(.Down, .Some(0.5), false) == [.Level(0.4375), .Muted(false)]
@@ -18,10 +25,26 @@ test "steps do nothing if the output has no volume" {
     assert volume_writes(.Down, .None, false) == []
 }
 
-test "the level of this Mac is between 0 and 1" {
-    provide { VolumeCalls } {
-        let level = read_volume_level() ?? 0.0
-        assert level >= 0.0 && level <= 1.0
-        let _ = read_volume_muted()
+/// What AppleScript says about the volume. It only reads.
+priv fn volume_setting(name: str) -> str needs { Rt, VolumeProbe } {
+    let source = text("($name of (get volume settings)) as text")
+    let script = VolumeProbe.init_script(Rt.alloc(VolumeProbe.ns_script()), source)
+    defer Rt.release(script)
+    let result = VolumeProbe.execute(script, 0) ?? { return "" }
+    if VolumeProbe.string_value(result) is .Some(s) { to_str(s) } else { "" }
+}
+
+test "the level and the mute of this Mac are what AppleScript says" {
+    provide { Rt, VolumeCalls, VolumeProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let percent = volume_setting("output volume")
+        if read_volume_level() is .Some(level) {
+            let difference = level * 100.0 - std.num.parse_i64(percent)?.to_f64()
+            assert difference > -1.0 && difference < 1.0
+            assert volume_setting("output muted") == "${read_volume_muted()}"
+        } else {
+            assert percent == "missing value"
+        }
     }
 }

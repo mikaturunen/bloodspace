@@ -105,12 +105,12 @@ priv fn retire_system_object(o: Obj) needs { Rt } {
 
 @export("bs_system_start")
 fn on_start(this: Obj, _cmd: Sel, _argument: u64) {
-    provide { Rt, Foundation, SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls } {
+    provide { Rt, Foundation, SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls, MouseMonitors.Live } {
         let handle = handle_of(this)
         with_system(handle) { s =>
             publish_screens(s)
             observe_workspace(this)
-            let _ = add_mouse_monitor(LEFT_MOUSE_UP, make_block(SystemCalls.on_mouse_up().raw(), handle))
+            let _ = MouseMonitors.add(LEFT_MOUSE_UP, make_block(SystemCalls.on_mouse_up().raw(), handle))
             listen_for_hotkeys(handle)
         }
     }
@@ -133,11 +133,6 @@ fn on_workspace(this: Obj, _cmd: Sel, notification: Obj) {
     }
 }
 
-@export("bs_system_keys")
-fn on_keys(this: Obj, _cmd: Sel, _argument: u64) {
-    provide { Rt, HotkeyCalls } { with_system(handle_of(this)) { s => apply_hotkeys(s) } }
-}
-
 // ---- The mouse ----
 
 priv const LEFT_MOUSE_UP: u64 = 1 << 2
@@ -145,9 +140,15 @@ priv const MOUSE_MOVED: u64 = 1 << 5
 /// kCGEventMouseMoved
 priv const MOVED_EVENT: u32 = 5
 
-/// Hears about events in other apps.
-priv fn add_mouse_monitor(events: u64, handler: Block) -> Option<Obj> needs { SystemCalls } {
-    SystemCalls.add_monitor(SystemCalls.ns_event(), events, handler)
+/// They hear about events in other apps. A service, so that tests don't watch the real mouse.
+priv service MouseMonitors {
+    fn add(events: u64, handler: Block) -> Option<Obj>
+    fn remove(monitor: Obj)
+}
+
+priv layer MouseMonitors.Live: MouseMonitors needs { SystemCalls } {
+    fn add(events: u64, handler: Block) -> Option<Obj> { SystemCalls.add_monitor(SystemCalls.ns_event(), events, handler) }
+    fn remove(monitor: Obj) { SystemCalls.remove_monitor(SystemCalls.ns_event(), monitor) }
 }
 
 @export("bs_system_mouse_up")
@@ -162,24 +163,24 @@ fn on_mouse_moved(b: Block, _event: u64) {
 
 @export("bs_system_mouse")
 fn on_mouse(this: Obj, _cmd: Sel, _argument: u64) {
-    provide { Rt, SystemCalls } {
+    provide { Rt, SystemCalls, MouseMonitors.Live } {
         let handle = handle_of(this)
         with_system(handle) { s => apply_mouse(s, handle) }
     }
 }
 
 /// Starts or stops the monitor of mouse moves, as `watches_moves` says.
-priv fn apply_mouse(s: SystemState, handle: u64) needs { Rt, SystemCalls } {
+priv fn apply_mouse(s: SystemState, handle: u64) needs { Rt, SystemCalls, MouseMonitors } {
     let (on, monitor, known) = s.data.with_mutex { mut d => (d.watches_moves, d.moves_monitor, d.moves_block) }
     if on == monitor.is_some() { return }
     if monitor is .Some(m) {
-        SystemCalls.remove_monitor(SystemCalls.ns_event(), m)
+        MouseMonitors.remove(m)
         Rt.release(m)
         s.data.with_mutex { mut d => d.moves_monitor = .None }
         return
     }
     let block = known ?? make_block(SystemCalls.on_mouse_moved().raw(), handle)
-    let added = add_mouse_monitor(MOUSE_MOVED, block)
+    let added = MouseMonitors.add(MOUSE_MOVED, block)
     if added is .Some(m) { let _ = Rt.retain(m) }
     s.data.with_mutex { mut d =>
         d.moves_block = .Some(block)

@@ -13,6 +13,20 @@ pub shareable extern service HotkeyCalls {
     priv fn log(text: Obj) = "NSLog"
 }
 
+/// The calls of `HotkeyCalls` that take keys away from other apps. Tests record them in a fake, which Blood
+/// doesn't allow for an `extern service`.
+priv service HotkeyRegistry {
+    fn register(code: u32, modifiers: u32, id: HotkeyId, mut registered: u64) -> i32
+    fn unregister(registered: u64) -> i32
+}
+
+priv layer HotkeyRegistry.Live: HotkeyRegistry needs { HotkeyCalls } {
+    fn register(code: u32, modifiers: u32, id: HotkeyId, mut registered: u64) -> i32 {
+        HotkeyCalls.register(code, modifiers, id, HotkeyCalls.dispatcher(), 0, mut registered)
+    }
+    fn unregister(registered: u64) -> i32 { HotkeyCalls.unregister(registered) }
+}
+
 /// `EventTypeSpec`
 @repr(C) @derive(Copy)
 priv struct HotkeyEventKind { class: u32, kind: u32 }
@@ -57,27 +71,32 @@ priv fn hotkey_change(registered: Vec<RegisteredKey>, keys: Vec<wm.Hotkey>) -> H
     change
 }
 
-priv fn register_hotkey(key: wm.Hotkey, id: u32) -> Option<RegisteredKey> needs { Rt, HotkeyCalls } {
+priv fn register_hotkey(key: wm.Hotkey, id: u32) -> Option<RegisteredKey> needs { Rt, HotkeyCalls, HotkeyRegistry } {
     let raw: u64 = 0
     let own_id = HotkeyId { signature: HOTKEY_SIGNATURE, id }
     let modifiers = carbon_modifiers(key.modifiers)
-    let e = HotkeyCalls.register(key.key_code.to_u32(), modifiers, own_id, HotkeyCalls.dispatcher(), 0, mut raw)
+    let e = HotkeyRegistry.register(key.key_code.to_u32(), modifiers, own_id, mut raw)
     if e == 0 { return .Some(RegisteredKey { key, id, raw }) }
     HotkeyCalls.log(text("Can't register the hotkey with key code ${key.key_code}: error $e"))
     .None
 }
 
 /// Registers what `Hub.keys` says. Only on the main thread.
-priv fn apply_hotkeys(s: SystemState) needs { Rt, HotkeyCalls } {
+priv fn apply_hotkeys(s: SystemState) needs { Rt, HotkeyCalls, HotkeyRegistry } {
     let list = s.data.with_mutex { mut d => std.mem.replace(mut d.hotkeys, HotkeyList {}) }
     let change = hotkey_change(list.registered, s.hub.keys())
-    for r in change.dropped { let _ = HotkeyCalls.unregister(r.raw) }
+    for r in change.dropped { let _ = HotkeyRegistry.unregister(r.raw) }
     let now = HotkeyList { registered: change.kept.clone(), last_id: list.last_id }
     for key in change.added {
         now.last_id += 1
         if register_hotkey(key, now.last_id) is .Some(r) { now.registered.push(r) }
     }
     s.data.with_mutex { mut d => d.hotkeys = now.clone() }
+}
+
+@export("bs_system_keys")
+fn on_keys(this: Obj, _cmd: Sel, _argument: u64) {
+    provide { Rt, HotkeyCalls, HotkeyRegistry.Live } { with_system(handle_of(this)) { s => apply_hotkeys(s) } }
 }
 
 priv fn hotkey_pressed(s: SystemState, pressed: HotkeyId) {

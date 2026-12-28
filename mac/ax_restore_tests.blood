@@ -62,7 +62,7 @@ priv layer Reach.Fake(move fake: Shared<Mutex<FakeWindows>>): Reach {
     }
     fn animates(_app: Obj) -> wm.Attr<bool> { fake.with_mutex { mut f => f.animates } }
     fn set_animates(_app: Obj, on: bool) { fake.with_mutex { mut f => f.log.push("animates $on") } }
-    fn hurry(w: Obj) { fake.with_mutex { mut f => f.log.push("hurry${w.raw}") } }
+    fn limit(_o: Obj, _seconds: f32) {}
     fn keep(o: Obj) { fake.with_mutex { mut f => f.kept.push(o.raw) } }
     fn drop(o: Obj) { fake.with_mutex { mut f => f.kept.retain { x => x != o.raw } } }
 }
@@ -128,7 +128,7 @@ test "the watchdog finds a window that the app showed too late" {
             let k = Keeper { app: Obj { raw: 42 } }
             assert look_if_due(mut k) == FOREVER
             keep_only(mut k, [1, 2])
-            look_for_missing(mut k)
+            look_for_missing(mut k, mut new_patience())
             assert k.held.len() == 0 && lacks_some(k)  // it timed out
             let wait = look_if_due(mut k)
             assert wait > 0.5 && wait <= 1.0
@@ -139,7 +139,7 @@ test "the watchdog finds a window that the app showed too late" {
             let _ = look_if_due(mut k)
             assert !lacks_some(k) && look_if_due(mut k) == FOREVER
             assert fake.with_mutex({ mut f => f.kept.clone() }) == [1, 2]  // 3 isn't wanted
-            for _ in 0..3 { look_for_missing(mut k) }
+            for _ in 0..3 { look_for_missing(mut k, mut new_patience()) }
             assert log_of(fake).len() == 3  // nothing more to ask
             keep_only(mut k, [2])
             assert fake.with_mutex({ mut f => f.kept.clone() }) == [2] && k.held.len() == 1
@@ -155,7 +155,7 @@ test "the focused window counts although it isn't in the list" {
         provide { Reach.Fake(fake.share()) } {
             let k = Keeper { app: Obj { raw: 42 } }
             keep_only(mut k, [1, 2])
-            look_for_missing(mut k)
+            look_for_missing(mut k, mut new_patience())
             assert !lacks_some(k)
         }
         Shared.release_mutex(move fake)
@@ -186,7 +186,7 @@ test "a restore moves the held windows first and looks once more for the others"
         provide { Reach.Fake(fake.share()) } {
             let k = Keeper { app: Obj { raw: 42 } }
             keep_only(mut k, [1, 2, 3])
-            look_for_missing(mut k)
+            look_for_missing(mut k, mut new_patience())
             let _ = log_of(fake)
             restore_windows(mut k, [home_of(2), home_of(1), home_of(3)], [LEFT, RIGHT], job)
             assert log_of(fake) == [
@@ -206,15 +206,15 @@ test "an app that hangs is asked once, and all its windows are still told where 
         provide { Reach.Fake(fake.share()) } {
             let k = Keeper { app: Obj { raw: 42 } }
             keep_only(mut k, [1, 2, 3, 4])
-            look_for_missing(mut k)
+            look_for_missing(mut k, mut new_patience())
             let _ = log_of(fake)
             restore_windows(mut k, [home_of(1), home_of(2), home_of(3), home_of(4)], [LEFT], job)
             assert log_of(fake) == [
-                "frame1", "move1 300,250 400x300", "frame2", "hurry2", "move2 300,250 400x300", "hurry3", "move3 300,250 400x300",
+                "frame1", "move1 300,250 400x300", "frame2", "move2 300,250 ", "move3 300,250 ", "move2  400x300", "move3  400x300",
             ]
             fake.with_mutex { mut f => f.animates = .Timeout }
             restore_windows(mut k, [home_of(1)], [LEFT], job)
-            assert log_of(fake) == ["hurry1", "move1 300,250 400x300"]
+            assert log_of(fake) == ["move1 300,250 ", "move1  400x300"]
         }
         end_job(move job)
         Shared.release_mutex(move fake)

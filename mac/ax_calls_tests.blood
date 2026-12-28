@@ -1,0 +1,541 @@
+/// The exact calls that an app gets, recorded by fakes of `AxWire` and `AppWire`. The names and their order come
+/// from AeroSpace and from the headers of macOS. No other app is asked anything.
+namespace mac
+
+extern service AxCallProbe {
+    /// Compares two elements of apps by their process id, without asking anybody.
+    fn same(a: Obj, b: Obj) -> bool = "CFEqual"
+}
+
+/// There is no such process, so nothing could reach one by mistake.
+priv const NOBODY: i32 = 999_999
+
+// AXError
+priv const NO_VALUE: i32 = -25212
+priv const NOTIFICATION_UNSUPPORTED: i32 = -25207
+
+priv struct FakeElement { ax: Obj, name: str, id: u32 = 0 }
+priv struct FakeValue { of: str, name: str, value: Obj }
+
+priv struct FakeAx {
+    elements: Vec<FakeElement> = []
+    values: Vec<FakeValue> = []
+    /// Names of attributes, actions and notifications that fail, and how.
+    errors: Vec<(str, i32)> = []
+    bundle_id: str = "com.example"
+    buttons: u64 = 0
+    source: u64 = 0
+    /// The job is cancelled right after this call.
+    cancel_after: str = ""
+    log: Vec<str> = []
+}
+
+priv fn FakeAx.name_of(f: FakeAx, e: Obj) -> str needs { AxCallProbe } {
+    for x in f.elements { if AxCallProbe.same(x.ax, e) { return x.name.clone() } }
+    "system"
+}
+
+priv fn FakeAx.error_of(f: FakeAx, name: str) -> i32 {
+    for (n, error) in f.errors { if n == name { return error } }
+    0
+}
+
+priv fn FakeAx.value_of(f: FakeAx, e: Obj, name: str) -> Option<Obj> needs { AxCallProbe } {
+    let of = f.name_of(e)
+    for v in f.values { if v.of == of && v.name == name { return .Some(v.value) } }
+    .None
+}
+
+priv fn FakeAx.put(mut f: FakeAx, of: str, name: str, value: Obj) {
+    f.values.retain { v => v.of != of || v.name != name }
+    f.values.push(FakeValue { of: of.clone(), name: name.clone(), value })
+}
+
+/// A value with its type, which an app can insist on.
+priv fn describe_value(o: Obj) -> str needs { AxTest } {
+    if is_boolean(o) { return if as_int(o) == .Some(1) { "true" } else { "false" } }
+    if attr_pair(.Present(o), KIND_POINT) is .Some(p) { return "point ${p.a},${p.b}" }
+    if attr_pair(.Present(o), KIND_SIZE) is .Some(s) { return "size ${s.a},${s.b}" }
+    if as_int(o) is .Some(n) { "number $n" } else { to_str(AxDumps.description(o)) }
+}
+
+priv fn note_call(fake: Shared<Mutex<FakeAx>>, jobs: Shared<Mutex<JobsState>>, call: str) {
+    let cancels = fake.with_mutex { mut f =>
+        f.log.push(call.clone())
+        f.cancel_after == call
+    }
+    if cancels { jobs.with_mutex { mut s => s.jobs[0].cancelled = true } }
+}
+
+layer AxWire.Recorded(move fake: Shared<Mutex<FakeAx>>, move jobs: Shared<Mutex<JobsState>>): AxWire needs { AxTest } {
+    fn set_timeout(e: Obj, seconds: f32) -> i32 {
+        let name = fake.with_mutex { mut f => f.name_of(e) }
+        note_call(fake, jobs, "limit $name $seconds")
+        0
+    }
+    fn copy_value(e: Obj, name: Obj, mut out: Option<Obj>) -> i32 {
+        let key = to_str(name)
+        let (of, value, error) = fake.with_mutex { mut f => (f.name_of(e), f.value_of(e, key), f.error_of(key)) }
+        note_call(fake, jobs, "get $of $key")
+        if error != 0 { return error }
+        let found = value ?? { return NO_VALUE }
+        out = .Some(Rt.retain(found))
+        0
+    }
+    fn copy_values(e: Obj, names: Obj, options: u32, mut out: Option<Obj>) -> i32 {
+        let keys = [to_str(n) for n in elements(names)]
+        let of = fake.with_mutex { mut f => f.name_of(e) }
+        note_call(fake, jobs, "get $of ${std.text.join(keys, ",")} options $options")
+        let all: Vec<Obj> = []
+        for key in keys {
+            let (value, error) = fake.with_mutex { mut f => (f.value_of(e, key), f.error_of(key)) }
+            all.push(if error != 0 { error_value(error) } else { value ?? error_value(NO_VALUE) })
+        }
+        out = .Some(Rt.retain(array(all)))
+        0
+    }
+    fn copy_names(_e: Obj, mut _out: Option<Obj>) -> i32 { NO_VALUE }
+    fn is_settable(_e: Obj, _name: Obj, mut _out: u8) -> i32 { NO_VALUE }
+    fn set_value(e: Obj, name: Obj, value: Obj) -> i32 {
+        let of = fake.with_mutex { mut f => f.name_of(e) }
+        note_call(fake, jobs, "set $of ${to_str(name)} ${describe_value(value)}")
+        0
+    }
+    fn perform(e: Obj, action: Obj) -> i32 {
+        let key = to_str(action)
+        let (of, error) = fake.with_mutex { mut f => (f.name_of(e), f.error_of(key)) }
+        note_call(fake, jobs, "perform $of $key")
+        error
+    }
+    fn copy_at(_e: Obj, _x: f32, _y: f32, mut _out: Option<Obj>) -> i32 { NO_VALUE }
+    /// Not in the log, because it changes nothing and comes everywhere.
+    fn window_id(e: Obj, mut id: u32) -> i32 {
+        fake.with_mutex { mut f => for x in f.elements { if AxCallProbe.same(x.ax, e) { id = x.id } } }
+        if id == 0 { NO_VALUE } else { 0 }
+    }
+}
+
+layer AppWire.Recorded(move fake: Shared<Mutex<FakeAx>>, move jobs: Shared<Mutex<JobsState>>): AppWire needs { AxTest } {
+    fn create_observer(pid: i32, mut out: Option<Obj>) -> i32 {
+        note_call(fake, jobs, "observe $pid")
+        out = .Some(Rt.retain(text("the observer")))
+        0
+    }
+    fn add_notification(observer: Obj, e: Obj, name: Obj, handle: u64) -> i32 {
+        assert to_str(observer) == "the observer" && handle != 0
+        let key = to_str(name)
+        let (of, error) = fake.with_mutex { mut f => (f.name_of(e), f.error_of(key)) }
+        note_call(fake, jobs, "add $of $key")
+        error
+    }
+    fn remove_notification(observer: Obj, e: Obj, name: Obj) -> i32 {
+        assert to_str(observer) == "the observer"
+        let of = fake.with_mutex { mut f => f.name_of(e) }
+        note_call(fake, jobs, "remove $of ${to_str(name)}")
+        0
+    }
+    fn source_of(_observer: Obj) -> u64 { fake.with_mutex { mut f => f.source } }
+    fn running(_pid: i32) -> Option<Obj> { .Some(text("the process")) }
+    fn bundle_id(_app: Obj) -> Option<Obj> { .Some(text(fake.with_mutex { mut f => f.bundle_id.clone() })) }
+    fn activate(app: Obj, options: u64) -> bool {
+        note_call(fake, jobs, "activate ${to_str(app)} $options")
+        true
+    }
+    fn mouse_buttons() -> u64 { fake.with_mutex { mut f => f.buttons } }
+}
+
+priv bundle AxTest = { Rt, Foundation, Loops, MainThread, AxApi, AxObservers, AxDumps, AxProbe, AxCallProbe, FoundationProbe }
+
+/// What a test needs. The objects live until the pool of the test ends.
+priv struct Stage { fake: Shared<Mutex<FakeAx>>, job: Running, hub: Hub, outbox: Outbox, source: u64 }
+
+/// An app with the windows 7 and 8. Only 7 has a close button.
+priv fn new_stage() -> Stage needs { AxTest } {
+    let source = make_source()
+    let fake = FakeAx { source }
+    for (name, id) in [("app", 0u32), ("window7", 7), ("window8", 8), ("button", 0)] {
+        let ax = AxApi.autorelease(AxApi.app_element(NOBODY + fake.elements.len().to_i32()))
+        fake.elements.push(FakeElement { ax, name: name.clone(), id })
+    }
+    let seven = fake.elements[1].ax
+    fake.put("app", "AXWindows", array([seven, fake.elements[2].ax]))
+    fake.put("app", "AXFocusedWindow", seven)
+    fake.put("window7", "AXSubrole", text("AXStandardWindow"))
+    fake.put("window7", "AXCloseButton", fake.elements[3].ax)
+    if pair_value(KIND_SIZE, 640.0, 480.0) is .Present(size) { fake.put("window7", "AXSize", size) }
+    Stage { fake: Shared.new_mutex<FakeAx>(move fake), job: idle_job(1), hub: Hub.new(), outbox: Outbox.new(), source }
+}
+
+priv fn Stage.release(move s: Stage) needs { Loops } {
+    let Stage { fake, job, hub, outbox, source } = s
+    Shared.release_mutex(move fake)
+    end_job(move job)
+    Hub.release(move hub)
+    Outbox.release(move outbox)
+    Loops.release(source)
+}
+
+priv fn Stage.calls(s: Stage) -> Vec<str> { s.fake.with_mutex { mut f => std.mem.replace(mut f.log, []) } }
+
+/// What the watchdog hears.
+priv fn Stage.notes(s: Stage) -> Vec<Note> {
+    s.outbox.post(.Clean)
+    s.outbox.take().filter { n => !(n is .Clean) }
+}
+
+priv fn Stage.fail_with(s: Stage, name: str, error: i32) {
+    s.fake.with_mutex { mut f => f.errors = [(name.clone(), error)] }
+}
+
+/// The app with its windows, and an empty log.
+priv fn Stage.open_app(s: Stage) -> u64 needs { Backend } {
+    let app = Backend.open(NOBODY) ?? 0
+    assert app != 0
+    let _ = s.windows(app)
+    let _ = s.calls()
+    let _ = s.notes()
+    app
+}
+
+priv fn Stage.windows(s: Stage, app: u64) -> Vec<u32> needs { Backend } {
+    match Backend.read(app, .Ax(.Windows { pid: NOBODY, keep_missing: false }), s.job) {
+        .Windows(all) => [w.id for w in all],
+        _ => [],
+    }
+}
+
+priv const LIST: str = "get app AXWindows"
+priv const LOOK: str = "AXSubrole,AXCloseButton,AXFullScreenButton,AXMinimizeButton,AXSize options 0"
+priv const ANIMATES: str = "get app AXEnhancedUserInterface"
+priv const ANIMATIONS_OFF: str = "set app AXEnhancedUserInterface false"
+priv const ANIMATIONS_ON: str = "set app AXEnhancedUserInterface true"
+priv const RESIZE: str = "set window7 AXSize size 300.0,400.0"
+priv const MOVE: str = "set window7 AXPosition point 10.0,-20.0"
+priv const WINDOW_EVENTS: [str; 5] = [
+    "AXUIElementDestroyed", "AXWindowDeminiaturized", "AXWindowMiniaturized", "AXMoved", "AXResized",
+]
+
+priv fn each(what: str, names: [str]) -> Vec<str> { ["$what $n" for n in names] }
+
+priv fn joined(parts: [Vec<str>]) -> Vec<str> { ui_all_of(parts) }
+
+test "an app is observed for new, focused and main windows" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = Backend.open(NOBODY) ?? 0
+                assert app != 0
+                let names = ["AXWindowCreated", "AXFocusedWindowChanged", "AXMainWindowChanged"]
+                assert s.calls() == joined([["limit system 1.0", "observe 999999"], each("add app", names)])
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "an app that refuses a notification isn't observed at all" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                s.fail_with("AXFocusedWindowChanged", NOTIFICATION_UNSUPPORTED)
+                assert Backend.open(NOBODY) is .None
+                let names = ["AXWindowCreated", "AXFocusedWindowChanged", "AXMainWindowChanged"]
+                let want = joined([["limit system 1.0", "observe 999999"], each("add app", names[0..2]), each("remove app", names)])
+                assert s.calls() == want
+            }
+        }
+    }
+}
+
+test "the lock screen and Bloodspace itself are never asked" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                s.fake.with_mutex { mut f => f.bundle_id = "com.apple.loginwindow" }
+                assert Backend.open(NOBODY) is .None
+                s.fake.with_mutex { mut f => f.bundle_id = "com.example" }
+                assert Backend.open(AxObservers.own_pid()) is .None
+                assert s.calls() == ["limit system 1.0", "limit system 1.0"]
+            }
+        }
+    }
+}
+
+test "a new window is looked at and observed once" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = Backend.open(NOBODY) ?? 0
+                let _ = s.calls()
+                assert s.windows(app) == [7, 8]
+                let first = joined([[LIST, "get window7 $LOOK"], each("add window7", WINDOW_EVENTS)])
+                assert s.calls() == joined([first, ["get window8 $LOOK"], each("add window8", WINDOW_EVENTS)])
+                let size = common.Size { width: 640.0, height: 480.0 }
+                assert s.notes() == [
+                    .Found(Home { at: at(NOBODY, 7), size })
+                    .Found(Home { at: at(NOBODY, 8), size: common.Size { width: 0.0, height: 0.0 } })
+                ]
+                assert s.windows(app) == [7, 8]
+                assert s.calls() == [LIST] && s.notes() == []
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "no window is added while a tab is dragged" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = Backend.open(NOBODY) ?? 0
+                s.fake.with_mutex { mut f => f.buttons = 1 }
+                let _ = s.calls()
+                assert s.windows(app) == []
+                assert Backend.read(app, .Ax(.FocusedWindow(NOBODY)), s.job) == .Absent
+                assert s.calls() == [LIST, "get app AXFocusedWindow"] && s.notes() == []
+                s.fake.with_mutex { mut f => f.buttons = 2 }  // only the left button drags
+                assert Backend.read(app, .Ax(.FocusedWindow(NOBODY)), s.job) == .Focused(7)
+                assert s.windows(app) == [7, 8]
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "a window that refuses a notification isn't added, and one that has it already is" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = Backend.open(NOBODY) ?? 0
+                s.fail_with("AXMoved", NOTIFICATION_UNSUPPORTED)
+                let _ = s.calls()
+                assert Backend.read(app, .Ax(.FocusedWindow(NOBODY)), s.job) == .Absent
+                let tried = each("add window7", WINDOW_EVENTS[0..4])
+                let want = joined([["get app AXFocusedWindow", "get window7 $LOOK"], tried, each("remove window7", WINDOW_EVENTS)])
+                assert s.calls() == want && s.notes() == []
+                s.fail_with("AXMoved", AX_ALREADY_REGISTERED)
+                assert s.windows(app) == [7, 8]
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "a window that is gone is forgotten, unless missing ones are kept" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = s.open_app()
+                s.fake.with_mutex { mut f =>
+                    f.elements[1].id = 0
+                    f.put("app", "AXWindows", array([f.elements[2].ax]))
+                }
+                let kept = Backend.read(app, .Ax(.Windows { pid: NOBODY, keep_missing: true }), s.job)
+                assert kept is .Windows(all) && [w.id for w in all if w.listed] == [8] && all.len() == 2
+                assert s.calls() == [LIST]
+                assert s.windows(app) == [8]
+                assert s.calls() == joined([[LIST], each("remove window7", WINDOW_EVENTS)])
+                assert s.notes() == [.Gone(at(NOBODY, 7))]
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "a frame is written as size, position and size" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = s.open_app()
+                let top_left: Option<common.Point> = .Some(common.Point { x: 10.0, y: -20.0 })
+                let size: Option<common.Size> = .Some(common.Size { width: 300.0, height: 400.0 })
+                Backend.write(app, 7, .Frame(wm.FrameChange { top_left, size }), s.job)
+                assert s.calls() == [ANIMATES, RESIZE, MOVE, RESIZE]
+                Backend.write(app, 7, .Frame(wm.FrameChange { top_left, size: .None }), s.job)
+                assert s.calls() == [ANIMATES, MOVE]
+                Backend.write(app, 7, .Frame(wm.FrameChange { top_left: .None, size }), s.job)
+                assert s.calls() == [ANIMATES, RESIZE]
+                Backend.write(app, 9, .Frame(wm.FrameChange { top_left, size }), s.job)
+                assert s.calls() == []
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "animations are off while a frame changes, and on again afterwards, also if it is cancelled" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = s.open_app()
+                let top_left: Option<common.Point> = .Some(common.Point { x: 10.0, y: -20.0 })
+                let size: Option<common.Size> = .Some(common.Size { width: 300.0, height: 400.0 })
+                s.fake.with_mutex { mut f => f.put("app", "AXEnhancedUserInterface", boolean(true)) }
+                let change = Change.Frame(wm.FrameChange { top_left, size })
+                let cases: Vec<(str, Vec<str>)> = [
+                    ("", [ANIMATES, ANIMATIONS_OFF, RESIZE, MOVE, RESIZE, ANIMATIONS_ON])
+                    (MOVE, [ANIMATES, ANIMATIONS_OFF, RESIZE, MOVE, ANIMATIONS_ON])
+                    (RESIZE, [ANIMATES, ANIMATIONS_OFF, RESIZE, ANIMATIONS_ON])
+                    (ANIMATIONS_OFF, [ANIMATES, ANIMATIONS_OFF, ANIMATIONS_ON])
+                ]
+                for (cancel_after, want) in cases {
+                    s.fake.with_mutex { mut f => f.cancel_after = cancel_after.clone() }
+                    s.job.state.with_mutex { mut j => j.jobs[0].cancelled = false }
+                    Backend.write(app, 7, change, s.job)
+                    assert s.calls() == want
+                }
+                s.fake.with_mutex { mut f => f.put("app", "AXEnhancedUserInterface", boolean(false)) }
+                s.job.state.with_mutex { mut j => j.jobs[0].cancelled = false }
+                Backend.write(app, 7, change, s.job)
+                assert s.calls() == [ANIMATES, RESIZE, MOVE, RESIZE]
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "fullscreen and minimise write booleans" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = s.open_app()
+                for on in [true, false] {
+                    Backend.write(app, 7, .Fullscreen(on), s.job)
+                    Backend.write(app, 7, .Minimized(on), s.job)
+                    assert s.calls() == ["set window7 AXFullScreen $on", "set window7 AXMinimized $on"]
+                }
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "closing presses the close button and forgets the window if that worked" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = s.open_app()
+                Backend.write(app, 8, .Close, s.job)
+                assert s.calls() == ["get window8 AXCloseButton"]
+                s.fail_with("AXPress", AX_FAILURE)
+                Backend.write(app, 7, .Close, s.job)
+                assert s.calls() == ["get window7 AXCloseButton", "perform button AXPress"] && s.notes() == []
+                s.fake.with_mutex { mut f => f.errors = [] }
+                Backend.write(app, 7, .Close, s.job)
+                let pressed: Vec<str> = ["get window7 AXCloseButton", "perform button AXPress"]
+                assert s.calls() == joined([pressed, each("remove window7", WINDOW_EVENTS)])
+                assert s.notes() == [.Gone(at(NOBODY, 7))]
+                Backend.write(app, 7, .Focus, s.job)
+                assert s.calls() == []
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "focus makes the window the main one, raises it and then activates the app" {
+    provide { std.sys.Host, AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(s.hub.share(), s.outbox.share()) } {
+                let app = s.open_app()
+                Backend.write(app, 7, .Focus, s.job)
+                assert s.calls() == ["set window7 AXMain true", "perform window7 AXRaise", "activate the process 0"]
+                s.fake.with_mutex { mut f => f.cancel_after = "perform window7 AXRaise" }
+                Backend.write(app, 7, .Focus, s.job)
+                assert s.calls() == ["set window7 AXMain true", "perform window7 AXRaise"]
+                Backend.close(app)
+            }
+        }
+    }
+}
+
+test "the watchdog limits its requests to a window, and switches animations with booleans" {
+    provide { AxTest } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), Reach.Live } {
+            let app = Reach.app(NOBODY)
+            let listed = Reach.listed(app)
+            assert listed is .Present(all) && [w.id for w in all] == [7, 8]
+            if listed is .Present(all) { Reach.limit(all[0].ax, 0.1) }
+            Reach.set_animates(app, false)
+            Reach.set_animates(app, true)
+            Reach.drop(app)
+            assert s.calls() == [
+                "limit system 1.0", LIST, "limit window7 0.1", ANIMATIONS_OFF, ANIMATIONS_ON,
+            ]
+        }
+    }
+}
+
+/// Only this error means that the permission is gone.
+test "a refused API reports that the permission is lost" {
+    provide { std.sys.Host, AxTest, UiKit, UiProbe } {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let s = new_stage()
+        defer Stage.release(move s)
+        let ui = ui_test_parts()
+        defer ui_release(move ui)
+        provide { AxWire.Recorded(s.fake.share(), s.job.state.share()), AppWire.Recorded(s.fake.share(), s.job.state.share()) } {
+            provide { Backend.Observing(ui.hub.share(), s.outbox.share()) } {
+                for (error, lost) in [(NOTIFICATION_UNSUPPORTED, false), (AX_API_DISABLED, true)] {
+                    s.fail_with("AXWindowCreated", error)
+                    assert Backend.open(NOBODY) is .None
+                    ui_test_spin()
+                    assert ui_model(ui).accessibility_lost == lost
+                }
+            }
+        }
+    }
+}
