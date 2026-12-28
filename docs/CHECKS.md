@@ -28,6 +28,7 @@ git config core.hooksPath .githooks
 | `mac/test/run.sh` | The shim's event queue, app threads, byte format, processes and file watch, without calling other apps; also with the address, undefined behaviour and thread sanitizers |
 | `mac/test_ui/run.sh` | Menu, windows and alerts without showing them, and how the host ends after a quit, a signal or a trap; also with sanitizers |
 | `cli/test/run.sh` | The built client against a scripted server on a temporary socket |
+| `tools/test-install.sh` | Builds the app, then installs, updates and removes it in a temporary folder; also the shell completion. Never starts the app |
 
 ## Adding a check
 

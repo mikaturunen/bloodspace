@@ -29,6 +29,11 @@ for t in mac/test/run.sh mac/test_ui/run.sh cli/test/run.sh; do
   "$t" >/dev/null 2>&1 || gap "$t fails or is missing"
 done
 [ ! -x tools/build-app.sh ] || tools/build-app.sh >/dev/null 2>&1 || gap "the app doesn't build"
+if out=$(tools/test-install.sh 2>&1); then
+  case $out in *"stub core"*) gap "tools/test-install.sh still uses a stub core" ;; esac
+else
+  gap "tools/test-install.sh fails or is missing"
+fi
 [ ! -x tools/e2e.sh ] || tools/e2e.sh >/dev/null 2>&1 || gap "the end-to-end test fails"
 [ ! -s docs/CONFORMANCE.md ] || ! grep -q '| open |' docs/CONFORMANCE.md || gap "open conformance findings"
 [ "$gaps" = 0 ] && echo "DONE" && exit 0
