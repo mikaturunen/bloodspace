@@ -1,7 +1,55 @@
 /// The `resize` command.
 namespace wm
 
-pub fn run_resize(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("resize: not implemented yet")
+pub fn run_resize(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .Resize { dimension, units } = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let found: Option<ResizeSubject> = match target.window {
+        .Some(window) => w.tree.resize_subject(window, dimension),
+        .None => .None,
+    }
+    let at = found ?? {
+        let problem = "resize command doesn't support floating windows yet"
+        return io.fail("$problem https://github.com/nikitabobko/AeroSpace/issues/9")
+    }
+    let weight = w.tree.at(at.node).weight
+    let diff = match units {
+        .Set(n) => n.to_f64() - weight,
+        .Add(n) => n.to_f64(),
+        .Subtract(n) => -n.to_f64(),
+    }
+    let siblings = w.tree.inhabited_children(at.parent).filter { s => s != at.node }
+    if siblings.is_empty() { return common.EXIT_FAIL }
+    let share = diff / siblings.len().to_f64()
+    let o = w.tree.at(at.parent).tiling.orientation
+    for s in siblings {
+        let old = w.tree.at(s).weight
+        w.set_weight(s, o, old - share)
+    }
+    w.set_weight(at.node, o, weight + diff)
+    common.EXIT_OK
+}
+
+/// The child of `parent` to resize along `parent`.
+@derive(Copy)
+priv struct ResizeSubject { parent: NodeId, node: NodeId }
+
+priv fn Tree.resize_subject(t: Tree, window: NodeId, d: common.ResizeDimension)
+    -> Option<ResizeSubject> {
+    let candidates: Vec<ResizeSubject> = []
+    for node in t.parents_with_self(window) {
+        let parent = t.at(node).parent ?? { break }
+        if !t.is_tiling(parent) { continue }
+        let data = t.at(parent).tiling
+        if data.layout is .Tiles && data.status is .Alive { candidates.push(ResizeSubject { parent, node }) }
+    }
+    let closest = candidates.get_cloned(0)?
+    let orientation: common.Orientation = match d {
+        .Width => .H,
+        .Height => .V,
+        .Smart => { return .Some(closest) }
+        .SmartOpposite => t.at(closest.parent).tiling.orientation.opposite(),
+    }
+    for c in candidates { if t.at(c.parent).tiling.orientation == orientation { return .Some(c) } }
+    .None
 }

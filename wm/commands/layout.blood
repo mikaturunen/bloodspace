@@ -1,7 +1,111 @@
 /// The `layout` command.
 namespace wm
 
+/// What the command changes: the container of tiles, or a window that floats.
+@derive(Copy)
+priv enum LayoutSubject { Tiles(NodeId), Floating }
+
 pub fn run_layout(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("layout: not implemented yet")
+    let .Layout(args) = cmd.args else { return common.EXIT_FAIL }
+    if args.for_next_detected_window {
+        if args.toggle_between.len() != 1 { return io.fail(bug_prompt("")) }
+        w.layout_for_next_window = .Some(args.toggle_between[0])
+        return common.EXIT_OK
+    }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let subject = w.layout_subject(target, args.root, mut io) ?? { return common.EXIT_FAIL }
+    let other = args.toggle_between.find_index { d => !w.matches_layout(subject, d) }
+    let to = args.toggle_between[other ?? 0]
+    if other is .None {
+        if args.fail_if_noop { return common.EXIT_FAIL }
+        let already = "Already in the requested ${to.raw()} mode"
+        io.err.push("$already. Tip: use --fail-if-noop to exit with non-zero exit code")
+        return common.EXIT_OK
+    }
+    match to {
+        .HAccordion => w.change_tiling_layout(subject, .Some(.Accordion), .Some(.H), mut io),
+        .VAccordion => w.change_tiling_layout(subject, .Some(.Accordion), .Some(.V), mut io),
+        .HTiles => w.change_tiling_layout(subject, .Some(.Tiles), .Some(.H), mut io),
+        .VTiles => w.change_tiling_layout(subject, .Some(.Tiles), .Some(.V), mut io),
+        .Accordion => w.change_tiling_layout(subject, .Some(.Accordion), .None, mut io),
+        .Tiles => w.change_tiling_layout(subject, .Some(.Tiles), .None, mut io),
+        .Horizontal => w.change_tiling_layout(subject, .None, .Some(.H), mut io),
+        .Vertical => w.change_tiling_layout(subject, .None, .Some(.V), mut io),
+        .Tiling => w.change_to_tiling(target, mut io),
+        .Floating => w.change_to_floating(target, mut io),
+    }
+}
+
+/// `.None` after an error message.
+priv fn World.layout_subject(mut w: World, target: LiveFocus, root: bool, mut io: CmdIo)
+    -> Option<LayoutSubject> {
+    let focused: Option<NodeId> = if root { .None } else { target.window }
+    let window = focused ?? { return .Some(.Tiles(w.root_tiling_container(target.workspace))) }
+    match w.tree.parent_kind(window) {
+        .Some(.Floating) => .Some(.Floating),
+        .Some(.Tiling) => match w.tree.nearest_alive_tiling_parent(window) {
+            .Some(at) => .Some(.Tiles(at.parent)),
+            .None => {
+                io.err.push(bug_prompt(""))
+                .None
+            }
+        },
+        .Some(.Fullscreen) | .Some(.HiddenApps) | .Some(.Minimized) => {
+            let problem = "Can't change layout for macOS minimized, fullscreen windows or windows or hidden apps"
+            io.err.push("$problem. This behavior is subject to change")
+            .None
+        }
+        _ => {
+            io.err.push(bug_prompt(""))
+            .None
+        }
+    }
+}
+
+priv fn World.matches_layout(w: World, subject: LayoutSubject, d: common.LayoutDescription) -> bool {
+    let .Tiles(container) = subject else { return d is .Floating }
+    let data = w.tree.at(container).tiling
+    let tiles = data.layout is .Tiles
+    let horizontal = data.orientation is .H
+    match d {
+        .Accordion => !tiles,
+        .Tiles => tiles,
+        .Horizontal => horizontal,
+        .Vertical => !horizontal,
+        .HAccordion => !tiles && horizontal,
+        .VAccordion => !tiles && !horizontal,
+        .HTiles => tiles && horizontal,
+        .VTiles => tiles && !horizontal,
+        .Tiling => true,
+        .Floating => false,
+    }
+}
+
+priv fn World.change_tiling_layout(
+    mut w: World, subject: LayoutSubject, layout: Option<Layout>,
+    orientation: Option<common.Orientation>, mut io: CmdIo,
+) -> i32 {
+    let .Tiles(container) = subject else { return io.fail("The window is non-tiling") }
+    if layout is .Some(l) { w.tree.edit(container, { mut n => n.tiling.layout = l }) }
+    if orientation is .Some(o) { w.change_orientation(container, o) }
+    common.EXIT_OK
+}
+
+/// Only for a floating window, because everything else already matches `tiling`.
+priv fn World.change_to_tiling(mut w: World, target: LiveFocus, mut io: CmdIo) -> i32 needs { Mac } {
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let rect = w.ax_rect(window, .Uninterrupted) ?? .None
+    if rect is .Some(r) {
+        w.tree.edit(window, { mut n => n.window.last_floating_size = .Some(r.size()) })
+    }
+    w.tile_window(window, target.workspace)
+    common.EXIT_OK
+}
+
+priv fn World.change_to_floating(mut w: World, target: LiveFocus, mut io: CmdIo) -> i32 needs { Mac } {
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    w.bind_as_floating(window, target.workspace)
+    let size = w.tree.at(window).window.last_floating_size
+    if size is .Some(_) { Mac.set_frame(w.native_window(window), FrameChange { top_left: .None, size }) }
+    common.EXIT_OK
 }

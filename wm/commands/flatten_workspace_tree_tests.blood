@@ -1,0 +1,18 @@
+/// Ported from FlattenWorkspaceTreeCommandTest.swift.
+namespace wm.tests
+
+test "flatten workspace tree simple" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        w.test_add(w.test_root("a"), [.Window(1), .HTiles([.Window(2)])])
+        let a = w.workspace_or_create("a")
+        // Floating.
+        let _ = w.test_add_window(w.floating_container(a), wm.TestWindow { id: 3 })
+        assert w.focus_workspace(a)
+        expect_silent(mut w, "flatten-workspace-tree")
+        w.normalize_workspace(a)
+        assert w.layout_description(a)
+            == .Workspace([.HTiles([.Window(1), .Window(2)]), .Floating([.Window(3)])])
+        assert w.broken() == .None
+    }
+}

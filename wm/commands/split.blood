@@ -1,7 +1,42 @@
 /// The `split` command.
 namespace wm
 
-pub fn run_split(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("split: not implemented yet")
+pub fn run_split(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .Split { arg } = cmd.args else { return common.EXIT_FAIL }
+    if w.config.flatten_containers {
+        let problem = "'split' has no effect when 'enable-normalization-flatten-containers' normalization enabled"
+        let advice = "My recommendation: keep the normalizations enabled, and prefer 'join-with' over 'split'"
+        return io.fail("$problem. $advice.")
+    }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    match w.tree.parent_kind(window) {
+        .Some(.Tiling) => {
+            w.split_tile(window, arg)
+            common.EXIT_OK
+        }
+        .Some(.Floating) => io.fail("Can't split floating windows"),
+        .Some(.Fullscreen) | .Some(.HiddenApps) | .Some(.Minimized) => {
+            let kinds = "macos fullscreen, minimized windows and windows of hidden apps"
+            io.fail("Can't split $kinds. This behavior may change in the future")
+        }
+        _ => io.fail(bug_prompt("")),
+    }
+}
+
+/// Turns the container of an only child, or else puts the window into a container of its own.
+priv fn World.split_tile(mut w: World, window: NodeId, arg: common.SplitArg) {
+    let parent = w.tree.at(window).parent ?? { return }
+    let orientation: common.Orientation = match arg {
+        .Vertical => .V,
+        .Horizontal => .H,
+        .Opposite => w.tree.at(parent).tiling.orientation.opposite(),
+    }
+    if w.tree.inhabited_children(parent).len() == 1 {
+        w.change_orientation(parent, orientation)
+        return
+    }
+    let old = w.tree.unbind(window) ?? { return }
+    let own = w.add_container(parent, TilingData { orientation }, old.weight, .At(old.index))
+    w.bind_to(window, NewBinding { parent: own, place: .At(0) })
 }

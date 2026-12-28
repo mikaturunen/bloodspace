@@ -1,0 +1,37 @@
+/// macOS's own fullscreen and minimised states.
+namespace wm
+
+/// False if the window is gone or its app doesn't answer.
+pub fn World.is_in_native_state(w: World, window: NodeId, state: NativeState) -> bool needs { Mac } {
+    let replies = Mac.read([.State(w.native_window(window))], .Uninterrupted) ?? { return false }
+    replies[0] == .State(state)
+}
+
+/// For `--fail-if-fullscreen` and `--fail-if-macos-native-fullscreen`.
+pub fn World.should_fail_because_fullscreen(
+    w: World, window: NodeId, fail_if_fullscreen: bool, fail_if_native: bool,
+) -> bool needs { Mac } {
+    if fail_if_fullscreen && w.tree.at(window).window.fullscreen { return true }
+    fail_if_native && w.is_in_native_state(window, .Fullscreen)
+}
+
+/// Puts a window back into the layout after it left fullscreen, was unminimised or its app was
+/// unhidden. If the app doesn't answer in time, the window stays for the next try.
+pub fn World.exit_macos_native_unconventional_state(
+    mut w: World, window: NodeId, prev_parent: NodeKind, ws: NodeId, mode: ReadMode,
+) needs { Mac } fails { Cancelled } {
+    w.tree.edit(window, { mut n => n.window.layout_reason = .Standard })
+    let placed = match prev_parent {
+        .Floating => {
+            w.bind_as_floating(window, ws)
+            true
+        }
+        .Tiling => {
+            w.tile_window(window, ws)
+            true
+        }
+        // It was taken for a popup because it was minimised or in fullscreen.
+        _ => w.relayout_window(window, ws, mode)?,
+    }
+    if !placed { w.tree.edit(window, { mut n => n.window.layout_reason = .Macos { prev_parent } }) }
+}

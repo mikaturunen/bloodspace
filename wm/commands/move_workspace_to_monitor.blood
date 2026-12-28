@@ -1,7 +1,20 @@
 /// The `move-workspace-to-monitor` command.
 namespace wm
 
-pub fn run_move_workspace_to_monitor(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("move-workspace-to-monitor: not implemented yet")
+pub fn run_move_workspace_to_monitor(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .MoveWorkspaceToMonitor { target: to, wrap_around } = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let ws = target.workspace
+    let prev = w.monitor_of_workspace(ws)
+    match w.resolve_monitor_target(to, prev, wrap_around) {
+        .Ok(screen) => {
+            if screen.origin() == prev.origin() { return common.EXIT_OK }
+            if !w.set_visible_workspace(screen, ws) {
+                return io.fail(forced_elsewhere(w.workspace_name(ws), screen.name))
+            }
+            w.show_stub_workspace(prev)
+            common.EXIT_OK
+        }
+        .Err(message) => io.fail(message),
+    }
 }

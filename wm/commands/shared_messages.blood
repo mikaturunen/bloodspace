@@ -1,0 +1,28 @@
+/// Messages that several commands print.
+namespace wm
+
+const NO_WINDOW_IS_FOCUSED: str = "No window is focused"
+
+/// For states that should be impossible. `bugPrompt` upstream, without its long dump.
+priv fn bug_prompt(message: str) -> str {
+    let ask = "This is a bug in Bloodspace. Please report what you did to trigger it."
+    if message == "" { ask.clone() } else { "$ask\nMessage: $message" }
+}
+
+/// `subject` is a sentence such as "Already fullscreen". Returns the exit code.
+priv fn noop(mut io: CmdIo, fail_if_noop: bool, subject: str) -> i32 {
+    if fail_if_noop { return common.EXIT_FAIL }
+    io.err.push("$subject. Tip: use --fail-if-noop to exit with non-zero code")
+    common.EXIT_OK
+}
+
+priv fn exit_code(ok: bool) -> i32 { if ok { common.EXIT_OK } else { common.EXIT_FAIL } }
+
+priv fn not_in_tree(id: common.WindowId) -> str {
+    "Window ${id.raw} is not part of tree (minimized or hidden)"
+}
+
+/// What `on`, `off` or no argument makes of the state `now`.
+priv fn toggled(t: common.Toggle, now: bool) -> bool {
+    match t { .On => true, .Off => false, .Toggle => !now }
+}

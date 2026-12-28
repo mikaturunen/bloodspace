@@ -1,0 +1,65 @@
+/// Ported from JoinWithCommandTest.swift.
+namespace wm.tests
+
+test "join with: move in" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(0), .Window(1), .Window(2)], 1)
+        expect_silent(mut w, "join-with right")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(0), .VTiles([.Window(1), .Window(2)])])
+    }
+}
+
+test "join with the window on the left puts it first" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(0), .Window(1), .Window(2)], 1)
+        expect_silent(mut w, "join-with left")
+        assert tiles_of(mut w, "a") == .HTiles([.VTiles([.Window(0), .Window(1)]), .Window(2)])
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "join with container, moves into container" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2), .VTiles([.Window(3), .Window(4)])], 2)
+        w.tree.mark_recent(w.test_window(3))
+        expect_silent(mut w, "join-with right")
+        assert tiles_of(mut w, "a")
+            == .HTiles([.Window(1), .VTiles([.Window(3), .Window(2), .Window(4)])])
+        assert w.focused_id() == .Some(2)
+    }
+}
+
+test "join with container, from nested window" {
+    provide { wm.FakeMac } {
+        let w = world_with([
+            .VTiles([.HTiles([.Window(1), .Window(2)]), .HTiles([.Window(4), .Window(5)])])
+            .Window(6)
+        ], 6)
+        w.tree.mark_recent(w.test_window(4))
+        expect_silent(mut w, "join-with left")
+        assert tiles_of(mut w, "a") == .HTiles([.VTiles([
+            .HTiles([.Window(1), .Window(2)])
+            .HTiles([.Window(6), .Window(4), .Window(5)])
+        ])])
+    }
+}
+
+test "join with must-be-flattened container of window, joins with window" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .VTiles([.Window(2), .Window(3)])], 1)
+        w.test_set_status(2, .Dead)
+        set_parent_status(mut w, 3, .MustBeFlattened)
+        expect_silent(mut w, "join-with right")
+        assert tiles_of(mut w, "a")
+            == .HTiles([.VTiles([.Window(1), .VTiles([.Window(2), .Window(3)])])])
+    }
+}
+
+test "join with fails without a neighbour" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        let r = run_line(mut w, "join-with left")
+        assert r.code == 2
+        assert r.err == ["No windows in the specified direction"]
+    }
+}

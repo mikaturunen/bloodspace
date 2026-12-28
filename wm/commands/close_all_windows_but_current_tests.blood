@@ -1,0 +1,39 @@
+namespace wm.tests
+
+test "close all windows but current" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .VTiles([.Window(2), .Window(3)]), .Window(4)], 3)
+        w.test_add(w.test_root("b"), [.Window(5)])
+        let a = w.workspace_or_create("a")
+        let _ = w.test_add_window(w.floating_container(a), wm.TestWindow { id: 6 })
+        w.test_set_status(4, .Invisible)
+        expect_silent(mut w, "close-all-windows-but-current")
+        // Windows on another macOS Space and on other workspaces stay.
+        assert tiles_of(mut w, "a") == .HTiles([.VTiles([.Window(3)]), .Window(4)])
+        assert floating_ids(w, "a") == []
+        assert tiles_of(mut w, "b") == .HTiles([.Window(5)])
+        assert w.focused_id() == .Some(3)
+        assert w.broken() == .None
+    }
+}
+
+test "close all windows but current needs a window" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_line(mut w, "close-all-windows-but-current")
+        assert r.code == 2
+        assert r.err == ["Empty workspace"]
+    }
+}
+
+test "close all windows but current quits other apps with their last window" {
+    provide { wm.FakeMac } {
+        let w = world_with_real_windows(1)
+        let other = w.test_add_window(w.test_root("a"), wm.TestWindow { id: 2 })
+        w.tree.edit(other, { mut n => n.window.pid = 7 })
+        wm.FakeCtl.add_window(wm.FakeWindow { at: wm.NativeWindow { pid: 7, id: 2 } })
+        expect_silent(mut w, "close-all-windows-but-current --quit-if-last-window")
+        assert wm.FakeCtl.log() == ["terminate 7"]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}

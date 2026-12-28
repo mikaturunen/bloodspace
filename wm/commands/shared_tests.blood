@@ -1,0 +1,101 @@
+/// What the tests of the commands for windows, focus and layout use, and a test of any sequence of
+/// these commands.
+namespace wm.tests
+
+priv struct Reply { code: i32, out: Vec<str>, err: Vec<str> }
+
+priv struct Input { env: wm.CmdEnv = wm.CmdEnv {}, stdin: str = "" }
+
+/// Parses and runs one command line, as a client would.
+priv fn run_line_with(mut w: wm.World, line: str, input: Input) -> Reply needs { wm.Mac } {
+    let io = wm.CmdIo { stdin: input.stdin.clone() }
+    match wm.parse_shell(line, wm.ShellRules {}) {
+        .Shell(sh) => {
+            let code = wm.run_shell(mut w, sh, input.env, mut io)
+            Reply { code, out: std.mem.take(mut io.out), err: std.mem.take(mut io.err) }
+        }
+        .Help(text) => Reply { code: -1, out: [text.clone()], err: [] },
+        .Failure { message, .. } => Reply { code: -1, out: [], err: [message.clone()] },
+    }
+}
+
+priv fn run_line(mut w: wm.World, line: str) -> Reply needs { wm.Mac } {
+    run_line_with(mut w, line, Input {})
+}
+
+/// Runs a command that has to succeed without printing anything.
+priv fn expect_silent(mut w: wm.World, line: str) needs { wm.Mac } {
+    let r = run_line(mut w, line)
+    assert r.err == []
+    assert r.out == []
+    assert r.code == 0
+}
+
+/// The world of most tests: `children` on workspace `a` and the focus on window `focused`.
+priv fn world_with(children: Vec<wm.LayoutDescription>, focused: u64) -> wm.World
+    needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    w.test_add(w.test_root("a"), children)
+    assert w.focus_window(w.test_window(focused))
+    w
+}
+
+/// The tiling tree of workspace `name`.
+priv fn tiles_of(mut w: wm.World, name: str) -> wm.LayoutDescription {
+    let root = w.test_root(name)
+    w.layout_description(root)
+}
+
+priv fn floating_ids(w: wm.World, name: str) -> Vec<u64> {
+    let ws = w.workspace(name) ?? { return [] }
+    w.floating_windows(ws).map { x => w.window_id(x).raw }
+}
+
+priv fn window_weight(w: wm.World, id: u64) -> f64 { w.tree.at(w.test_window(id)).weight }
+
+priv fn focused_workspace(mut w: wm.World) -> str {
+    let ws = w.global_focus().workspace
+    w.workspace_name(ws)
+}
+
+/// Sets the status of the container around a window, as the last normalisation would have.
+priv fn set_parent_status(mut w: wm.World, id: u64, status: wm.ContainerStatus) {
+    let parent = w.tree.at(w.test_window(id)).parent ?? { return }
+    w.tree.edit(parent, { mut n => n.tiling.status = status })
+}
+
+const MAIN: u64 = 0
+const LEFT: u64 = 1
+const BELOW: u64 = 2
+
+/// The main monitor, one on its left and one below it, in the order of the constants above.
+priv fn three_screens() -> Vec<wm.Screen> {
+    let below = wm.fake_screen(3, 0.0, 1920.0)
+    below.rect.y = 1080.0
+    below.visible_rect.y = 1080.0
+    below.is_main = false
+    [wm.fake_screen(1, 0.0, 1920.0), wm.fake_screen(2, -1000.0, 1000.0), below]
+}
+
+/// Shows the workspaces `main`, `left` and `below` on the monitors of those places, with the focus
+/// on `main`.
+priv fn world_on_three_screens() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world_on(three_screens())
+    let names: Vec<str> = ["main", "left", "below"]
+    for i in 0..names.len() {
+        let ws = w.workspace_or_create(names[i])
+        let screen = w.screens[i].clone()
+        assert w.set_visible_workspace(screen, ws)
+    }
+    let main = w.workspace_or_create("main")
+    assert w.focus_workspace(main)
+    w.gc_workspaces()
+    w
+}
+
+/// The name of the workspace that a monitor of `three_screens` shows.
+priv fn shown_on(mut w: wm.World, screen: u64) -> str {
+    let s = w.screens[screen].clone()
+    let ws = w.visible_workspace(s)
+    w.workspace_name(ws)
+}
