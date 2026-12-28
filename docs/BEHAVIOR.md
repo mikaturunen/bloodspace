@@ -81,7 +81,8 @@ licence, see [LICENSE](../LICENSE). The comparison is with its commit `fa7f7c0`.
   [watchdog](ARCHITECTURE.md#the-watchdog), brings the windows back. Each goes to the middle of its own monitor, at the
   size that it had when Bloodspace found it. That works only if macOS lets the watchdog keep the Accessibility
   permission of the dead app, which only a real desktop can show.
-- After a crash, the watchdog also opens a report in Console. A force quit or `kill -9` leaves the layout for the next
+- After a crash, the watchdog also opens a report in Console, unless the app was started in a terminal, which shows the
+  message itself. A force quit or `kill -9` leaves the layout for the next
   start too, but there is nothing to report.
 - The exit status is 0 after quitting, 2 if the app couldn't start, and 101 after a crash.
 
@@ -213,7 +214,7 @@ same file. `tools/check-docs.py` compares the two lists by the files in the last
 | Quitting while an app hangs | Waits for each of its windows, without a limit | Waits at most 3 seconds, and only once for each app. If quitting takes 10 seconds, the app ends and its [watchdog](ARCHITECTURE.md#the-watchdog) puts the windows back | `mac/host.blood`, `mac/ax.blood` |
 | Layout after a crash | Saved during the crash | Saved as it was after the last session, because the core can't run after a trap | `mac/watchdog.blood` |
 | Windows after a crash | Go to a place that is right only on the main monitor | Go to the middle of their own monitor, at the size they had when they were found | `mac/ax_restore.blood` |
-| Crash report | Asks to report it to AeroSpace | Doesn't ask that, because it isn't AeroSpace's bug. It has a stack trace too | `mac/crash.blood` |
+| Crash report | Asks to report it to AeroSpace | Doesn't ask that, because it isn't AeroSpace's bug. It has a stack trace too. Nothing opens if the app runs in a terminal, which shows the message | `mac/crash.blood` |
 | SIGHUP, such as from a closed terminal | Ends it without bringing windows back | Quits like SIGTERM | `mac/host.blood` |
 | Exit status after a crash | Ended by a signal | 101 | `app_test/run.sh` |
 | Start at login | Removes what old versions left | Nothing to remove, because there are no old versions | `mac/ui_app.blood` |

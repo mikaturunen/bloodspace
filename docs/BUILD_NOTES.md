@@ -102,3 +102,6 @@ Newest last. One line per event worth telling: date, what happened, why it matte
 - 2026-12-28: All 10 planted mistakes now make a test fail, and 24 tests are new. (Run by the agent; the tests also by the orchestrator, with sanitizers.)
 - 2026-12-28: A reviewer calculated that a hung app loses windows after a crash from about 7 windows on. The test written to check that found
   worse: at one moment only 1 of 40 came back. Now all 40 are told their place within 2.8 of 3 seconds. (Measured on a simulated clock.)
+- 2026-12-28: A fix can carry the next bug. macOS reports a process that is only stopped as if it had ended, although the program
+  asked for ended ones only. The first fix for "don't signal a stranger's process" therefore took a stopped helper for a dead one. The test for
+  another finding caught it. (Measured by the agent: `waitid` returned after 0.31 s with the code for "stopped".)

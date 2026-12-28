@@ -249,10 +249,14 @@ watchdog, because then no window moves.
   an app doesn't list its windows on other Spaces or in background tabs. All of this takes at most 3 seconds.
 - **The report.** Blood prints the reason of a trap and a backtrace to stderr. If nobody would see that in a terminal,
   the app sends its stderr to a deleted temporary file, which the watchdog reads (`mac/crash.blood`). It writes the
-  report and opens it in Console.
-- **A new app waits for it.** The watchdog holds a lock on `<socket>.restoring` from its start until the windows are back.
+  report and opens it in Console. If the app runs in a terminal, the message is there already and no report opens.
+- **A new app waits for it.** The watchdog holds a lock on `<socket>.restoring` from its start until the windows are back. Then
+  it replaces itself with a process that only shows the report and the app's stderr. That gives back the lock and ends the
+  threads that could still move a window of an app that hung.
 - **If the watchdog itself dies**, the app starts it again, up to three times, and sends everything once more. After that
   the app goes on without it and says so on stderr.
+- **If the watchdog hangs while the app quits**, it would take the end of the app for a crash. So the app waits two seconds, kills it
+  and lets another one hear that the windows are fine. If that one hangs too, the app kills it and only its stderr is lost.
 - **It never uses AppKit**, macOS's library for apps with windows. macOS would list it as a second running Bloodspace.
 
 **Untested:** the watchdog needs the Accessibility permission after the app is dead. It is the same signed program,

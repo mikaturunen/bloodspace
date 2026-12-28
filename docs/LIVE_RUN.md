@@ -25,8 +25,8 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
       second one: a new one appears.
 - [ ] Start with `--read-only`: `ps` shows only one process.
 - [ ] `kill -9` and start again at once. The new app waits until the windows are back, at most five seconds.
-- [ ] `kill -9` when started from a terminal. If a report opens in Console, note its text: a kill isn't a crash, but here the watchdog
-      can't read the terminal.
+- [ ] `kill -9` when started from a terminal. The windows come back and no report opens.
+- [ ] `kill -STOP` the watchdog, then quit. The windows stay where the app put them, and no watchdog is left after some seconds.
 - [ ] Log out with windows on hidden workspaces. After login they are at reachable places.
 - [ ] Quit while the menu is open, while the message window is open and while an alert is open.
 - [ ] Stop an app with `kill -STOP`, then quit Bloodspace. It ends within about three seconds. `kill -CONT` the app.

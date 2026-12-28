@@ -332,7 +332,7 @@ the file" means that the rest of the file is the same.
 | `Common/util/CaseInsensitiveRegex.swift` | The same for command arguments | `server/session.blood` | same |
 | `Common/util/CaseInsensitiveRegex.swift` | everything else | `common/regex.blood` | same |
 | `Common/util/CollectionEx.swift` | Swift helper or type without behaviour of its own | none | same |
-| `Common/util/commonUtil.swift` | Crash report asks to report to AeroSpace | `mac/crash.blood` | deliberate difference: it doesn't ask that, because it isn't AeroSpace's bug. It has a stack trace too |
+| `Common/util/commonUtil.swift` | Crash report asks to report to AeroSpace | `mac/crash.blood` | deliberate difference: it doesn't ask that, because it isn't AeroSpace's bug. It has a stack trace too. Nothing opens if the app runs in a terminal, which shows the message |
 | `Common/util/commonUtil.swift` | Exit status after a crash | `app_test/run.sh` | deliberate difference: 101, which Blood gives every trap; upstream calls `fatalError`, so a signal ends it |
 | `Common/util/commonUtil.swift` | Text for states that should be impossible | `wm/commands/shared_messages.blood` | deliberate difference: one short sentence instead of the dump for AeroSpace's bug tracker |
 | `Common/util/commonUtil.swift` | everything else | `wm/commands/shared_messages.blood` | same |

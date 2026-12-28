@@ -243,7 +243,7 @@ with a pipe to its stdin.
 - **The trap message:** if stderr isn't a terminal, the app replaces its fd 2 with a deleted temporary file that both processes have open. The
   watchdog reads it at the end and passes it on to the old stderr. Not a pipe: its reader could die, and then
   the next message would end the app or a program that it started. Children get the old stderr. With a terminal the
-  message is there already, and the report says so.
+  message is there already, and there is no report.
 - **A new app waits for it:** the watchdog holds a lock on `<socket>.restoring` until it is done. `claim` waits for that lock, at most 5 s.
 - It ignores SIGTERM, SIGINT and SIGHUP. All its inherited files except the pipe, stderr and that temporary file are closed.
 - If the watchdog dies, the app starts it again and sends everything once more, at most three times. Without it the app
