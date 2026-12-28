@@ -19,6 +19,7 @@ git config core.hooksPath .githooks
 | `.githooks/pre-commit` | Staged Blood code that doesn't typecheck; a `docs/`, `tools/` or `.githooks/` path in `CLAUDE.md` that doesn't exist | Lint and tests; run them yourself |
 | `.githooks/pre-merge-commit` | The same in a merge, such as two branches that define the same name | Merges with conflicts; `pre-commit` runs when you commit those |
 | `tools/check-merge.sh [branch]` | A branch that conflicts or doesn't typecheck once merged with `port` (or `branch`). Run it before you hand a branch over | Behaviour; run the tests after the merge |
+| `server_fake/docs_tests.blood`, part of `blood test` | A user guide that differs from the program in commands, flags, usage texts, config keys or defaults; a `toml` or `sh` example in the documents that doesn't parse | Prose, `bash` blocks and links |
 | `tools/done.sh` | An unfinished build: stubs, missing packages or documents, a `LICENSE` without both copyright lines, failing check, lint, tests, app build or end-to-end test, open conformance findings | Whether the documents are right |
 
 ## Tests that `blood test` doesn't run

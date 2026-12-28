@@ -80,6 +80,9 @@ nothing here says how it feels in daily use.
      one-line function around it works (`release_answers` in `server_fake/fake_host.blood`).
    - Two builds of the same checkout at once fail with `source was superseded by a newer owner`. With
      several agents this matters: each needs its own worktree, and `tools/e2e.sh` takes turns with `lockf`.
+   - A test that ends with `fail Failed { what: ... }` reports only `returned error server_fake.Failed (tag 3)` and not the
+     text (`server_fake/docs_tests.blood`; reported by its author).
+   - There is no formatter: `blood fmt` says "formatting is not implemented yet".
 8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect
    work at each update, and few people who can help.
