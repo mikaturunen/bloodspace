@@ -69,3 +69,10 @@ Newest last. One line per event worth telling: date, what happened, why it matte
   our own declarations needed fewer than 60 lines in the spike. (Compiler message and spike, orchestrator.)
 - 2026-12-28: Replacing the Objective-C host led to a better design. A watchdog process also brings windows back
   after a force quit, which neither AeroSpace nor our first version can do. (Design, not built yet.)
+- 2026-12-28: The critic of the all-Blood design ran small programs instead of only reading, and found that our plan would never have quit: a
+  main loop of our own hangs once macOS asks "may I terminate?". The first experiment had missed it, because its app always
+  answered "no". (Measured by the critique agent; the fixed version measured by the orchestrator.)
+- 2026-12-28: The same critique showed that sending error output through a pipe to the helper process would have killed programs that the user
+  started from Bloodspace, minutes later and without a trace. Now it is a file. (Measured by the critique agent: exit by SIGPIPE.)
+- 2026-12-28: macOS constants have traps for new languages. A run loop mode built from the text "kCFRunLoopCommonModes" compiles, runs and
+  never fires; the real constant works. (Measured by the critique agent.)

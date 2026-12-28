@@ -1,0 +1,59 @@
+/// What the watchdog has to know to bring the windows back if the app dies.
+namespace native
+
+/// A window as it was when it was found.
+@derive(Copy, Eq, Show)
+pub struct Home { pub at: wm.NativeWindow, pub size: common.Size }
+
+/// A screen, and the part of it without the menu bar and the Dock.
+@derive(Copy, Eq, Show)
+pub struct Area { pub screen: common.Rect, pub usable: common.Rect }
+
+@derive(Eq, Show)
+pub enum Note {
+    Found(Home)
+    Gone(wm.NativeWindow)
+    /// Replaces the last ones.
+    Areas(Vec<Area>)
+    /// To write after a crash. Replaces the last one.
+    CrashFile { path: str, text: str }
+    /// Put the windows back, but this is no crash.
+    Restore
+    /// The app ends on purpose, and its windows are where they belong.
+    Clean
+}
+
+/// Any thread posts, and only the thread that writes to the watchdog takes.
+pub struct Outbox { priv notes: Shared<Mutex<Vec<Note>>>, priv wakes: Shared<std.sync.Semaphore> }
+
+pub fn Outbox.new() -> Outbox {
+    Outbox { notes: Shared.new_mutex<Vec<Note>>([]), wakes: Shared.new(std.sync.Semaphore.new(0)) }
+}
+
+pub fn Outbox.share(o: Outbox) -> Outbox { Outbox { notes: o.notes.share(), wakes: o.wakes.share() } }
+
+pub fn Outbox.release(move o: Outbox) {
+    let Outbox { notes, wakes } = o
+    Shared.release_mutex(move notes)
+    Shared.release(move wakes)
+}
+
+/// Never waits for the watchdog. Of waiting `Areas` and `CrashFile` only the last stays.
+pub fn Outbox.post(o: Outbox, note: Note) {
+    o.notes.with_mutex { mut waiting =>
+        if note is .Areas(_) { waiting.retain { n => !(n is .Areas(_)) } }
+        if note is .CrashFile { .. } { waiting.retain { n => !(n is .CrashFile { .. }) } }
+        waiting.push(note.clone())
+    }
+    o.wakes.with { w => w.release(1) }
+}
+
+/// Waits for notes and takes all of them, in order.
+pub fn Outbox.take(o: Outbox) -> Vec<Note> {
+    while true {
+        let all = o.notes.with_mutex { mut waiting => std.mem.replace(mut waiting, []) }
+        if all.len() > 0 { return all }
+        o.wakes.with { w => w.acquire(1) }
+    }
+    []
+}

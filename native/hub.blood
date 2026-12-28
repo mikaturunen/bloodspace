@@ -1,4 +1,5 @@
-/// The event queue: the only way from macOS to the core. Any thread posts, and only the core waits.
+/// The event queue: the only way from macOS to the core. Any thread posts, and only the core waits. So
+/// it also carries the few other things that one part has to tell another.
 namespace native
 
 /// Shared by all threads. The core checks what it waits for again after every wake-up.
@@ -8,6 +9,9 @@ priv struct HubState {
     /// In the order in which the core gets them.
     events: Vec<wm.MacEvent> = []
     keys: Vec<wm.Hotkey> = []
+    quitting: bool = false
+    ended_apps: Vec<i32> = []
+    permission_observer: Option<Obj> = .None
 }
 
 pub fn Hub.new() -> Hub {
@@ -105,4 +109,32 @@ pub fn Hub.key_pressed(h: Hub, key: wm.Hotkey) {
         if s.keys.find_index({ k => k == key }) is .Some(i) { s.insert(.KeyPressed(i)) }
     }
     h.wake()
+}
+
+/// Ends every wait of the core, now and later, and posts `Quit`. A wait for anything but an event asks
+/// `is_quitting` after each `sleep`.
+pub fn Hub.quit(h: Hub) {
+    h.state.with_mutex { mut s =>
+        s.quitting = true
+        s.insert(.Quit)
+    }
+    h.wake()
+}
+
+pub fn Hub.is_quitting(h: Hub) -> bool { h.state.with_mutex { mut s => s.quitting } }
+
+/// Remembers that a process has ended, for `take_ended_apps`.
+pub fn Hub.app_ended(h: Hub, pid: i32) { h.state.with_mutex { mut s => s.ended_apps.push(pid) } }
+
+/// The processes that ended since the last call, so that their threads can end too.
+pub fn Hub.take_ended_apps(h: Hub) -> Vec<i32> {
+    h.state.with_mutex { mut s => std.mem.replace(mut s.ended_apps, []) }
+}
+
+/// `o` hears about `permission_lost` in its method `permissionLost:`. It must live as long as the app.
+pub fn Hub.observe_permission(h: Hub, o: Obj) { h.state.with_mutex { mut s => s.permission_observer = .Some(o) } }
+
+/// macOS refuses the accessibility API although the permission was granted.
+pub fn Hub.permission_lost(h: Hub) needs { Rt, MainThread } {
+    if h.state.with_mutex({ mut s => s.permission_observer }) is .Some(o) { on_main(o, "permissionLost:") }
 }

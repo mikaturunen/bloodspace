@@ -169,83 +169,121 @@ Tests compare the documented commands and config keys with the ones the parsers 
 
 ### Phase 6: no Objective-C
 
-Part of version one, because the user asked for it (`docs/QUESTIONS.md` Q17, Q20). Status: **draft,
-being critiqued**. The goal: no `.m`, `.mm`, `.c` or `.h` file in the repo, no `clang` call of our own, and
-the same tests pass. `wm.Mac` and everything above it stay as they are. Until a part is replaced and
-passes its tests, its Objective-C stays as reference and fallback.
+Part of version one, because the user asked for it (`docs/QUESTIONS.md` Q17, Q20). Status: **critiqued and
+revised**, see the critique log. The goal: no `.m`, `.mm`, `.c` or `.h` file in the repo, no `clang` call of
+our own, and the same tests pass, except where this section says otherwise. `wm.Mac` and everything
+above it stay as they are. Until a part is replaced and passes its tests, its Objective-C stays.
 
-**What spikes showed** (pure Blood, on this Mac):
+**What experiments showed** (pure Blood, on this Mac):
 
-- AppKit calls, a class defined in Blood as menu target and app delegate, and a hand-made block that AppKit calls.
-- Our own loop on the main thread with `nextEventMatchingMask`, woken from another thread.
-- 60 threads made with `pthread_create`, each running an `@export` Blood function with its own `CFRunLoop` and a
-  callback with its own state. One that hangs delays nobody.
-- An index out of bounds on any thread ends the process with status 101 and prints the reason to stderr.
+- AppKit calls, classes defined in Blood as menu target and app delegate, and a hand-made block that AppKit calls.
+- `[NSApp run]` with an overridden `terminate:` that calls `super`, ignores a second quit, and still runs work from
+  other threads while AppKit waits for the reply to `NSTerminateLater`. A loop of our own hangs there.
+- 60 threads, each with its own `CFRunLoop` and a callback with its own state. One that hangs delays nobody.
+- A trap on any thread ends the process at once with status 101 and prints the reason to stderr.
 - Not shown: anything that needs the Accessibility permission.
 
 **Rules for the new layer**
 
-- One package, `mac`, with `ffi` and `frameworks`. No dependency on Blood's `objc` package: its class builder needs
-  `std.Unsafe`, which Blood refuses to packages from outside, so `blood check` fails with it.
-- `mac/objc.blood` has the handles `Obj`, `Class` and `Sel` (copyable, `priv raw: u64`), strings, autorelease
-  pools, blocks and class creation. `mac/cf.blood` has the same for CoreFoundation. Who gets an object from `new`,
-  `alloc`, `copy` or a `Create`/`Copy` function releases it; anything kept longer than a pool is retained.
-- C calls Blood only through `@export` functions. They get their state from a `std.hot` box whose handle macOS
-  passes along (refcon, `info`, an ivar, a field of the block). A callback only puts something into a
-  queue. A callback that finds its box busy must not lose the event.
-- No packing of bytes: the layers share Blood values. `codec.blood` goes.
+- One package with `ffi` and `frameworks`. No dependency on Blood's `objc` package: its class builder needs
+  `std.Unsafe`, which Blood refuses to packages from outside.
+- Handles are copyable structs with a `priv raw: u64`. Who gets an object from `new`, `alloc`, `copy` or a `Create`/`Copy`
+  function releases it; anything kept longer than a pool is retained.
+- Constants of macOS are loaded from their symbols (`@c_symbol`). A run loop mode made from the text
+  "kCFRunLoopCommonModes" compiles and never fires.
+- macOS calls Blood only through `@export` functions, which find their state through a `std.hot` handle. There are two kinds:
+  - Callbacks that report something only post to the `Hub`. They never use a box that somebody else can hold.
+  - Callbacks that must answer at once (`menuNeedsUpdate:`, `drawRect:`, `applicationShouldTerminate:`...) run on the main
+    thread and copy what they need out of the box first.
+- **No box or lock is held across a call that can call back or run a nested loop**, such as `runModal`, `terminate:`, opening
+  a menu or most window calls. A busy box would make the callback lose its event.
+- Work for the main thread goes through `native.on_main`, which also runs while a menu or an alert is open.
+- No bytes between Blood and Blood: the parts share values. `codec.blood` goes. The one exception is the pipe
+  to the watchdog.
+- SIGPIPE gets a handler that does nothing, before anything else in `main`. Not `SIG_IGN`, because children inherit that.
+- Every thread of ours has an 8 MB stack. A stack overflow prints nothing.
 
 **Threads**
 
 | Thread | Does |
 |---|---|
-| Main | AppKit: menu bar item, windows, alerts, screens, workspace notifications, hotkeys, mouse monitor |
-| Core | `server.run()`, on its own thread with an 8 MB stack |
+| Main | `[NSApp run]`: menu bar item, windows, alerts, screens, workspace notifications, hotkeys, mouse monitor |
+| Core | `server.run()` |
 | One per app | Accessibility calls and notifications of that app, with a run loop |
+| Watchdog writer | Sends messages to the watchdog, so that a slow one never blocks the core |
 | Blood's pool | The socket task, as today |
 
-The core waits in one place only: on the event queue, a mutex around the state plus a wake-up channel. It
-checks its condition again after every wake-up. The queue keeps today's order and coalescing.
+Where the core waits, and what ends the wait when the app quits:
+
+| Wait | Ends with |
+|---|---|
+| The event queue | The event `Quit` |
+| `Mac.read` | The answers, the time limit, or an urgent event if it is `Cancellable` |
+| `set_frame_and_wait` | The time limit |
+| The permission, the question about restoring, an error message | `Hub.quit`, for this and every later wait. `Quit` stays queued |
+
+**Rules of the job layer that must survive the port**, because each one fixed a real problem: late window answers count for the
+next read; an app that is stuck isn't given more work; one job per turn of the run loop; one write slot per window and one
+focus slot for all; `AXEnhancedUserInterface` is switched back on after a change. The tests of `shim_test.m` cover them
+through a fake backend, and the Blood version keeps that seam as a service.
 
 **Bringing windows back after a crash: a watchdog**
 
-- macOS starts the app as today, so the Dock, logout, "Quit", the login item and the permission see one normal
-  app. Once the permission is there, and unless `--read-only`, the app starts its own program again as
-  the watchdog, in a session of its own, with a pipe to its stdin.
-- The app tells it over the pipe: each window when it is found (pid, id, size), each one that is gone, the file to write
-  after a crash (`write_file_on_crash`), and `clean` at the end of a normal quit.
-- If the pipe ends without `clean`, the app died: a trap, a force quit or `kill -9`. The watchdog then centres every window
-  on its monitor at the size it had, asks each app on a thread of its own, waits at most 3 s, writes the crash file, and exits. The app's stderr
-  goes through the watchdog, which passes it on. If the last lines are a trap report, it also shows the report as today.
-- It finds a window again by asking the app for its windows and comparing ids. It needs the Accessibility
-  permission too. macOS should count it as part of the app, because the app started it and it is the same signed program. Only the live run can show that.
-- It ignores SIGTERM, SIGINT and SIGHUP, because the end of the pipe tells it everything.
+macOS starts the app as today, so the Dock, logout, "Quit", the login item and the permission see one normal app. Once the
+permission is there, and unless `--read-only`, the app starts its own program again as the watchdog, in a session of its own,
+with a pipe to its stdin.
+
+- **Messages:** `window` (pid, id, size) when a window is found, `gone`, `screens` (the usable areas), `crash file` (path and text; `write_file_on_crash`),
+  `restore` and `clean`. Each has a length in front, and an incomplete last one is ignored. One thread writes, and of
+  waiting `crash file` messages only the last is sent.
+- **Finding windows again:** when it hears of a window, the watchdog asks the app for its windows and keeps the elements. Later would be too
+  late, because an app doesn't list windows on other Spaces or in background tabs. For this it uses the
+  same job layer as the app, without observing notifications.
+- **The pipe ends without `clean`:** the app died by a trap, a force quit or `kill -9`. The watchdog moves every window to the middle of its
+  monitor at the size it had, waits at most 3 s, writes the crash file and, if there is a trap message, the crash report, and
+  opens that in Console, as today.
+- **`restore`** does the same without the crash file and the report. It is for the core that doesn't quit within 10 s: that isn't a crash.
+- **`clean`** comes before every deliberate exit, also one with an error.
+- **It never uses AppKit.** Even reading `NSScreen` makes macOS list the watchdog as a running Bloodspace.
+- **The trap message:** if stderr isn't a terminal, the app replaces its fd 2 with a deleted temporary file that both processes have open. The
+  watchdog reads it at the end and passes it on to the old stderr. Not a pipe: its reader could die, and then
+  the next message would end the app or a program that it started. Children get the old stderr. With a terminal the
+  message is there already, and the report says so.
+- **A new app waits for it:** the watchdog holds a lock on `<socket>.restoring` until it is done. `claim` waits for that lock, at most 5 s.
+- It ignores SIGTERM, SIGINT and SIGHUP. All its inherited files except the pipe, stderr and that temporary file are closed.
 - If the watchdog dies, the app starts it again and sends everything once more, at most three times. Without it the app
   goes on and logs that a crash would leave windows off screen.
+- After the app's death macOS holds the watchdog itself responsible for its permission. It is the same signed program, so it should keep it. Only the live run can show that.
 
 **Ways to quit**
 
 | Way | What happens |
 |---|---|
-| Menu, `quit-server`, SIGTERM, SIGINT | One quit event. The core restores all windows and saves the layout, the app sends `clean` and exits |
+| Menu, `quit-server`, SIGTERM, SIGINT, SIGHUP | One `Quit` event. The core restores all windows and saves the layout, the app sends `clean` and exits |
 | Logout | The same. AppKit waits for the reply (`NSTerminateLater`) |
-| The core doesn't quit within 10 s | The main thread ends the process without `clean`, so the watchdog restores |
+| A second quit meanwhile | Ignored. AppKit would exit at once |
+| The core can't start (socket, config folder) | Its message, `clean`, and its exit status |
+| The core doesn't quit within 10 s | The main thread sends `restore` and ends the process |
 | Crash, force quit, `kill -9` | The watchdog restores |
 | App and watchdog both die | Windows stay off screen until the next start, which puts them back into the layout |
 
 **Parts**
 
-| Part | Replaces | Files |
+| Part | Replaces | Files in `native/` |
 |---|---|---|
-| 6a foundation (orchestrator) | `shim_ax_queue.m`, `shim_ax_codec.m`, `shim.h` | `objc`, `cf`, `queue`, thread start |
-| 6b Accessibility | `shim_ax_jobs.m`, `shim_ax_app.m` | `jobs`, `ax`, `ax_app` |
-| 6c system | `shim_ax_{sys,hotkeys,spawn,volume,watch}.m` | `screens`, `apps`, `mouse`, `hotkeys`, `spawn`, `volume`, `watch` |
-| 6d windows and menu | `shim_ui*.m` | `ui_*` |
-| 6e host | `app/main.m`, `tools/login-item.m`, the build script | `app/main`, `watchdog`, `quit` |
+| 6a foundation (orchestrator) | `shim_ax_queue.m`, `shim_ax_codec.m`, `live.blood` | `objc`, `foundation`, `hub`, `threads`, `main_thread`, `parts`, `live`, `package.blood` |
+| 6b Accessibility | `shim_ax_jobs.m`, `shim_ax_app.m`, the reads and writes of `shim_ax_sys.m` | `jobs*`, `ax*` |
+| 6c system | the rest of `shim_ax_sys.m`, `shim_ax_{hotkeys,spawn,volume,watch}.m` | `system*`, `screens*`, `workspace*`, `hotkeys*`, `spawn*`, `volume*`, `watch*` |
+| 6d windows and menu | `shim_ui*.m` | `ui*` |
+| 6e host, after 6b and 6c | `app/main.m`, `tools/login-item.m`, the build script | `watchdog*`, the package `app`, a package for the login item |
+
+`native/parts.blood` has the services through which the parts use each other. `live.blood` builds `wm.Mac` from them. The
+login item helper stays a program of its own: an older app would ignore an unknown argument and start.
 
 The new code grows in a package `native`, so that `mac` keeps working. At the end `native` becomes `mac`. Each part
-brings the tests of the part it replaces, in Blood, also run with `--asan` and `--tsan`. `tools/done.sh` gets a check that no C or
-Objective-C file is left.
+brings the tests of the part it replaces, in Blood, also run with `--asan` and `--tsan`. `tools/done.sh` checks that no C or
+Objective-C file and no compiler call is left. The check that no test code is in the app has to look at the packages, because
+a program that Blood links has no symbol names.
 
 ### The build loop
 
@@ -299,3 +337,21 @@ Draft 1 was reviewed against both sources, with experiments on Blood 0.0.25. Acc
 13. The end-to-end test had no design (verification).
 14. Concurrency had no tests (verification).
 15. Signing and permission steps were missing (checklist).
+
+Phase 6 was reviewed against the Objective-C and with experiments of its own. All 19 findings were accepted except for one point.
+The serious ones:
+
+1. A main loop of our own hangs in `terminate:`, so quitting never ends. Now `[NSApp run]`, and `on_main` for other threads.
+2. A run loop mode made from its name never fires. Now constants come from their symbols.
+3. stderr through a pipe to the watchdog would end programs that the user started, and the app itself. Now a file.
+4. The watchdog couldn't find windows on other Spaces. Now it looks them up as soon as they are found.
+5. Callbacks that must answer at once can't only queue. Now two kinds, and no box is held across a nested loop.
+6. The second quit, error exits, the 10 s limit and SIGHUP were missing (ways to quit).
+7. `NSScreen` makes the watchdog count as a running Bloodspace. Now it gets the screens from the app.
+8. A new app could start during the restore (`<socket>.restoring`). The finding proposed to inherit the lock of the app. A second
+   lock needs no file passed between programs.
+9. The messages had no format and no single writer.
+10. The parts shared files without an owner (`parts.blood`, and the watchdog comes last).
+
+Rejected: that the watchdog switches `AXEnhancedUserInterface` back on. It is off only for the moment of a change, AeroSpace has
+the same gap, and the app sets it again when it restarts.

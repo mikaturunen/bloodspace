@@ -1,0 +1,75 @@
+/// `wm.Mac` on the real macOS.
+namespace native
+
+priv fn read_text_file(path: str) -> wm.FileText needs { std.sys.Fs } {
+    try { wm.FileText.Text(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Missing,
+        std.sys.IoError { kind, .. } => .Unreadable("$kind"),
+        std.Malformed { .. } => .Unreadable("not valid UTF-8"),
+    }
+}
+
+pub layer Live(move hub: Hub, move outbox: Outbox): wm.Mac, wm.MacEvents needs {
+    Ax, System, Ui, std.sys.Fs, std.sys.Clock
+} {
+    defer Hub.release(move hub)
+    defer Outbox.release(move outbox)
+
+    fn next(timeout_ms: Option<u64>) -> Option<wm.MacEvent> { hub.next(timeout_ms) }
+    fn post(event: wm.MacEvent) { hub.post(event) }
+
+    fn screens() -> Vec<wm.Screen> { System.screens() }
+    fn screens_have_separate_spaces() -> bool { System.screens_have_separate_spaces() }
+    fn mouse_location() -> common.Point { System.mouse_location() }
+    fn left_mouse_down() -> bool { System.left_mouse_down() }
+    fn move_mouse(to: common.Point) { System.move_mouse(to) }
+    fn watch_mouse_moves(on: bool) { System.watch_mouse_moves(on) }
+    fn window_is_at(p: common.Point) -> Option<bool> { Ax.window_is_at(p) }
+
+    fn running_apps() -> Vec<wm.RunningApp> { System.running_apps() }
+    fn frontmost_pid() -> Option<i32> { System.frontmost_pid() }
+    fn screen_is_locked() -> bool { System.screen_is_locked() }
+    fn os_version() -> str { System.os_version() }
+    fn app_version(pid: i32) -> wm.AppVersion { System.app_version(pid) }
+    fn composed(text: str) -> str { System.composed(text) }
+
+    fn read(requests: Vec<wm.AxRequest>, mode: wm.ReadMode) -> Option<Vec<wm.AxReply>> {
+        Ax.read(requests, mode)
+    }
+    fn set_frame(w: wm.NativeWindow, change: wm.FrameChange) { Ax.set_frame(w, change, false) }
+    fn set_frame_and_wait(w: wm.NativeWindow, change: wm.FrameChange) { Ax.set_frame(w, change, true) }
+    fn set_native_fullscreen(w: wm.NativeWindow, on: bool) { Ax.set_native_fullscreen(w, on) }
+    fn set_native_minimized(w: wm.NativeWindow, on: bool) { Ax.set_native_minimized(w, on) }
+    fn close_window(w: wm.NativeWindow) { Ax.close_window(w) }
+    fn focus_window(w: wm.NativeWindow, app_only: bool) { Ax.focus_window(w, app_only) }
+    fn unhide_app(pid: i32) { System.unhide_app(pid) }
+    fn terminate_app(pid: i32) -> bool { System.terminate_app(pid) }
+
+    fn set_hotkeys(keys: Vec<wm.Hotkey>) { System.set_hotkeys(keys) }
+    fn secure_input_enabled() -> bool { System.secure_input_enabled() }
+    fn spawn(program: str, args: Vec<str>, env: Map<str, str>) { System.spawn(program, args, env) }
+    fn change_volume(change: wm.AudioChange, show: bool) {
+        System.change_volume(change)
+        if !show { return }
+        if System.volume_level() is .Some(level) { Ui.show_volume(level, System.volume_muted()) }
+    }
+    fn now_ms() -> u64 { std.sys.Clock.now() / 1_000_000 }
+    fn login_session_id() -> Option<u32> { System.login_session_id() }
+
+    fn read_file(path: str) -> wm.FileText { read_text_file(path) }
+    fn write_file(path: str, text: str) -> bool { (try std.sys.Fs.write_atomic(path, text)).is_ok() }
+    fn remove_file(path: str) {
+        let _ = (try std.sys.Fs.remove(path)).is_ok()
+    }
+    fn write_file_on_crash(path: str, text: str) {
+        outbox.post(.CrashFile { path: path.clone(), text: text.clone() })
+    }
+    fn watch_file(path: Option<str>) { System.watch_file(path) }
+
+    fn ask_to_restore() -> bool { Ui.ask_to_restore() }
+    fn open_in_editor(path: str) { Ui.open_in_editor(path) }
+    fn show_message(title: str, body: str, has_warnings: bool) { Ui.show_message(title, body, has_warnings) }
+    fn set_tray(tray: wm.Tray) { Ui.set_tray(tray) }
+    fn show_secure_input(on: bool) { Ui.show_secure_input(on) }
+    fn set_start_at_login(on: bool) { Ui.set_start_at_login(on) }
+}

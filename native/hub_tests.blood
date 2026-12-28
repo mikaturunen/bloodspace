@@ -100,3 +100,25 @@ test "urgent events are quit, requests, keys and the menu" {
         }
     }
 }
+
+test "quitting ends a wait and stays queued" {
+    provide { std.sys.Host } {
+        let h = Hub.new()
+        defer Hub.release(move h)
+        assert !h.is_quitting()
+        h.quit()
+        assert h.sleep(.None)
+        assert h.is_quitting()
+        assert h.next(.Some(0)) == .Some(.Quit)
+        assert h.is_quitting()
+    }
+}
+
+test "apps that ended are reported once" {
+    let h = Hub.new()
+    defer Hub.release(move h)
+    h.app_ended(5)
+    h.app_ended(6)
+    assert h.take_ended_apps() == [5, 6]
+    assert h.take_ended_apps() == []
+}
