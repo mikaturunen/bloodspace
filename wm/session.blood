@@ -99,7 +99,9 @@ priv fn World.compare_with_macos(mut w: World, mode: ReadMode) needs { Mac } fai
 /// Runs the command of a client and returns its exit code. Ask `error_when_disabled` first.
 pub fn World.run_request(mut w: World, sh: Shell<common.Cmd>, env: CmdEnv, mut io: CmdIo) -> i32
     needs { Mac } {
-    w.light_session(.Command, { mut w => run_shell(mut w, sh, env, mut io) })
+    let here = env.clone()
+    here.from_client = true
+    w.light_session(.Command, { mut w => run_shell(mut w, sh, here, mut io) })
 }
 
 const DISABLED: str = "Bloodspace server is disabled and doesn't accept commands. You can use 'bloodspace enable on' to enable the server"

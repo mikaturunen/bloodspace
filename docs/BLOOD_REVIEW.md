@@ -59,6 +59,8 @@ nothing here says how it feels in daily use.
    - A function called `with_timeout` can be defined, but calling it fails with "expected `)`, found `,`".
    - A static library can't be built from a package that lists `frameworks`, so they are named in the `.m`
      files (`mac/package.blood`). The error message says why.
+   - `std.text.is_whitespace` doesn't count the zero width space U+200B, unlike Swift, and nothing hints at such
+     differences. The review found names that we accepted and AeroSpace refuses (`common/text.blood`, `has_whitespace`).
    - The regex package matches code points and not visible characters, and Unicode composition comes from macOS
      (`docs/CONFORMANCE.md`). In Swift both are built in.
 7. **Rough edges in daily work**, all met while writing the server:

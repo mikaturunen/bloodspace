@@ -1,9 +1,10 @@
 /// Text helpers for messages, tables and sorting.
 namespace common
 
+/// As in Swift, the zero width space U+200B counts too.
 pub fn has_whitespace(s: str) -> bool {
     for c in s.chars() { if std.text.is_whitespace(c) { return true } }
-    false
+    s.contains("\u{200B}")
 }
 
 /// Joins arguments into one line and quotes those that need it.
@@ -37,16 +38,10 @@ pub fn prepend_lines(s: str, prefix: str) -> str {
     std.text.join(["$prefix$l" for l in s.split("\n") if l != ""], "\n")
 }
 
-pub fn char_count(s: str) -> u64 {
-    let n: u64 = 0
-    for _ in s.chars() { n += 1 }
-    n
-}
-
 /// The text followed by spaces until it is `width` characters long.
 pub fn pad_right(s: str, width: u64) -> str {
     let out = s.clone()
-    let n = char_count(s)
+    let n = std.text.grapheme_count(s)
     while n < width {
         out.push(" ")
         n += 1
@@ -59,7 +54,7 @@ pub fn padding_table(rows: Vec<Vec<str>>, separator: str) -> Vec<str> {
     let widths: Vec<u64> = []
     for row in rows {
         for i in 0..row.len() {
-            let width = char_count(row[i])
+            let width = std.text.grapheme_count(row[i])
             if i == widths.len() { widths.push(width) }
             if width > widths[i] { widths[i] = width }
         }
@@ -83,7 +78,7 @@ pub fn join_truncating(parts: Vec<str>, separator: str, max: u64) -> str {
     let out = parts[0].clone()
     for i in 1..parts.len() {
         let part = "$separator${parts[i]}"
-        let n = char_count(part)
+        let n = std.text.grapheme_count(part)
         if left < n / 2 { return "$out$separator…" }
         if n >= left { return "$out${first_chars(part, left)}…" }
         out.push(part)
@@ -96,8 +91,7 @@ priv fn first_chars(s: str, count: u64) -> str {
     let end: u64 = 0
     let n: u64 = 0
     while n < count && end < s.len() {
-        end += 1
-        while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+        end = std.text.next_grapheme(s, end)
         n += 1
     }
     s[0..end].clone()

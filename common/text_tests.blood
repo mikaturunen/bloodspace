@@ -42,6 +42,8 @@ test "long lists are cut" {
     assert common.join_truncating(["a", "b", "c"], ", ", 25) == "a, b, c"
     assert common.join_truncating(["a", "bcdefgh"], ", ", 5) == "a, bcd…"
     assert common.join_truncating(["a", "bcdefghijklm"], ", ", 5) == "a, …"
+    // Counts what the user sees as one character.
+    assert common.join_truncating(["a", "🇫🇮🇫🇮🇫🇮🇫🇮🇫🇮"], ", ", 5) == "a, 🇫🇮🇫🇮🇫🇮…"
 }
 
 test "numbers parse as in Swift" {
@@ -116,4 +118,19 @@ test "the CLI lists all commands but exec-and-forget" {
     assert usage.contains("\n  close                           Close the focused window\n")
     assert !usage.contains("exec-and-forget ")
     for n in common.cmd_names() { assert !(common.help_text(n) ?? "aerospace").contains("aerospace") }
+}
+
+test "a zero width space is whitespace, as in Swift" {
+    assert common.has_whitespace("a\u{200B}b") && !common.has_whitespace("ab")
+    assert common.join_args(["a\u{200B}b"]) == "'a\u{200B}b'"
+    assert common.WorkspaceName.parse("a\u{200B}b") is .Err(_)
+}
+
+test "ListWindowsTest: interpolation variables consistency" {
+    for v in common.FormatVar.all() {
+        let start = match v.object() {
+            .Window => "window-", .App => "app-", .Workspace => "workspace", .Monitor => "monitor-"
+        }
+        assert common.format_var_name(v).starts_with(start)
+    }
 }

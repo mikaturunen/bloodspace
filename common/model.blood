@@ -52,10 +52,6 @@ pub fn WorkspaceName.parse(s: str) -> Result<WorkspaceName, str> {
         return .Err("Workspace names starting with underscore are reserved for future use")
     }
     if s.starts_with("-") { return .Err("Workspace names starting with dash are disallowed") }
-    for c in s.chars() {
-        if std.text.is_whitespace(c) {
-            return .Err("Whitespace characters are forbidden in workspace names")
-        }
-    }
+    if has_whitespace(s) { return .Err("Whitespace characters are forbidden in workspace names") }
     .Ok(WorkspaceName { text: s.clone() })
 }

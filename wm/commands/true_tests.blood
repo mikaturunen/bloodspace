@@ -16,3 +16,18 @@ test "quit-server only asks the event loop to quit" {
         assert w.quit_requested
     }
 }
+
+/// The output of a line with `quit-server` in it, and the workspace that has the focus after it.
+priv fn after_quit(from_client: bool) -> (Vec<str>, str) needs { wm.Mac, wm.FakeCtl } {
+    let w = world_on("a", .None)
+    let r = run_line_in(mut w, "quit-server; workspace b; echo -- after", wm.CmdEnv { from_client }, "")
+    assert w.quit_requested && r.code == 0
+    (r.out, w.workspace_name(w.global_focus().workspace))
+}
+
+test "quit-server ends the line of a hotkey or callback, but not the one of a client" {
+    provide { wm.FakeMac } {
+        assert after_quit(false) == ([], "a")
+        assert after_quit(true) == (["after"], "b")
+    }
+}

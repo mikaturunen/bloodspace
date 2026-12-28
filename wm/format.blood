@@ -74,6 +74,9 @@ pub fn World.titles(w: World, windows: Vec<NodeId>) -> Vec<str> needs { Mac } {
 pub fn World.expand_format_var(mut w: World, v: common.FormatVar, o: FormatObject)
     -> Result<Primitive, ExpansionError> {
     match (o, v.object()) {
+        (.Window { node, .. }, .Window) if is_layout_var(v) && w.tree.at(node).parent is .None => {
+            .Err(ExpansionError { message: "NULL-PARENT" })
+        },
         (.Window { node, title }, .Window) => .Ok(w.window_var(v, node, title)),
         (.Window { node, .. }, .Workspace) => match w.tree.node_workspace(node) {
             .Some(ws) => .Ok(w.workspace_var(v, ws)),
@@ -93,6 +96,10 @@ pub fn World.expand_format_var(mut w: World, v: common.FormatVar, o: FormatObjec
             unknown_variable: true
         }),
     }
+}
+
+priv fn is_layout_var(v: common.FormatVar) -> bool {
+    v is .WindowLayout | .WindowParentContainerLayout
 }
 
 /// The app of a window. The fallback is for an app that is gone but still has a window in the tree.
