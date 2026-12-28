@@ -1,0 +1,123 @@
+/// The tests of ShellRunTest.swift and EvalCommandTest.swift that change the workspace, and
+/// callbacks that close the window they run for.
+namespace wm.tests
+
+/// The exit code of `line`, run on workspace `a`, and the workspace that has the focus after it.
+priv fn goes_to(line: str, stdin: str) -> (i32, str) needs { wm.Mac, wm.FakeCtl } {
+    let w = world_on("a", .None)
+    let r = run_line_in(mut w, line, wm.CmdEnv {}, stdin)
+    let ws = w.global_focus().workspace
+    (r.code, w.workspace_name(ws))
+}
+
+test "ShellRunTest: or with workspaces" {
+    provide { wm.FakeMac } {
+        assert goes_to("true || workspace b", "") == (0, "a")
+        assert goes_to("false || workspace b", "") == (0, "b")
+        assert goes_to("false || workspace b || workspace c", "") == (0, "b")
+    }
+}
+
+test "ShellRunTest: and with workspaces" {
+    provide { wm.FakeMac } {
+        assert goes_to("false && workspace b", "") == (1, "a")
+        assert goes_to("true && workspace b", "") == (0, "b")
+        assert goes_to("workspace b && false && workspace c", "") == (1, "b")
+    }
+}
+
+test "ShellRunTest: seq runs all regardless of exit code" {
+    provide { wm.FakeMac } { assert goes_to("false; workspace b", "") == (0, "b") }
+}
+
+test "ShellRunTest: pipe forwards stdout as stdin" {
+    provide { wm.FakeMac } {
+        assert goes_to("echo -- a b c | workspace --stdin next", "") == (0, "b")
+    }
+}
+
+test "ShellRunTest: pipe forwards original stdin" {
+    provide { wm.FakeMac } {
+        assert goes_to("workspace --stdin next | echo -- done", "a\nb\nc\n") == (0, "b")
+    }
+}
+
+test "EvalCommandTest: run simple command and shell composition" {
+    provide { wm.FakeMac } {
+        assert goes_to("eval 'workspace b'", "") == (0, "b")
+        assert goes_to("eval 'workspace a && workspace b'", "") == (0, "b")
+    }
+}
+
+priv fn detected_with(condition: str, run: str, check_further_callbacks: bool)
+    -> wm.WindowDetectedCallback {
+    wm.WindowDetectedCallback {
+        condition: .Command(command_shell(condition))
+        check_further_callbacks
+        run: command_shell(run)
+    }
+}
+
+/// Windows 1 and 2 on workspace `a`, and window 1 has the focus.
+priv fn world_to_detect(callbacks: Vec<wm.WindowDetectedCallback>) -> wm.World
+    needs { wm.Mac, wm.FakeCtl } {
+    let w = world_on("a", .Some(1))
+    let root = w.test_root("a")
+    w.test_add(root, [.Window(2)])
+    w.config.on_window_detected = callbacks.clone()
+    w
+}
+
+const GONE: str = "Invalid <window-id> 2 specified in BLOODSPACE_WINDOW_ID env variable"
+
+test "a command that closes the window doesn't stop the callbacks" {
+    provide { wm.FakeMac } {
+        let fields = wm.WindowMatcher { workspace: .Some("a") }
+        let w = world_to_detect([
+            detected_with("true", "close", true),
+            wm.WindowDetectedCallback { condition: .Fields(fields), run: command_shell("echo -- no") },
+            detected_with("true", "echo -- '%{window-id}'", true),
+            detected_with("true", "true", false),
+        ])
+        let r = run_line(mut w, "run-callback --window-id 2 on-window-detected")
+        assert r == CmdResult { code: 0, err: [GONE] }
+        assert w.window(common.WindowId { raw: 2 }) is .None && w.broken() == .None
+    }
+}
+
+test "a condition that closes the window" {
+    provide { wm.FakeMac } {
+        let w = world_to_detect([
+            detected_with("close", "echo -- '%{window-id}'", true), detected_with("close", "true", false),
+        ])
+        let r = run_line(mut w, "run-callback --window-id 2 on-window-detected")
+        // The second condition fails because there is no window any more.
+        assert r == failed(GONE)
+        assert w.broken() == .None
+    }
+}
+
+test "run-callback --for-every-window skips windows that a callback closed" {
+    provide { wm.FakeMac } {
+        let w = world_to_detect([detected_with("true", "close --window-id 2", false)])
+        let r = run_line(mut w, "run-callback --for-every-window on-window-detected")
+        assert r.code == 0 && w.outbox.len() == 1 && w.broken() == .None
+    }
+}
+
+test "debug-windows survives a condition that closes the window" {
+    provide { wm.FakeMac } {
+        let w = world_to_detect([detected_with("close", "true", true), detected_with("true", "true", true)])
+        let r = run_line(mut w, "debug-windows --window-id 2")
+        assert r.code == 0 && w.window(common.WindowId { raw: 2 }) is .None && w.broken() == .None
+    }
+}
+
+test "focus callbacks can close the window" {
+    provide { wm.FakeMac } {
+        let w = world_to_detect([])
+        w.config.on_focus_changed = command_shell("close; workspace b")
+        assert run_line(mut w, "run-callback on-focus-changed").code == 0
+        assert w.window(common.WindowId { raw: 1 }) is .None && w.broken() == .None
+    }
+}

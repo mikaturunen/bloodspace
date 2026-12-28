@@ -1,7 +1,20 @@
 /// The `fullscreen` command.
 namespace wm
 
-pub fn run_fullscreen(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("fullscreen: not implemented yet")
+pub fn run_fullscreen(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .Fullscreen { toggle, no_outer_gaps, fail_if_noop } = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let old = w.tree.at(window).window.fullscreen
+    let new = toggled(toggle, old)
+    if new == old {
+        return noop(mut io, fail_if_noop, if new { "Already fullscreen" } else { "Already not fullscreen" })
+    }
+    w.tree.edit(window, { mut n => {
+        n.window.fullscreen = new
+        n.window.no_outer_gaps_in_fullscreen = no_outer_gaps
+    } })
+    // The layout ends the fullscreen of a window that isn't the most recent one of its workspace.
+    w.tree.mark_recent(window)
+    common.EXIT_OK
 }

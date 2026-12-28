@@ -1,7 +1,23 @@
 /// The `balance-sizes` command.
 namespace wm
 
-pub fn run_balance_sizes(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("balance-sizes: not implemented yet")
+pub fn run_balance_sizes(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let root = w.root_tiling_container(target.workspace)
+    w.balance(root)
+    common.EXIT_OK
+}
+
+/// Gives the children of each `Tiles` container the average of their weights.
+priv fn World.balance(mut w: World, container: NodeId) {
+    let children = w.tree.inhabited_children(container)
+    if children.is_empty() { return }
+    let data = w.tree.at(container).tiling
+    let sum = 0.0
+    for c in children { sum += w.tree.at(c).weight }
+    let average = sum / children.len().to_f64()
+    for c in children {
+        if data.layout is .Tiles { w.set_weight(c, data.orientation, average) }
+        if w.tree.is_tiling(c) { w.balance(c) }
+    }
 }

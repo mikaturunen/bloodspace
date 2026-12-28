@@ -1,0 +1,80 @@
+/// `focus` treats floating windows as tiles: for the time of the command, each one is in the tree
+/// next to the tile that its center covers.
+namespace wm
+
+/// A floating window that is in the tiling tree for now.
+@derive(Copy)
+pub struct FloatingWindow {
+    priv window: NodeId
+    priv center: common.Point
+    priv parent: NodeId
+    priv index: u64
+    /// The weight to give back.
+    priv weight: f64
+}
+
+/// The most recent window of the workspace stays the most recent one.
+priv fn World.keep_most_recent(mut w: World, ws: NodeId, change: (mut World) -> ()) {
+    let recent = w.tree.most_recent_window(ws)
+    change(mut w)
+    if recent is .Some(window) { w.tree.mark_recent(window) }
+}
+
+pub fn World.make_floating_windows_seen_as_tiling(mut w: World, ws: NodeId) -> Vec<FloatingWindow>
+    needs { Mac } {
+    let windows = w.floating_windows(ws)
+    let rects = w.ax_rects(windows, .Uninterrupted) ?? []
+    let found: Vec<FloatingWindow> = []
+    w.keep_most_recent(ws, { mut w => {
+        for i in 0..rects.len() {
+            if rects[i] is .Some(r) && w.tiling_place(windows[i], r.center(), ws) is .Some(f) {
+                let _ = w.tree.unbind(f.window)
+                found.push(f)
+            }
+        }
+        // From the far end to the near one, because equal indices push the earlier window on.
+        found.sort_by { a, b => compare_f64(w.along_parent(a), w.along_parent(b)) }
+        found.reverse()
+        for f in found {
+            w.bind_to(f.window, NewBinding { parent: f.parent, weight: .Of(1.0), place: .At(f.index) })
+        }
+    } })
+    found
+}
+
+priv fn World.along_parent(w: World, f: FloatingWindow) -> f64 {
+    f.center.projection(w.tree.at(f.parent).tiling.orientation)
+}
+
+/// `.None` if there is no layout yet to compare with, and the window stays floating.
+priv fn World.tiling_place(mut w: World, window: NodeId, center: common.Point, ws: NodeId)
+    -> Option<FloatingWindow> {
+    let root = w.root_tiling_container(ws)
+    let weight = w.tree.at(window).weight
+    let tile = w.tile_under(center, ws, root) ?? {
+        return .Some(FloatingWindow { window, center, parent: root, index: 0, weight })
+    }
+    let tile_center = w.tree.at(tile).virtual_rect?.center()
+    let parent = w.tree.at(tile).parent?
+    if !w.tree.is_tiling(parent) { return .None }
+    let data = w.tree.at(parent).tiling
+    let after = center.projection(data.orientation) >= tile_center.projection(data.orientation)
+    let own_index = w.tree.own_index(tile, .All)?
+    let index = match data.layout {
+        .Tiles => if after { own_index + 1 } else { own_index },
+        .Accordion => if after { w.tree.at(parent).children.len() } else { 0 },
+    }
+    .Some(FloatingWindow { window, center, parent, index, weight })
+}
+
+priv fn World.tile_under(w: World, center: common.Point, ws: NodeId, root: NodeId) -> Option<NodeId> {
+    let inside = center.coerce(w.padded_rect(w.monitor_of_workspace(ws)))?
+    w.tree.find_window_recursively(inside, root, .Virtual, false)
+}
+
+pub fn World.restore_floating_windows(mut w: World, floating: Vec<FloatingWindow>, ws: NodeId) {
+    let parent = w.floating_container(ws)
+    w.keep_most_recent(ws, { mut w => {
+        for f in floating { w.bind_to(f.window, NewBinding { parent, weight: .Of(f.weight) }) }
+    } })
+}

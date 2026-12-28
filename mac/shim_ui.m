@@ -1,6 +1,8 @@
 // The menu bar item and its menu. The menu only posts events; the core decides what they do.
 #import "shim_ui.h"
 
+BS_LINK(AppKit);
+
 void bs_ui_on_main(dispatch_block_t block) {
   CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, block);
   CFRunLoopWakeUp(CFRunLoopGetMain());

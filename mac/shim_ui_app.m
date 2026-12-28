@@ -4,6 +4,10 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+BS_LINK(ApplicationServices);
+BS_LINK(ServiceManagement);
+BS_LINK(UniformTypeIdentifiers);
+
 // MARK: Arguments
 
 static NSData *arguments;

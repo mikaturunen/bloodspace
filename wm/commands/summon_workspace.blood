@@ -1,7 +1,17 @@
 /// The `summon-workspace` command.
 namespace wm
 
-pub fn run_summon_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("summon-workspace: not implemented yet")
+pub fn run_summon_workspace(mut w: World, cmd: common.Cmd, _env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .SummonWorkspace { target, fail_if_noop } = cmd.args else { return common.EXIT_FAIL }
+    let name = target.raw()
+    let ws = w.workspace_or_create(name)
+    let focused = w.global_focus().workspace
+    let screen = w.monitor_of_workspace(focused)
+    if w.visible_workspace(screen) == ws {
+        return noop(mut io, fail_if_noop, "Workspace '$name' is already visible on the focused monitor")
+    }
+    let prev: Option<Screen> = if w.is_visible(ws) { .Some(w.monitor_of_workspace(ws)) } else { .None }
+    if !w.set_visible_workspace(screen, ws) { return io.fail(forced_elsewhere(name, screen.name)) }
+    if prev is .Some(p) { w.show_stub_workspace(p) }
+    exit_code(w.focus_workspace(ws))
 }

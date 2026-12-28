@@ -1,0 +1,147 @@
+/// Ported from WorkspaceCommandTest.swift.
+namespace wm.tests
+
+/// A world with the focus on the empty workspace `name`.
+priv fn world_on_workspace(name: str) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = wm.test_world()
+    let ws = w.workspace_or_create(name)
+    assert w.focus_workspace(ws)
+    w
+}
+
+/// The exit code and the focused workspace after `line` with the workspaces a, b and c on stdin.
+priv fn step_from(name: str, line: str) -> (i32, str) needs { wm.Mac, wm.FakeCtl } {
+    let w = world_on_workspace(name)
+    let r = run_tree_cmd_with(mut w, line, Input { stdin: "a\nb\nc\n" })
+    (r.code, focused_workspace(mut w))
+}
+
+test "workspace: direct, focus different workspace" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        expect_silent(mut w, "workspace b")
+        assert focused_workspace(mut w) == "b"
+    }
+}
+
+test "workspace: direct, already focused, succeeds with message" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        let r = run_tree_cmd(mut w, "workspace a")
+        assert r.code == 0
+        assert r.out == []
+        assert r.err
+            == ["Workspace 'a' is already focused. Tip: use --fail-if-noop to exit with non-zero code"]
+        assert focused_workspace(mut w) == "a"
+    }
+}
+
+test "workspace: direct, already focused, fail if noop" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        let r = run_tree_cmd(mut w, "workspace --fail-if-noop a")
+        assert r.code == 2
+        assert r.out == []
+        assert r.err == []
+        assert focused_workspace(mut w) == "a"
+    }
+}
+
+test "workspace: auto back and forth, already focused, focuses prev" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        let _ = w.workspace_or_create("b")
+        w.prev_workspace = .Some("b")
+        expect_silent(mut w, "workspace --auto-back-and-forth a")
+        assert focused_workspace(mut w) == "b"
+    }
+}
+
+test "workspace: auto back and forth, already focused, no prev, fails" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        assert run_tree_cmd(mut w, "workspace --auto-back-and-forth a").code == 2
+        assert focused_workspace(mut w) == "a"
+    }
+}
+
+test "workspace: auto back and forth, different workspace, focuses target" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        w.prev_workspace = .Some("c")
+        expect_silent(mut w, "workspace --auto-back-and-forth b")
+        assert focused_workspace(mut w) == "b"
+    }
+}
+
+test "workspace: relative next, stdin" {
+    provide { wm.FakeMac } { assert step_from("a", "workspace --stdin next") == (0, "b") }
+}
+
+test "workspace: relative prev, stdin" {
+    provide { wm.FakeMac } { assert step_from("b", "workspace --stdin prev") == (0, "a") }
+}
+
+test "workspace: relative next, wrap around, stdin" {
+    provide { wm.FakeMac } { assert step_from("c", "workspace --wrap-around --stdin next") == (0, "a") }
+}
+
+test "workspace: relative prev, wrap around, stdin" {
+    provide { wm.FakeMac } { assert step_from("a", "workspace --wrap-around --stdin prev") == (0, "c") }
+}
+
+test "workspace: relative next, no next, fails without wrap" {
+    provide { wm.FakeMac } { assert step_from("c", "workspace --stdin next") == (2, "c") }
+}
+
+test "workspace: relative prev, no prev, fails without wrap" {
+    provide { wm.FakeMac } { assert step_from("a", "workspace --stdin prev") == (2, "a") }
+}
+
+test "workspace: relative next, empty stdin, fails" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        let r = run_tree_cmd(mut w, "workspace --stdin next")
+        assert r.code == 2
+        assert r.err == ["The list of workspaces is empty"]
+        assert focused_workspace(mut w) == "a"
+    }
+}
+
+test "workspace: relative next, current not in stdin" {
+    provide { wm.FakeMac } { assert step_from("z", "workspace --stdin next") == (0, "a") }
+}
+
+test "workspace: relative next, no stdin, picks from all workspaces" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        for name in ["b", "c", "a"] {
+            let ws = w.workspace_or_create(name)
+            assert w.focus_workspace(ws)
+        }
+        expect_silent(mut w, "workspace next")
+        assert focused_workspace(mut w) == "b"
+    }
+}
+
+test "workspace: relative stays on the monitor" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        w.test_add(w.test_root("z"), [.Window(1)])
+        expect_silent(mut w, "workspace next")
+        assert focused_workspace(mut w) == "z"
+        let r = run_tree_cmd(mut w, "workspace next")
+        assert r.code == 2
+        assert r.err == ["Reached the end of the supplied workspaces list"]
+    }
+}
+
+test "workspace: a bad name on stdin is an error" {
+    provide { wm.FakeMac } {
+        let w = world_on_workspace("a")
+        let r = run_tree_cmd_with(mut w, "workspace --stdin next", Input { stdin: "a next" })
+        assert r.code == 2
+        assert r.err == ["'next' is a reserved workspace name"]
+        assert focused_workspace(mut w) == "a"
+    }
+}

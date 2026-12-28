@@ -1,7 +1,26 @@
 /// The `workspace` command.
 namespace wm
 
-pub fn run_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("workspace: not implemented yet")
+pub fn run_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .Workspace { target: to, auto_back_and_forth, wrap_around, fail_if_noop } = cmd.args else {
+        return common.EXIT_FAIL
+    }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let current = w.workspace_name(target.workspace)
+    let name = match to {
+        .Relative(step) => {
+            let list = workspace_list_from_stdin(cmd, mut io)
+            match w.next_prev_workspace(target.workspace, step, wrap_around, list) {
+                .Ok(ws) => w.workspace_name(ws),
+                .Err(message) => { return io.fail(message) }
+            }
+        }
+        .Direct(direct) => direct.raw(),
+    }
+    if name == current {
+        if auto_back_and_forth { return run_workspace_back_and_forth(mut w, cmd, env, mut io) }
+        return noop(mut io, fail_if_noop, "Workspace '$name' is already focused")
+    }
+    let ws = w.workspace_or_create(name)
+    exit_code(w.focus_workspace(ws))
 }

@@ -1,13 +1,31 @@
+// The frameworks are named in the .m files with BS_LINK: Blood can't build a static library from a
+// package that lists them here.
 Package {
     name: "mac"
+    test_caps: [.Env, .Fs]
     deps: [Dep { name: "common" }, Dep { name: "wm" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
         symbols: ["bs_*"]
         macos: Link {
-            c_sources: ["test_ui/stubs.m", "shim_ui.m", "shim_ui_app.m", "shim_ui_crash.m", "shim_ui_label.m", "shim_ui_windows.m"]
+            c_sources: [
+                "shim_ax_app.m"
+                "shim_ax_codec.m"
+                "shim_ax_hotkeys.m"
+                "shim_ax_jobs.m"
+                "shim_ax_queue.m"
+                "shim_ax_spawn.m"
+                "shim_ax_sys.m"
+                "shim_ax_volume.m"
+                "shim_ax_watch.m"
+                "shim_ui.m"
+                "shim_ui_app.m"
+                "shim_ui_crash.m"
+                "shim_ui_label.m"
+                "shim_ui_windows.m"
+            ]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
             include_dirs: ["."]
-            frameworks: ["AppKit", "ApplicationServices", "Carbon", "IOKit", "ServiceManagement", "UniformTypeIdentifiers"]
         }
     }
 }

@@ -1,7 +1,14 @@
-/// The `macos-native-minimize` command.
+/// The `macos-native-minimize` command. Minimized windows have no workspace, so the command can't
+/// find them to bring them back.
 namespace wm
 
-pub fn run_macos_native_minimize(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
-    let _ = (w.enabled, cmd.stdin, env.window)
-    io.fail("macos-native-minimize: not implemented yet")
+pub fn run_macos_native_minimize(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32
+    needs { Mac } {
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let window = target.window ?? { return io.fail(NO_WINDOW_IS_FOCUSED) }
+    let minimize = !w.is_in_native_state(window, .Minimized)
+    Mac.set_native_minimized(w.native_window(window), minimize)
+    if !minimize { return io.fail("The command is uncapable of unminimizing windows yet. Sorry") }
+    w.bind_to(window, NewBinding { parent: w.minimized, weight: .Of(1.0) })
+    common.EXIT_OK
 }

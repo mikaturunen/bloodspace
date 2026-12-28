@@ -1,0 +1,28 @@
+/// Moving a window into a neighbouring container, for `move` and `join-with`.
+namespace wm
+
+/// Descends into `container` and puts `window` next to its most recent window, or at the start of
+/// the first container on the way that goes along `direction`.
+pub fn World.deep_move_in(
+    mut w: World, window: NodeId, container: NodeId, direction: common.Direction, mut io: CmdIo,
+) -> i32 {
+    let to = w.tree.deep_move_in_place(container, direction.orientation()) ?? {
+        return io.fail(bug_prompt(""))
+    }
+    w.bind_to(window, to)
+    common.EXIT_OK
+}
+
+priv fn Tree.deep_move_in_place(t: Tree, container: NodeId, o: common.Orientation)
+    -> Option<NewBinding> {
+    let node = container
+    while t.is_tiling(node) {
+        let data = t.at(node).tiling
+        if data.status is .Alive && data.orientation == o {
+            return .Some(NewBinding { parent: node, place: .At(0) })
+        }
+        node = t.most_recent_inhabited_child(node)?
+    }
+    let at = t.nearest_alive_tiling_parent(node)?
+    .Some(NewBinding { parent: at.parent, place: .At(at.index + 1) })
+}
