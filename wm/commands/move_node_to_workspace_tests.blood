@@ -1,0 +1,128 @@
+/// Ported from MoveNodeToWorkspaceCommandTest.swift.
+namespace wm.tests
+
+test "move node to workspace simple" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "move-node-to-workspace b")
+        assert tiles_of(mut w, "a") == .HTiles([])
+        assert tiles_of(mut w, "b") == .HTiles([.Window(1)])
+        assert w.broken() == .None
+    }
+}
+
+test "move node to workspace, empty workspace subject" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "move-node-to-workspace b")
+        assert focused_workspace(mut w) == "a"
+    }
+}
+
+test "move node to workspace, another window subject" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 2)
+        expect_silent(mut w, "move-node-to-workspace b")
+        assert w.focused_id() == .Some(1)
+    }
+}
+
+test "move node to workspace, preserve floating layout" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        expect_silent(mut w, "move-node-to-workspace b")
+        assert floating_ids(w, "a") == []
+        assert floating_ids(w, "b") == [1]
+    }
+}
+
+test "move node to workspace, summon window" {
+    provide { wm.FakeMac } {
+        let w = world_with_a_and_b()
+        expect_silent(mut w, "move-node-to-workspace --window-id 2 a")
+        assert focused_workspace(mut w) == "a"
+        assert w.focused_id() == .Some(1)
+        assert tiles_of(mut w, "b") == .HTiles([])
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "move node to workspace, no window is focused" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_line(mut w, "move-node-to-workspace b")
+        assert r.code == 2
+        assert r.err == ["No window is focused"]
+    }
+}
+
+test "move node to workspace, noop succeeds with message" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let r = run_line(mut w, "move-node-to-workspace a")
+        assert r.code == 0
+        assert r.err.len() == 1
+        assert r.err[0].contains("already belongs to workspace 'a'")
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "move node to workspace, fail if noop" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let r = run_line(mut w, "move-node-to-workspace --fail-if-noop a")
+        assert r.code == 2
+        assert r.err == []
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "move node to workspace, focus follows window" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        expect_silent(mut w, "move-node-to-workspace --focus-follows-window b")
+        assert focused_workspace(mut w) == "b"
+        assert w.focused_id() == .Some(1)
+        assert tiles_of(mut w, "a") == .HTiles([])
+    }
+}
+
+test "move node to workspace, relative next" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let _ = w.test_root("b")
+        expect_silent(mut w, "move-node-to-workspace next")
+        assert tiles_of(mut w, "a") == .HTiles([])
+        assert tiles_of(mut w, "b") == .HTiles([.Window(1)])
+    }
+}
+
+test "move node to workspace, relative, no next workspace, fails to resolve" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let r = run_line(mut w, "move-node-to-workspace prev")
+        assert r.code == 2
+        assert r.err == ["Rached the beginning of the supplied workspaces list"]
+        assert tiles_of(mut w, "a") == .HTiles([.Window(1)])
+    }
+}
+
+test "move node to workspace, relative wrap around" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let line = "move-node-to-workspace --wrap-around --stdin prev"
+        assert run_line_with(mut w, line, Input { stdin: "a\nb\n" }).code == 0
+        assert tiles_of(mut w, "a") == .HTiles([])
+        assert tiles_of(mut w, "b") == .HTiles([.Window(1)])
+    }
+}
+
+test "move node to workspace, relative stdin" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let r = run_line_with(mut w, "move-node-to-workspace --stdin next", Input { stdin: "a\nx\ny\n" })
+        assert r.code == 0
+        assert tiles_of(mut w, "a") == .HTiles([])
+        assert tiles_of(mut w, "x") == .HTiles([.Window(1)])
+    }
+}

@@ -1,0 +1,58 @@
+/// Ported from SplitCommandTest.swift.
+namespace wm.tests
+
+/// The tiles of `before` after `line`, which runs on window 1.
+priv fn after_split(before: Vec<wm.LayoutDescription>, line: str) -> wm.LayoutDescription
+    needs { wm.Mac, wm.FakeCtl } {
+    let w = world_with(before, 1)
+    expect_silent(mut w, line)
+    tiles_of(mut w, "a")
+}
+
+test "split" {
+    provide { wm.FakeMac } {
+        assert after_split([.Window(1), .Window(2)], "split vertical")
+            == .HTiles([.VTiles([.Window(1)]), .Window(2)])
+    }
+}
+
+test "split, only tombstone siblings, changes orientation instead" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        w.test_set_status(2, .Dead)
+        expect_silent(mut w, "split vertical")
+        assert tiles_of(mut w, "a") == .VTiles([.Window(1), .Window(2)])
+    }
+}
+
+test "split opposite orientation" {
+    provide { wm.FakeMac } {
+        assert after_split([.Window(1), .Window(2)], "split opposite")
+            == .HTiles([.VTiles([.Window(1)]), .Window(2)])
+    }
+}
+
+test "split: change orientation" {
+    provide { wm.FakeMac } {
+        assert after_split([.VTiles([.Window(1)]), .Window(2)], "split horizontal")
+            == .HTiles([.HTiles([.Window(1)]), .Window(2)])
+    }
+}
+
+test "split: toggle orientation" {
+    provide { wm.FakeMac } {
+        assert after_split([.VTiles([.Window(1)]), .Window(2)], "split opposite")
+            == .HTiles([.HTiles([.Window(1)]), .Window(2)])
+    }
+}
+
+test "split refuses what it can't do" {
+    provide { wm.FakeMac } {
+        let w = world_with_one_floating()
+        assert run_line(mut w, "split vertical").err == ["Can't split floating windows"]
+        w.config.flatten_containers = true
+        let r = run_line(mut w, "split vertical")
+        assert r.code == 2
+        assert r.err[0].starts_with("'split' has no effect when 'enable-normalization-flatten-containers'")
+    }
+}

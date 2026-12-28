@@ -1,0 +1,67 @@
+/// MoveNodeToMonitorCommandTest.swift only tests the parser, so these tests are our own.
+namespace wm.tests
+
+priv fn world_with_windows_on_main() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = world_on_three_screens()
+    w.test_add(w.test_root("main"), [.Window(1), .Window(2)])
+    w.test_add(w.test_root("left"), [.Window(3)])
+    w.test_add(w.test_root("below"), [.Window(4)])
+    assert w.focus_window(w.test_window(1))
+    w
+}
+
+test "move node to monitor leaves the focus on the workspace" {
+    provide { wm.FakeMac } {
+        let w = world_with_windows_on_main()
+        expect_silent(mut w, "move-node-to-monitor left")
+        assert tiles_of(mut w, "left") == .HTiles([.Window(3), .Window(1)])
+        assert w.focused_id() == .Some(2)
+        assert w.broken() == .None
+    }
+}
+
+test "move node to monitor with the focus" {
+    provide { wm.FakeMac } {
+        let w = world_with_windows_on_main()
+        expect_silent(mut w, "move-node-to-monitor --focus-follows-window next")
+        assert tiles_of(mut w, "below") == .HTiles([.Window(4), .Window(1)])
+        assert w.focused_id() == .Some(1)
+        assert focused_workspace(mut w) == "below"
+    }
+}
+
+test "move node to monitor enters at the near side only along the root" {
+    provide { wm.FakeMac } {
+        let w = world_with_windows_on_main()
+        expect_silent(mut w, "move-node-to-monitor --window-id 3 right")
+        assert tiles_of(mut w, "main") == .HTiles([.Window(3), .Window(1), .Window(2)])
+        expect_silent(mut w, "move-node-to-monitor --window-id 3 down")
+        assert tiles_of(mut w, "below") == .HTiles([.Window(4), .Window(3)])
+    }
+}
+
+test "move node to monitor that it is on" {
+    provide { wm.FakeMac } {
+        let w = world_with_windows_on_main()
+        let r = run_line(mut w, "move-node-to-monitor main")
+        assert r.code == 0
+        let tip = "Tip: use --fail-if-noop to exit with non-zero code"
+        assert r.err == ["Window '1' already belongs to workspace 'main'. $tip"]
+        let failed = run_line(mut w, "move-node-to-monitor --fail-if-noop main")
+        assert failed.code == 2
+        assert failed.err == []
+    }
+}
+
+test "move node to monitor says what is wrong" {
+    provide { wm.FakeMac } {
+        let w = world_with_windows_on_main()
+        let r = run_line(mut w, "move-node-to-monitor right")
+        assert r.code == 2
+        assert r.err == ["No monitors in direction right"]
+        expect_silent(mut w, "move-node-to-monitor --wrap-around right")
+        assert tiles_of(mut w, "left") == .HTiles([.Window(1), .Window(3)])
+        let empty = wm.test_world()
+        assert run_line(mut empty, "move-node-to-monitor main").err == ["No window is focused"]
+    }
+}

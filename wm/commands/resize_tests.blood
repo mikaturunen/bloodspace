@@ -1,0 +1,139 @@
+/// Ported from ResizeCommandTest.swift.
+namespace wm.tests
+
+/// Three windows with the weight 4 after `line`, which runs on window 1.
+priv fn weights_after(line: str) -> Vec<f64> needs { wm.Mac, wm.FakeCtl } {
+    let w = world_with_weights([4.0, 4.0, 4.0])
+    expect_silent(mut w, line)
+    [window_weight(w, 1), window_weight(w, 2), window_weight(w, 3)]
+}
+
+/// Sets the weight of the container around a window.
+priv fn set_parent_weight(mut w: wm.World, id: u64, weight: f64) {
+    let parent = w.tree.at(w.test_window(id)).parent ?? { return }
+    w.tree.edit(parent, { mut n => n.weight = weight })
+}
+
+priv fn parent_weight(w: wm.World, id: u64) -> f64 {
+    let parent = w.tree.at(w.test_window(id)).parent ?? { return 0.0 }
+    w.tree.at(parent).weight
+}
+
+priv fn set_window_weights(mut w: wm.World, ids: Vec<u64>, weight: f64) {
+    for id in ids { w.tree.edit(w.test_window(id), { mut n => n.weight = weight }) }
+}
+
+test "resize width add, grows target, shrinks siblings" {
+    provide { wm.FakeMac } { assert weights_after("resize width +2") == [6.0, 3.0, 3.0] }
+}
+
+test "resize width subtract, shrinks target, grows siblings" {
+    provide { wm.FakeMac } { assert weights_after("resize width -2") == [2.0, 5.0, 5.0] }
+}
+
+test "resize width set, diff is absolute minus current" {
+    provide { wm.FakeMac } { assert weights_after("resize width 6") == [6.0, 3.0, 3.0] }
+}
+
+test "resize width add, skips tombstones" {
+    provide { wm.FakeMac } {
+        let w = world_with([
+            .Window(1), .Window(2), .Window(3), .VTiles([.Window(4)]), .Window(5)
+        ], 1)
+        set_window_weights(mut w, [1, 2, 3, 5], 4.0)
+        set_parent_weight(mut w, 4, 4.0)
+        w.test_set_status(2, .Invisible)
+        w.test_set_status(4, .Dead)
+        set_parent_status(mut w, 4, .DeadOrInvisible)
+        expect_silent(mut w, "resize width +2")
+        assert window_weight(w, 1) == 6.0
+        assert window_weight(w, 3) == 3.0
+        assert window_weight(w, 5) == 3.0
+        assert window_weight(w, 2) == 4.0
+        assert parent_weight(w, 4) == 4.0
+    }
+}
+
+test "resize width add, parent is must-be-flattened, resizes in alive ancestor" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .HTiles([.Window(2), .Window(3)]), .Window(4)], 3)
+        set_window_weights(mut w, [1, 2, 3, 4], 4.0)
+        set_parent_weight(mut w, 3, 4.0)
+        w.test_set_status(2, .Dead)
+        set_parent_status(mut w, 3, .MustBeFlattened)
+        expect_silent(mut w, "resize width +2")
+        assert parent_weight(w, 3) == 6.0
+        assert window_weight(w, 1) == 3.0
+        assert window_weight(w, 4) == 3.0
+        assert window_weight(w, 3) == 4.0
+    }
+}
+
+test "resize, single inhabited child parent, fails cleanly" {
+    provide { wm.FakeMac } {
+        let w = world_with_weights([4.0, 4.0])
+        w.test_set_status(2, .Invisible)
+        assert run_line(mut w, "resize width +2").code == 2
+        assert window_weight(w, 1) == 4.0
+        assert window_weight(w, 2) == 4.0
+    }
+}
+
+test "resize height climbs to vertical ancestor" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(3), .VTiles([.HTiles([.Window(1), .Window(4)]), .Window(2)])], 1)
+        set_window_weights(mut w, [1, 2, 4], 4.0)
+        set_parent_weight(mut w, 1, 4.0)
+        expect_silent(mut w, "resize height +2")
+        assert parent_weight(w, 1) == 6.0
+        assert window_weight(w, 2) == 2.0
+        assert window_weight(w, 1) == 4.0
+    }
+}
+
+/// Windows 1 and 2 above each other and window 3 beside them. Every weight is 4.
+priv fn world_with_column() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = world_with([.VTiles([.Window(1), .Window(2)]), .Window(3)], 1)
+    set_window_weights(mut w, [1, 2, 3], 4.0)
+    set_parent_weight(mut w, 1, 4.0)
+    w
+}
+
+test "resize smart uses immediate parent orientation" {
+    provide { wm.FakeMac } {
+        let w = world_with_column()
+        expect_silent(mut w, "resize smart +2")
+        assert window_weight(w, 1) == 6.0
+        assert window_weight(w, 2) == 2.0
+        assert window_weight(w, 3) == 4.0
+    }
+}
+
+test "resize smart opposite resizes ancestor container" {
+    provide { wm.FakeMac } {
+        let w = world_with_column()
+        expect_silent(mut w, "resize smart-opposite +2")
+        assert parent_weight(w, 1) == 6.0
+        assert window_weight(w, 3) == 2.0
+        assert window_weight(w, 1) == 4.0
+    }
+}
+
+test "resize height, no vertical ancestor, returns fail" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1), .Window(2)], 1)
+        let r = run_line(mut w, "resize height +2")
+        assert r.code == 2
+        assert r.err.len() == 1
+        assert r.err[0].starts_with("resize command doesn't support floating windows yet")
+    }
+}
+
+test "resize, single child parent, fails cleanly" {
+    provide { wm.FakeMac } {
+        let w = world_with([.Window(1)], 1)
+        let r = run_line(mut w, "resize width +2")
+        assert r.code == 2
+        assert r.err == []
+    }
+}

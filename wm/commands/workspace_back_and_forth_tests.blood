@@ -1,0 +1,37 @@
+namespace wm.tests
+
+test "workspace back and forth" {
+    provide { wm.FakeMac } {
+        let w = world_with_a_and_b()
+        let _ = w.record_focus_change(0)
+        expect_silent(mut w, "workspace b")
+        let _ = w.record_focus_change(1)
+        expect_silent(mut w, "workspace-back-and-forth")
+        assert focused_workspace(mut w) == "a"
+        assert w.focused_id() == .Some(1)
+        let _ = w.record_focus_change(2)
+        expect_silent(mut w, "workspace-back-and-forth")
+        assert focused_workspace(mut w) == "b"
+    }
+}
+
+test "workspace back and forth between monitors" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        let _ = w.record_focus_change(0)
+        expect_silent(mut w, "workspace below")
+        let _ = w.record_focus_change(1)
+        expect_silent(mut w, "workspace-back-and-forth")
+        assert focused_workspace(mut w) == "main"
+        assert shown_on(mut w, BELOW) == "below"
+    }
+}
+
+test "workspace back and forth fails without a previous workspace" {
+    provide { wm.FakeMac } {
+        let w = wm.test_world()
+        let r = run_line(mut w, "workspace-back-and-forth")
+        assert r.code == 2
+        assert r.err == []
+    }
+}

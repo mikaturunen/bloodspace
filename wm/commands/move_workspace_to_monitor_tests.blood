@@ -1,0 +1,56 @@
+/// MoveWorkspaceToMonitorCommandTest.swift only tests the parser, so these tests are our own.
+namespace wm.tests
+
+test "move workspace to monitor keeps the focus and shows another workspace instead" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        w.test_add(w.test_root("main"), [.Window(1)])
+        w.test_add(w.test_root("left"), [.Window(2)])
+        assert w.focus_window(w.test_window(1))
+        expect_silent(mut w, "move-workspace-to-monitor left")
+        assert shown_on(mut w, LEFT) == "main"
+        assert shown_on(mut w, MAIN) != "main"
+        assert w.focused_id() == .Some(1)
+        // The workspace that was there stays on its monitor, hidden.
+        let left = w.workspace_or_create("left")
+        assert !w.is_visible(left)
+        assert w.monitor_of_workspace(left).origin() == w.screens[LEFT].origin()
+        assert w.broken() == .None
+    }
+}
+
+test "move workspace to monitor and back shows the old workspace again" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        w.test_add(w.test_root("left"), [.Window(2)])
+        expect_silent(mut w, "move-workspace-to-monitor next")
+        assert shown_on(mut w, BELOW) == "main"
+        expect_silent(mut w, "move-workspace-to-monitor --wrap-around next")
+        assert shown_on(mut w, LEFT) == "main"
+        expect_silent(mut w, "move-workspace-to-monitor --workspace main right")
+        assert shown_on(mut w, MAIN) == "main"
+        assert shown_on(mut w, LEFT) == "left"
+        assert w.broken() == .None
+    }
+}
+
+test "move workspace to its own monitor does nothing" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        expect_silent(mut w, "move-workspace-to-monitor main")
+        assert shown_on(mut w, MAIN) == "main"
+    }
+}
+
+test "move workspace to monitor respects the assignment in the config" {
+    provide { wm.FakeMac } {
+        let w = world_on_three_screens()
+        w.config.workspace_monitors.insert("main", [.Main])
+        let r = run_line(mut w, "move-workspace-to-monitor left")
+        assert r.code == 2
+        let problem = "Can't move workspace 'main' to monitor 'Test Monitor 2'."
+        assert r.err == ["$problem workspace-to-monitor-force-assignment doesn't allow it"]
+        assert shown_on(mut w, MAIN) == "main"
+        assert run_line(mut w, "move-workspace-to-monitor up").err == ["No monitors in direction up"]
+    }
+}
