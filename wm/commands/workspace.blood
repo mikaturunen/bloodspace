@@ -1,7 +1,7 @@
 /// The `workspace` command.
 namespace wm
 
-pub fn run_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+pub fn run_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
     let .Workspace { target: to, auto_back_and_forth, wrap_around, fail_if_noop } = cmd.args else {
         return common.EXIT_FAIL
     }

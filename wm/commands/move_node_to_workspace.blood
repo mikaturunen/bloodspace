@@ -1,7 +1,7 @@
 /// The `move-node-to-workspace` command.
 namespace wm
 
-pub fn run_move_node_to_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+pub fn run_move_node_to_workspace(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 needs { Mac } {
     let .MoveNodeToWorkspace { target: to, wrap_around, focus_follows_window, fail_if_noop } = cmd.args
     else { return common.EXIT_FAIL }
     let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }

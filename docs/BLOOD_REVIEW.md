@@ -23,11 +23,19 @@ nothing here says how it feels in daily use.
    sequence of commands keeps the tree whole"). They run with all other tests. We have no record of a
    bug that only they caught.
 4. **Quick feedback.** `blood check` over everything takes 2.5 s from nothing, and 0.03 s when nothing
-   changed. All 910 tests take 15 s without cached
+   changed. All 910 tests (at commit 3d36bec) take 15 s without cached
    results (compiled code may have been reused). After a check, the client builds in 1.9 s; it is 1.2 MB.
 5. **Branches that don't fit together fail at once.** Several agents worked in parallel, and twice two
    of them defined the same name. The check refused the merge with both places. Any compiled
    language would do this; it is quick enough here to run in a git hook.
+
+6. **The real and the fake server are the same code.** `server.run()` gets its surroundings as services.
+   `app/core.blood` gives it macOS and `server_fake` a scripted one, and `--read-only` is one
+   `provide { wm.ReadOnlyMac }` (`server/server.blood`). So `tools/e2e.sh` drives the real server and
+   client in 71 checks without touching a window. Other languages do this with dependency injection; here a
+   forgotten service is a compile error.
+7. **Thread checks need no setup.** `blood test --tsan` ran the socket and thread tests of the server and found no data
+   races (reported by the agent that wrote the server). C, Swift and Go have the same tool.
 
 ## Where Blood cost us
 
@@ -53,9 +61,37 @@ nothing here says how it feels in daily use.
      files (`mac/package.blood`). The error message says why.
    - The regex package matches code points and not visible characters, and Unicode composition comes from macOS
      (`docs/CONFORMANCE.md`). In Swift both are built in.
-7. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
+7. **Rough edges in daily work**, all met while writing the server:
+   - A forked task may not start until another one waits behind it, so `server/server.blood` forks an empty task
+     only to start the first one. This cost time, because nothing reports it.
+   - Releasing a channel directly in a layer's `defer` gives only `unsupported construct: layer_step`. A
+     one-line function around it works (`release_answers` in `server_fake/fake_host.blood`).
+   - Two builds of the same checkout at once fail with `source was superseded by a newer owner`. With
+     several agents this matters: each needs its own worktree, and `tools/e2e.sh` takes turns with `lockf`.
+8. **It will change.** Blood's README says that it is "early pre-alpha and will change a lot, with no
    backward compatibility before 1.0". The compiler is pinned to 0.0.25 in `workspace.blood`. Expect
    work at each update, and few people who can help.
+
+## Faster and smaller changes with agents?
+
+Blood's README and the documents we searched don't promise this in these words. The README promises quick
+incremental checks and easy testing, which would help agents. What this project shows:
+
+- **Checks are fast enough to run after every edit.** After a one-line change to `wm/tree.blood`, which
+  nearly everything uses, `blood check` took 0.35 s. After changes to a central type it took 1.0 s.
+  Blood's README claims about 0.2 s in its own, much larger code.
+- **Tests are less incremental than hoped.** One changed line in `wm/monitors.blood` ran all 789 tests of `wm` again,
+  because nearly every test reaches it.
+- **The code is somewhat shorter, not dramatically.** The commands are the part that compares best. Without blank and
+  comment lines they take 1,580 lines in Blood and 2,115 in Swift, or 61,000 and 73,000 characters. The
+  split isn't exact, because some helpers live elsewhere in both. Our authors also had a finished design to copy.
+- **A change can still touch many files.** Making one macOS call return a yes or no changed 7 code files
+  (d235d14), because the interface, the real layer, the fake and Objective-C each needed it.
+- **Clear refusals keep parallel agents honest.** The compiler named both places when two branches clashed.
+
+Not proven: that agents work faster in Blood than in Swift. Nobody built the same thing twice, agents know
+Swift from far more examples, and every agent here had to read a language guide first. A port of a
+finished app also says little about changing one later.
 
 ## Compared with AeroSpace
 

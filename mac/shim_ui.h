@@ -26,6 +26,9 @@ bool bs_app_wait_for_accessibility(void);
 void bs_app_write_file_on_crash(const uint8_t *path, size_t path_len, const uint8_t *text, size_t text_len);
 // Whether another process with this bundle id runs.
 bool bs_app_is_running(const uint8_t *bundle_id, size_t len);
+// Shows why the app can't start and waits until the user has read it. Does nothing if stderr is a
+// terminal, because the text is there already.
+void bs_app_show_error(const uint8_t *text, size_t len);
 
 // For the host.
 void bs_app_set_args(int argc, char *const *argv);

@@ -25,7 +25,7 @@ shareable service FakeAccess {
 
 priv fn release_answers(move c: std.sync.Channel<bool>) { std.sync.Channel.release(move c) }
 
-layer FakeHost(move setup: HostSetup): server.Host, FakeAccess {
+layer FakeHost(move setup: HostSetup): server.Host, FakeAccess needs { std.sys.Stdio } {
     let answers: std.sync.Channel<bool> = std.sync.Channel.new<bool>(0)
     defer release_answers(move answers)
 
@@ -38,5 +38,6 @@ layer FakeHost(move setup: HostSetup): server.Host, FakeAccess {
         !setup.asks || (answers.recv() ?? false)
     }
     fn is_running(bundle_id: str) -> bool { setup.running == .Some(bundle_id.clone()) }
+    fn show_error(text: str) { std.sys.Stdio.eprintln("alert: $text") }
     fn answer(granted: bool) { let _ = answers.send(granted) }
 }

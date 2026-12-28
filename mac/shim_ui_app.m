@@ -101,7 +101,7 @@ static NSAlert *alert(NSString *message, NSString *details, NSString *first, NSS
   a.messageText = message;
   a.informativeText = details;
   [a addButtonWithTitle:first];
-  [a addButtonWithTitle:second];
+  if (second) [a addButtonWithTitle:second];
   return a;
 }
 
@@ -110,6 +110,12 @@ bool bs_ui_ask_to_restore(void) {
     return alert(BS_APP_NAME " crashed. Restore the window layout from before the crash?",
                  @"If the crash was caused by the layout, restoring it may cause the crash again.", @"Restore", @"Don't Restore");
   });
+}
+
+void bs_app_show_error(const uint8_t *text, size_t len) {
+  if (isatty(STDERR_FILENO)) return;
+  NSString *details = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+  ask(^{ return alert(BS_APP_NAME " can't start", details ?: @"", @"Quit", nil); });
 }
 
 // MARK: Accessibility permission

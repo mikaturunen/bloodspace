@@ -39,6 +39,8 @@ test "ShellRunTest: pipe forwards stdout as stdin" {
 test "ShellRunTest: pipe forwards original stdin" {
     provide { wm.FakeMac } {
         assert goes_to("workspace --stdin next | echo -- done", "a\nb\nc\n") == (0, "b")
+        // The second name is written with a separate accent.
+        assert goes_to("echo -- a e\u{301} | workspace --stdin next", "") == (0, "é")
     }
 }
 

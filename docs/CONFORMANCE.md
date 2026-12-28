@@ -10,7 +10,7 @@ differences found while building.
 | `Common/util/CaseInsensitiveRegex.swift` | `.` matches one visible character | `common/regex.blood` | deliberate difference: it matches one code point, so `^.$` doesn't match an emoji made of several |
 | `Common/util/CaseInsensitiveRegex.swift` | Composed and decomposed accents match each other in titles and app names | `wm/text_match.blood` | same |
 | `Common/util/CaseInsensitiveRegex.swift` | The same for `test` | `wm/commands/test.blood` | same |
-| `Common/util/CaseInsensitiveRegex.swift` | The same for monitor names, and names with accents being equal however they are written | `wm/monitors.blood`, `wm/config_apply.blood`, `server` for arguments | open |
+| `Common/util/CaseInsensitiveRegex.swift` | The same for monitor names, and names with accents being equal however they are written | `wm/monitors.blood`, `wm/config_apply.blood`, `server/session.blood`, `wm/commands/shared_workspace_list.blood` | same |
 | `Common/util/CaseInsensitiveRegex.swift` | Rejects `a**` and lookbehind | `common/regex.blood` | deliberate difference: we accept more patterns; every pattern that Swift accepts is meant to work |
 | `Common/cmdArgs/impl/ConfigCmdArgs.swift` | Order of conflicting flags in the error | `common/parse_cmd.blood` | deliberate difference: fixed order; upstream's is random |
 | `Common/model/clientServer.swift` | `"windowId": 1.0` in a request | `common/protocol.blood` | deliberate difference: rejected; no client sends it |
@@ -51,3 +51,8 @@ differences found while building.
 | `AppBundle/focus.swift` | Focus changes during startup | `wm/startup.blood` | deliberate difference: never reported; AeroSpace reports them in its first later session |
 | `AppBundle/layout/refresh.swift` | A command cancels the layout of a light session | `wm/session.blood` | deliberate difference: the refresh after it starts with that layout, so windows get to their place sooner |
 | `AppBundle/mouse/focusFollowsMouse.swift` | Focus follows the mouse while a refresh waits | `wm/session.blood` | deliberate difference: the refresh still runs; AeroSpace cancels it |
+| `AppBundle/server.swift` | Size of a request | `server/connection.blood` | deliberate difference: at most 64 MiB; AeroSpace has no limit |
+| `AppBundle/subscriptions.swift` | A subscriber that doesn't read | `server/connection.blood` | deliberate difference: dropped with more than 1 MiB unread, so it can't use up memory |
+| `AppBundle/server.swift` | Number of clients | `server/sockets.blood` | deliberate difference: at most 160, because macOS allows an app 256 open files; beyond that, clients that were idle for 5 s are dropped |
+| `AppBundle/server.swift` | Requests that wait while the server quits | `server/sockets.blood` | deliberate difference: they get "Bloodspace is quitting" and exit code 2; AeroSpace closes the connection |
+| `AppBundle/initAppBundle.swift` | A second server, or AeroSpace and Bloodspace at once | `server/instance.blood` | deliberate difference: Bloodspace refuses to start and says why; the lock file `<socket>.lock` stays |

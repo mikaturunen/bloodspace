@@ -488,6 +488,7 @@ static void test_app_functions(void) {
 static void test_cancelled_question(void) {
   bs_app_cancel_waits();
   CHECK(!bs_ui_ask_to_restore());
+  bs_app_show_error((const uint8_t *)"text", 4);
 }
 
 int main(void) {

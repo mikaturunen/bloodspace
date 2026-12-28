@@ -10,6 +10,7 @@ layer AppHost: server.Host needs { mac.App, mac.Shim } {
         granted
     }
     fn is_running(bundle_id: str) -> bool { mac.App.is_running(bundle_id) }
+    fn show_error(text: str) { mac.App.show_error(text) }
 }
 
 /// Returns the exit status.

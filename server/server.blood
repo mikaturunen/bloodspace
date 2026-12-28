@@ -17,7 +17,10 @@ pub fn run() -> i32 needs {
                     std.sys.IoError { .. } => return common.EXIT_FAIL
                 }
             }
-            if err != "" { std.sys.Stdio.eprintln(err) }
+            if err != "" {
+                std.sys.Stdio.eprintln(err)
+                Host.show_error(err)
+            }
             code
         }
     }

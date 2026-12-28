@@ -10,4 +10,6 @@ pub shareable service Host {
     fn wait_for_accessibility() -> bool
     /// Whether another process with this bundle id runs.
     fn is_running(bundle_id: str) -> bool
+    /// Shows why the server can't start to a user who has no terminal, and waits until it's read.
+    fn show_error(text: str)
 }

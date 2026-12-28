@@ -132,7 +132,7 @@ try_start --config-path "$home/missing.toml"
 expect_error "a config that doesn't exist" 2 "missing.toml doesn't exist"
 running=bobko.aerospace
 try_start
-expect_error "AeroSpace runs" 2 "AeroSpace is running"
+expect_error "AeroSpace runs" 2 "alert: AeroSpace is running"
 running=
 if [ -e "$BLOODSPACE_SOCKET" ]; then bad "no socket after a refusal"; else ok "no socket after a refusal"; fi
 run list-modes

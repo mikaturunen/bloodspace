@@ -59,9 +59,7 @@ fn run_request(mut w: wm.World, r: common.ClientRequest) -> common.ServerAnswer 
                 .None => .None
             }
             let env = wm.CmdEnv { window: r.window_id ?? .None, workspace }
-            // `eval` may pass it on to a program. Otherwise `--stdin` reads names of workspaces.
-            let has_names = cmd.stdin == .Some(true) && !(cmd.args is .Eval)
-            let io = wm.CmdIo { stdin: if has_names { wm.Mac.composed(r.stdin) } else { r.stdin.clone() } }
+            let io = wm.CmdIo { stdin: r.stdin.clone() }
             let code = w.run_request(.Cmd(cmd.clone()), env, mut io)
             let err = std.text.join(io.err, "\n")
             if r.window_id is .None || r.workspace is .None { err.push("\n\n$INCOMPLETE") }

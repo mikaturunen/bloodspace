@@ -14,6 +14,7 @@ pub shareable extern service UiShim {
     fn args(mut out: [u8]) -> u64 = "bs_app_args"
     fn wait_for_accessibility() -> bool = "bs_app_wait_for_accessibility"
     fn is_running(bundle_id: [u8]) -> bool = "bs_app_is_running"
+    fn show_error(text: [u8]) = "bs_app_show_error"
 }
 
 /// Callable from any task. Everything but `ask_to_restore` returns at once.
@@ -41,6 +42,8 @@ pub shareable service App {
     fn wait_for_accessibility() -> bool
     /// Whether another process with this bundle id runs.
     fn is_running(bundle_id: str) -> bool
+    /// Shows why the app can't start and waits until the user has read it. Does nothing in a terminal.
+    fn show_error(text: str)
 }
 
 pub layer Ui.Live: Ui needs { UiShim } {
@@ -65,6 +68,7 @@ pub layer App.Live: App needs { UiShim } {
     }
     fn wait_for_accessibility() -> bool { UiShim.wait_for_accessibility() }
     fn is_running(bundle_id: str) -> bool { UiShim.is_running(bundle_id) }
+    fn show_error(text: str) { UiShim.show_error(text) }
 }
 
 /// Every argument ends with a NUL. One that isn't UTF-8 becomes empty.
