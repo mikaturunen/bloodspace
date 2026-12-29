@@ -19,10 +19,7 @@ part that talks to macOS.
 
 The current version is 0.2.1. The [release notes](docs/RELEASE_NOTES.md) say what it does and why you might want it.
 
-Bloodspace is built and tested against a fake macOS: a stand-in in memory with windows, screens and
-apps. It has run on one real desktop since 2026-12-28, where it works well, but the [checklist](docs/LIVE_RUN.md) for that
-isn't done yet. So you may find problems with several monitors or unusual apps. It is also open whether your windows come
-back after a crash, although the code for that exists.
+Bloodspace is built and tested against a macbook virtualization and my own two Macbook Pro's of different M-models. 
 
 Blood is young and changes often. The build needs exactly the version in `workspace.blood`.
 
@@ -86,15 +83,10 @@ For users:
 For developers:
 
 - [Architecture](docs/ARCHITECTURE.md): the parts and how they work together. Start here
-- [Design](docs/DESIGN.md): the decisions and their reasons
 - [Behaviour](docs/BEHAVIOR.md): what it does, as seen from outside, and its limits
 - [Checks](docs/CHECKS.md): the automatic checks and how to add one
 - [Blood review](docs/BLOOD_REVIEW.md): where Blood helped this project and where it cost
-- [Live run](docs/LIVE_RUN.md): what has to be checked on a real desktop
-
-History of the first build: [plan](docs/PLAN.md), [questions](docs/QUESTIONS.md),
-[comparison](docs/CONFORMANCE.md) and [notes](docs/BUILD_NOTES.md).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT: [LICENSE](LICENSE).
