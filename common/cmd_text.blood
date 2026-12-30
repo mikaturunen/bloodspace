@@ -222,6 +222,7 @@ pub fn CmdArgs.name(args: CmdArgs) -> str {
         .ReloadConfig { .. } => "reload-config"
         .Resize { .. } => "resize"
         .RunCallback { .. } => "run-callback"
+        .SingleWindowFullWidth { .. } => "single-window-full-width"
         .Split { .. } => "split"
         .Subscribe { .. } => "subscribe"
         .SummonWorkspace { .. } => "summon-workspace"

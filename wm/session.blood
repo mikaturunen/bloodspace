@@ -42,6 +42,8 @@ priv fn World.begin_session(mut w: World, cause: Cause) needs { Mac } {
     w.cause = cause.clone()
     w.sync_screens()
     w.sync_apps()
+    // The last refresh may have been cancelled before its layout.
+    w.forget_full_width()
 }
 
 priv fn World.end_session(mut w: World) needs { Mac } {

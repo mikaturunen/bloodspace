@@ -1,0 +1,357 @@
+namespace wm.tests
+
+priv const HALF: str = "single-window-max-width-percent = 50"
+
+priv const NOT_ONE: str = "Workspace '1' doesn't have exactly one tiled window"
+
+/// The left edge and the width of a window of app 1. A workspace is 1920 wide.
+priv fn span(id: u32) -> (f64, f64) needs { wm.FakeCtl } {
+    let r = wm.FakeCtl.frame(wm.NativeWindow { pid: 1, id }) ?? { return (-1.0, -1.0) }
+    (r.x, r.width)
+}
+
+priv const CENTERED: (f64, f64) = (480.0, 960.0)
+priv const FULL: (f64, f64) = (0.0, 1920.0)
+
+priv fn close(mut w: wm.World, id: u32) needs { wm.Mac, wm.FakeCtl } {
+    wm.FakeCtl.remove_window(wm.NativeWindow { pid: 1, id })
+    notify(mut w)
+}
+
+priv fn open(mut w: wm.World, id: u32) needs { wm.Mac, wm.FakeCtl } {
+    open_window(1, id)
+    notify(mut w)
+}
+
+/// Window 1 is alone on workspace 1.
+priv fn with_lone_window(config: str) -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    open_window(1, 1)
+    let w = booted(config)
+    assert span(1) == CENTERED
+    w
+}
+
+/// The same after the command.
+priv fn with_full_width() -> wm.World needs { wm.Mac, wm.FakeCtl } {
+    let w = with_lone_window(HALF)
+    run(mut w, "single-window-full-width")
+    assert span(1) == FULL
+    w
+}
+
+/// Runs a command that has to succeed, and the refresh after it.
+priv fn run(mut w: wm.World, line: str) needs { wm.Mac } {
+    assert request(mut w, line) == 0
+    settle(mut w)
+}
+
+test "single-window-full-width toggles and keeps the outer gaps" {
+    provide { wm.FakeMac } {
+        open_window(1, 1)
+        let w = booted("$HALF\ngaps.outer = { left = 100, right = 20, top = 30, bottom = 40 }")
+        let native = wm.NativeWindow { pid: 1, id: 1 }
+        assert span(1) == (550.0, 900.0)
+        run(mut w, "single-window-full-width")
+        assert wm.FakeCtl.frame(native)
+            == .Some(common.Rect { x: 100.0, y: 30.0, width: 1800.0, height: 1009.0 })
+        run(mut w, "single-window-full-width")
+        assert span(1) == (550.0, 900.0)
+    }
+}
+
+test "alt-enter is the built-in shortcut for the full width" {
+    provide { wm.FakeMac } {
+        let main = wm.parse_config(wm.default_config_text(), Map.new()).config.modes.lookup("main")
+        assert main is .Some(m) && m.find_notation("alt-enter") is .Some(b)
+            && b.commands == shell_of("single-window-full-width")
+    }
+}
+
+test "a second tile ends the full width for good" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        open(mut w, 2)
+        assert (span(1), span(2)) == ((0.0, 960.0), (960.0, 960.0))
+        close(mut w, 2)
+        assert span(1) == CENTERED
+    }
+}
+
+test "a tile that is moved in ends the full width, also on an invisible workspace" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        run(mut w, "workspace b")
+        open(mut w, 2)
+        run(mut w, "move-node-to-workspace 1")
+        run(mut w, "move-node-to-workspace --window-id 2 b")
+        run(mut w, "workspace 1")
+        assert span(1) == CENTERED
+    }
+}
+
+test "next to other tiles the command does nothing, also not later" {
+    provide { wm.FakeMac } {
+        let w = with_lone_window(HALF)
+        open(mut w, 2)
+        for line in ["single-window-full-width", "single-window-full-width on", "single-window-full-width off"] {
+            let r = run_tree_cmd(mut w, line)
+            assert (r.code, r.out) == (0, [])
+            assert r.err == ["$NOT_ONE. Tip: use --fail-if-noop to exit with non-zero code"]
+            assert request(mut w, "$line --fail-if-noop") == 2
+        }
+        notify(mut w)
+        assert (span(1), span(2)) == ((0.0, 960.0), (960.0, 960.0))
+        close(mut w, 2)
+        assert span(1) == CENTERED
+    }
+}
+
+test "on and off that change nothing" {
+    provide { wm.FakeMac } {
+        let w = with_lone_window(HALF)
+        let tip = "Tip: use --fail-if-noop to exit with non-zero code"
+        assert run_tree_cmd(mut w, "single-window-full-width off").err == ["Already at the configured width. $tip"]
+        expect_silent(mut w, "single-window-full-width on")
+        assert run_tree_cmd(mut w, "single-window-full-width on").err == ["Already at the full width. $tip"]
+        let failed = run_tree_cmd(mut w, "single-window-full-width on --fail-if-noop")
+        assert (failed.code, failed.err) == (2, [])
+        notify(mut w)
+        assert span(1) == FULL
+        expect_silent(mut w, "single-window-full-width off")
+        notify(mut w)
+        assert span(1) == CENTERED
+    }
+}
+
+test "an empty workspace has no window for the full width" {
+    provide { wm.FakeMac } {
+        let w = booted(HALF)
+        assert run_tree_cmd(mut w, "single-window-full-width").err[0].starts_with(NOT_ONE)
+        open(mut w, 1)
+        assert span(1) == CENTERED
+    }
+}
+
+test "the full width belongs to one workspace and survives switching" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        run(mut w, "workspace b")
+        open(mut w, 2)
+        assert span(2) == CENTERED
+        run(mut w, "workspace 1")
+        assert span(1) == FULL
+        run(mut w, "single-window-full-width --workspace b")
+        assert span(1) == FULL
+        run(mut w, "workspace b")
+        assert span(2) == FULL
+    }
+}
+
+test "floating windows and dialogs don't end the full width" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        open_window(1, 2)
+        edit_window(wm.NativeWindow { pid: 1, id: 2 }, { mut x => x.snapshot.fullscreen_button = .Absent })
+        notify(mut w)
+        assert shape(w, "1") == "h_tiles([window(1)]) floating 2"
+        assert span(1) == FULL
+        // The dialog has the focus, and the command still means the tile.
+        run(mut w, "single-window-full-width")
+        assert span(1) == CENTERED
+        run(mut w, "single-window-full-width")
+        assert span(1) == FULL
+        // As a tile it counts.
+        run(mut w, "layout tiling")
+        run(mut w, "layout floating")
+        assert span(1) == CENTERED
+    }
+}
+
+test "a window that a callback floats or sends away at once doesn't end the full width" {
+    provide { wm.FakeMac } {
+        for line in ["true ; layout floating", "true ; move-node-to-workspace b"] {
+            let w = with_lone_window("$HALF\non-window-detected = [{ if = 'test %{window-id} = 2', run = '$line' }]")
+            run(mut w, "single-window-full-width")
+            open(mut w, 2)
+            // The new window takes the focus with it.
+            run(mut w, "workspace 1")
+            assert "$line ${span(1)}" == "$line $FULL"
+            close(mut w, 2)
+        }
+    }
+}
+
+test "a new window after the last one closed has the configured width" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        close(mut w, 1)
+        open(mut w, 2)
+        assert span(2) == CENTERED
+    }
+}
+
+test "a window that closed and is shown again has the configured width" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        run(mut w, "workspace b")
+        open(mut w, 2)
+        run(mut w, "workspace 1")
+        close(mut w, 1)
+        // Some apps only hide a window, which comes back with the same id.
+        open(mut w, 1)
+        assert shape(w, "1") == "h_tiles([window(1)])"
+        assert span(1) == CENTERED
+    }
+}
+
+test "the command doesn't wait for the end of fullscreen" {
+    provide { wm.FakeMac } {
+        let w = with_lone_window(HALF)
+        run(mut w, "fullscreen")
+        assert request(mut w, "single-window-full-width --fail-if-noop") == 2
+        run(mut w, "fullscreen")
+        assert span(1) == CENTERED
+    }
+}
+
+test "another window in the place of the closed one has the configured width" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        wm.FakeCtl.remove_window(wm.NativeWindow { pid: 1, id: 1 })
+        open(mut w, 2)
+        assert span(2) == CENTERED
+    }
+}
+
+test "a window that goes to another workspace loses the full width" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        run(mut w, "move-node-to-workspace --focus-follows-window b")
+        assert span(1) == CENTERED
+        run(mut w, "move-node-to-workspace --focus-follows-window 1")
+        assert span(1) == CENTERED
+    }
+}
+
+test "the full width comes back after minimizing, native fullscreen and floating" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        for state in [wm.NativeState.Minimized, wm.NativeState.Fullscreen] {
+            set_state(1, 1, state)
+            notify(mut w)
+            assert shape(w, "1").starts_with("h_tiles([])")
+            assert request(mut w, "single-window-full-width --fail-if-noop --workspace 1") == 2
+            set_state(1, 1, .Normal)
+            notify(mut w)
+            assert span(1) == FULL
+        }
+        run(mut w, "layout floating")
+        run(mut w, "layout tiling")
+        assert span(1) == FULL
+        // Another tile meanwhile ends it.
+        set_state(1, 1, .Minimized)
+        open(mut w, 2)
+        assert span(2) == CENTERED
+        close(mut w, 2)
+        set_state(1, 1, .Normal)
+        notify(mut w)
+        assert span(1) == CENTERED
+    }
+}
+
+test "the full width survives the lock screen" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        wm.FakeCtl.set_locked(true)
+        notify(mut w)
+        wm.FakeCtl.set_locked(false)
+        notify(mut w)
+        assert span(1) == FULL
+        // macOS hides the windows without saying that the screen is locked.
+        wm.FakeCtl.set_blind(true)
+        notify(mut w)
+        assert w.windows.len() == 0
+        wm.FakeCtl.set_blind(false)
+        notify(mut w)
+        assert span(1) == FULL
+        // The same on a workspace that is removed meanwhile.
+        run(mut w, "workspace x")
+        open(mut w, 2)
+        run(mut w, "single-window-full-width")
+        run(mut w, "workspace 1")
+        // Right after the switch, a closed window would bring the focus back to x.
+        wm.FakeCtl.set_now(5000)
+        wm.FakeCtl.set_blind(true)
+        notify(mut w)
+        assert w.workspace("x") == .None
+        wm.FakeCtl.set_blind(false)
+        notify(mut w)
+        run(mut w, "workspace x")
+        assert span(2) == FULL
+    }
+}
+
+test "a second tile counts even if a command interrupted its refresh" {
+    let seen: u64 = 0
+    for stop in 0..12 {
+        provide { wm.FakeMac } {
+            let w = with_full_width()
+            open_window(1, 2)
+            wm.FakeCtl.interrupt_after(stop)
+            w.handle_event(.Notification("test"))
+            w.refresh_if_pending()
+            if w.refresh_pending && shape(w, "1").contains("window(2)") {
+                seen += 1
+                close(mut w, 2)
+                assert "$stop ${span(1)}" == "$stop $CENTERED"
+            }
+        }
+    }
+    assert seen > 0
+}
+
+test "the full width goes with the workspace to another monitor" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        let w = with_lone_window("single-window-max-width-percent = [{ monitor.2 = 80 }, 50]")
+        run(mut w, "single-window-full-width")
+        run(mut w, "move-workspace-to-monitor 2")
+        assert span(1) == (1920.0, 1920.0)
+        run(mut w, "single-window-full-width")
+        assert span(1) == (2112.0, 1536.0)
+    }
+}
+
+test "nothing waits for another monitor where the configured width is the full one" {
+    provide { wm.FakeMac } {
+        wm.FakeCtl.set_screens(two_screens())
+        open_window(1, 1)
+        let w = booted("single-window-max-width-percent = [{ monitor.2 = 50 }, 100]")
+        assert run_tree_cmd(mut w, "single-window-full-width").err[0].starts_with("Already at the full width")
+        run(mut w, "move-workspace-to-monitor 2")
+        assert span(1) == (2400.0, 960.0)
+        // It can still be ended there.
+        run(mut w, "single-window-full-width")
+        run(mut w, "move-workspace-to-monitor 1")
+        run(mut w, "single-window-full-width")
+        run(mut w, "move-workspace-to-monitor 2")
+        assert span(1) == (2400.0, 960.0)
+    }
+}
+
+test "the full width ends with Bloodspace" {
+    provide { wm.FakeMac } {
+        let w = with_full_width()
+        let crash = wm.FakeCtl.crash_file()
+        w.shut_down("me", false)
+        let again = booted(HALF)
+        assert shape(again, "1") == "h_tiles([window(1)])"
+        assert span(1) == CENTERED
+
+        assert crash is .Some((path, text)) && wm.Mac.write_file(path, text)
+        wm.FakeCtl.set_ask_to_restore(true)
+        let after_crash = booted(HALF)
+        assert shape(after_crash, "1") == "h_tiles([window(1)])"
+        assert span(1) == CENTERED
+    }
+}

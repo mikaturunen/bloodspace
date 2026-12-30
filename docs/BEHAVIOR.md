@@ -23,6 +23,10 @@ desktop](LIVE_RUN.md) isn't done yet.
 
 - A tile that is alone on its workspace is centered at `single-window-max-width-percent` of the width. What is dropped or
   floats beside it counts as left or right of it.
+- `single-window-full-width` gives such a tile the full width inside the outer gaps, on its workspace only. That ends with
+  the next use of the command, when another tile is there at the end of a command line or refresh, and when the window
+  closes or goes to another workspace. A new window that `on-window-detected` floats or sends away at once doesn't end it. It is
+  never saved for the next start.
 
 - The active window has a frame if its workspace shows at least two windows, tiles and floating ones together. A tile enlarged by
   `fullscreen` has none; a floating window keeps it. Clicks go through the frame. It follows the window while that moves, is

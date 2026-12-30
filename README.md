@@ -9,7 +9,7 @@ with your settings and a command line tool.
 It is written entirely in the programming language [Blood](https://github.com/anomalyco/blood), including the
 part that talks to macOS.
 
-- 46 commands, for shortcuts, scripts and the terminal
+- 47 commands, for shortcuts, scripts and the terminal
 - tiles, accordions, floating windows and named workspaces, also on several monitors
 - a crimson frame around the active window, in any color you like
 - keyboard modes, rules for new windows, gaps, and events for status bars

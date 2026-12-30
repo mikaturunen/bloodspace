@@ -121,14 +121,18 @@ active-window-border.width = 4
     # All possible commands: https://nikitabobko.github.io/AeroSpace/commands
 
     # See: https://nikitabobko.github.io/AeroSpace/commands#exec-and-forget
-    # You can uncomment the following lines to open up terminal with alt + enter shortcut
-    # (like in i3)
-    # alt-enter = '''exec-and-forget osascript -e \
+    # You can uncomment the following lines to open up terminal with alt + shift + enter
+    # shortcut
+    # alt-shift-enter = '''exec-and-forget osascript -e \
     # 'tell application "Terminal" to tell (do script) to activate' '''
 
     # See: https://nikitabobko.github.io/AeroSpace/commands#layout
     alt-slash = 'layout tiles horizontal vertical'
     alt-comma = 'layout accordion horizontal vertical'
+
+    # Lets a window that is alone use the full width, and the same key ends it.
+    # Without effect if 'single-window-max-width-percent' is 100
+    alt-enter = 'single-window-full-width'
 
     # See: https://nikitabobko.github.io/AeroSpace/commands#focus
     alt-h = 'focus left'

@@ -139,6 +139,8 @@ priv fn random_lines() -> Vec<str> {
         "move-workspace-to-monitor --wrap-around @m"
         "resize smart +50"
         "resize smart-opposite -50"
+        "single-window-full-width"
+        "single-window-full-width --workspace @w on"
         "split opposite"
         "summon-workspace @w"
         "swap --wrap-around @d"

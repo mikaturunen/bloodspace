@@ -53,6 +53,9 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] The frame around the active window: with two windows, after a focus change, while a tile is dragged and resized, with a menu open over
       it, with and without gaps, on a second monitor, in Mission Control and while switching Spaces. It is gone with one window.
 - [ ] `focus-follows-mouse` with the mouse over the frame.
+- [ ] `single-window-max-width-percent = 66` and alt-enter with one window: full width with the outer gaps, and back. Also with an app that
+      resizes slowly, after switching workspaces, after a second window opened and closed, after locking the screen, and with
+      `experimental-native-tabs` while a new tab opens.
 
 ## 4. Keyboard and mouse
 

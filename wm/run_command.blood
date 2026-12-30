@@ -39,6 +39,7 @@ pub fn run_command(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) ->
         .ReloadConfig { .. } => run_reload_config(mut w, cmd, env, mut io),
         .Resize { .. } => run_resize(mut w, cmd, env, mut io),
         .RunCallback { .. } => run_run_callback(mut w, cmd, env, mut io),
+        .SingleWindowFullWidth { .. } => run_single_window_full_width(mut w, cmd, env, mut io),
         .Split { .. } => run_split(mut w, cmd, env, mut io),
         .Subscribe { .. } => run_subscribe(mut w, cmd, env, mut io),
         .SummonWorkspace { .. } => run_summon_workspace(mut w, cmd, env, mut io),

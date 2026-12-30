@@ -227,6 +227,7 @@ pub enum CmdArgs {
     ReloadConfig { no_gui: bool, dry_run: bool, warnings_as_errors: bool }
     Resize { dimension: ResizeDimension, units: ResizeUnits }
     RunCallback { callback: CallbackKind, for_every_window: bool }
+    SingleWindowFullWidth { toggle: Toggle, fail_if_noop: bool }
     Split { arg: SplitArg }
     Subscribe { events: Vec<EventType>, send_initial: bool }
     SummonWorkspace { target: WorkspaceName, fail_if_noop: bool }

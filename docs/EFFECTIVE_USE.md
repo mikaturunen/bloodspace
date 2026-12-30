@@ -139,6 +139,7 @@ The shortcuts here are the built-in ones. "Service" means alt-shift-semicolon.
 | A larger main window | alt-equal, a few times |
 | Many windows, one at a time | alt-comma for an accordion, then alt-h and alt-l to go through it. alt-slash goes back to tiles |
 | One window for a moment, without distraction | A shortcut for `fullscreen`. Focus another window to end it |
+| The full width for a single window on a wide screen | alt-enter, see [below](#on-a-very-wide-screen) |
 | A small tool above the others | Service, then f, to let it float. The same again puts it back |
 | Equal sizes again | `bloodspace balance-sizes` |
 | Everything back to a simple row | Service, then r |
@@ -166,7 +167,9 @@ thirds of the width, and leaves the MacBook's own screen as it is:
 single-window-max-width-percent = [{ monitor.'built-in' = 100 }, 66]
 ```
 
-Two or more windows use the full width. If one window needs it for a moment, use [`fullscreen`](USER_GUIDE.md#fullscreen).
+Two or more windows use the full width. If a single one needs it for a while, press alt-enter, and again to go back. A second
+window ends it too. In a config of your own, add
+[the shortcut](USER_GUIDE.md#a-single-window) first.
 
 ## Several monitors
 

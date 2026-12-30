@@ -99,6 +99,9 @@ pub struct World {
     pub refresh_layouts_first: bool = false
     pub manipulated_with_mouse: Option<common.WindowId> = .None
     pub layout_for_next_window: Option<common.LayoutDescription> = .None
+    /// By workspace: the window that `single-window-full-width` freed from the configured width. It counts
+    /// only while that window is the only tile there. Never saved.
+    pub full_width_windows: Map<str, common.WindowId> = Map.new()
     /// Events since the last time the server sent them to subscribers.
     pub outbox: Vec<ServerEvent> = []
     pub quit_requested: bool = false

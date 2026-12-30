@@ -162,6 +162,7 @@ def test_context(shells):
                              "--fail-if-fullscreen", "--fail-if-macos-native-fullscreen"]),
         ("fullscreen off", "-", ["--help", "--window-id", "--fail-if-noop"]),
         ("fullscreen --fail-if-noop", "", ["on", "off", "--help", "--window-id", "--no-outer-gaps"]),
+        ("single-window-full-width", "", ["on", "off", "--help", "--workspace", "--fail-if-noop"]),
         ("enable toggle", "-", ["--help"]),
         ("list-windows --all", "-", ["--help", "--format", "--count", "--json"]),
         ("list-monitors --focused", "", ["no", "--help", "--mouse", "--format", "--count", "--json"]),

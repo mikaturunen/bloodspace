@@ -235,6 +235,20 @@ test "fullscreen commands: parse" {
     }
 }
 
+test "single-window-full-width: parse" {
+    assert args_of("single-window-full-width")
+        == .SingleWindowFullWidth { toggle: .Toggle, fail_if_noop: false }
+    // The toggle can have nothing to do too.
+    assert args_of("single-window-full-width --fail-if-noop")
+        == .SingleWindowFullWidth { toggle: .Toggle, fail_if_noop: true }
+    let on = cmd_of("single-window-full-width --workspace 2 on")
+    assert on.args == .SingleWindowFullWidth { toggle: .On, fail_if_noop: false }
+    assert on.workspace == .Some(name("2"))
+    assert args_of("single-window-full-width off") == .SingleWindowFullWidth { toggle: .Off, fail_if_noop: false }
+    assert error_of("single-window-full-width toggle") == "ERROR: Can't parse 'toggle'. Possible values: on|off"
+    assert error_of("single-window-full-width --window-id 1") == "ERROR: Unknown flag '--window-id'"
+}
+
 test "LayoutCommandTest: parse" {
     assert ok("layout v_tiles h_tiles")
     assert ok("layout tiling")

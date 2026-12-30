@@ -251,6 +251,14 @@ priv fn cmd_docs() -> Vec<CmdDoc> {
                 """
         },
         CmdDoc {
+            name: "single-window-full-width"
+            summary: "Let the only tiled window of the focused workspace use the full width for a while"
+            usage: """
+                USAGE: single-window-full-width [-h|--help] [--workspace <workspace>] [--fail-if-noop]
+                   OR: single-window-full-width [-h|--help] [--workspace <workspace>] [--fail-if-noop] (on|off)
+                """
+        },
+        CmdDoc {
             name: "split"
             summary: "Split focused window"
             usage: "USAGE: split [-h|--help] [--window-id <window-id>] (horizontal|vertical|opposite)"

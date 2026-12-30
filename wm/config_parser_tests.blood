@@ -145,7 +145,7 @@ test "parse default config" {
     assert p.warning_texts() == []
     assert p.config.version == 2
     assert p.config.persistent_workspaces.len() == 31
-    assert main_bindings(p).len() == 77
+    assert main_bindings(p).len() == 78
     assert p.config.workspace_monitors.is_empty()
     assert !wm.default_config_text().contains("~/.aerospace")
 }
@@ -611,7 +611,7 @@ test "a fatal result has the default config and prevents the reload" {
     let p = wm.ParsedConfig.fatal(wm.ambiguous_config_message(["/a", "/b"]), test_env())
     assert !p.allows_reload()
     assert p.error_texts() == ["[ERROR] Ambiguous config error. Several configs found:\n/a\n/b"]
-    assert main_bindings(p).len() == 77
+    assert main_bindings(p).len() == 78
 }
 
 /// Every top-level key, for a check that none of them is unknown.

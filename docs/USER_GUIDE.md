@@ -164,7 +164,7 @@ on, succeeds. With `--fail-if-noop` ("no operation") it fails.
 |---|---|
 | Focus | [`focus`](#focus), [`focus-back-and-forth`](#focus-back-and-forth), [`focus-monitor`](#focus-monitor), [`workspace`](#workspace), [`workspace-back-and-forth`](#workspace-back-and-forth), [`summon-workspace`](#summon-workspace) |
 | Moving | [`move`](#move), [`swap`](#swap), [`move-node-to-workspace`](#move-node-to-workspace), [`move-node-to-monitor`](#move-node-to-monitor), [`move-workspace-to-monitor`](#move-workspace-to-monitor), [`move-mouse`](#move-mouse) |
-| Layout | [`layout`](#layout), [`join-with`](#join-with), [`split`](#split), [`resize`](#resize), [`balance-sizes`](#balance-sizes), [`flatten-workspace-tree`](#flatten-workspace-tree), [`fullscreen`](#fullscreen) |
+| Layout | [`layout`](#layout), [`join-with`](#join-with), [`split`](#split), [`resize`](#resize), [`balance-sizes`](#balance-sizes), [`flatten-workspace-tree`](#flatten-workspace-tree), [`fullscreen`](#fullscreen), [`single-window-full-width`](#single-window-full-width) |
 | Windows and macOS | [`close`](#close), [`close-all-windows-but-current`](#close-all-windows-but-current), [`macos-native-fullscreen`](#macos-native-fullscreen), [`macos-native-minimize`](#macos-native-minimize), [`volume`](#volume), [`exec-and-forget`](#exec-and-forget) |
 | Bloodspace itself | [`enable`](#enable), [`mode`](#mode), [`reload-config`](#reload-config), [`quit-server`](#quit-server), [`config`](#config), [`trigger-binding`](#trigger-binding), [`run-callback`](#run-callback) |
 | Queries | [`list-windows`](#list-windows), [`list-workspaces`](#list-workspaces), [`list-monitors`](#list-monitors), [`list-apps`](#list-apps), [`list-modes`](#list-modes), [`list-exec-env-vars`](#list-exec-env-vars), [`debug-windows`](#debug-windows), [`subscribe`](#subscribe) |
@@ -312,8 +312,8 @@ unchanged, including `;` and `&&`. To run Bloodspace commands as well, use an ar
 
 ```toml
 [mode.main.binding]
-alt-enter = 'exec-and-forget open -n /System/Applications/Utilities/Terminal.app'
-alt-shift-enter = ['workspace T', 'exec-and-forget open -a Terminal']
+alt-shift-enter = 'exec-and-forget open -n /System/Applications/Utilities/Terminal.app'
+cmd-alt-enter = ['workspace T', 'exec-and-forget open -a Terminal']
 ```
 
 ### `false`
@@ -802,6 +802,32 @@ that of the callback, and 2 if no `on-window-detected` rule matches.
 | `--for-every-window` | Run it for all windows. Only for `on-window-detected`, and not with `--window-id` |
 | `--window-id <window-id>` | Use this window instead of the focused one. Only for `on-window-detected` |
 
+### `single-window-full-width`
+
+```text
+USAGE: single-window-full-width [-h|--help] [--workspace <workspace>] [--fail-if-noop]
+   OR: single-window-full-width [-h|--help] [--workspace <workspace>] [--fail-if-noop] (on|off)
+```
+
+Lets the only tile of the workspace use the full width, although
+[`single-window-max-width-percent`](#a-single-window) makes it narrower. The outer gaps stay. Without `on` or `off` it
+toggles. With several tiles, or none, it does nothing. It does nothing either if the window has the full width already,
+because of the config or of [`fullscreen`](#fullscreen).
+
+The window goes back to the configured width when
+
+- you run the command again,
+- another tile joins it, also if that one leaves again,
+- it closes or goes to another workspace, or Bloodspace quits.
+
+It keeps the full width while you are on other workspaces, and when it comes back from being minimized, hidden or in
+macOS's own fullscreen, unless another tile took its place meanwhile. Floating windows don't count.
+
+| Flag | Meaning |
+|---|---|
+| `--workspace <workspace>` | Use this workspace instead of the focused one |
+| `--fail-if-noop` | Fail if there is nothing to change. Also allowed without `on` or `off` |
+
 ### `split`
 
 ```text
@@ -1022,6 +1048,7 @@ The first column has the names for the config. The next two show the keys to pre
 | alt-shift-tab | ⌥⇧Tab | the same | `move-workspace-to-monitor --wrap-around next` |
 | alt-slash | ⌥ and / | ⌥ and - (left of the right Shift) | `layout tiles horizontal vertical` |
 | alt-comma | ⌥ and , | the same | `layout accordion horizontal vertical` |
+| alt-enter | ⌥Enter | the same | `single-window-full-width` |
 | alt-minus | ⌥ and - | ⌥ and + (right of 0) | `resize smart -50`, smaller |
 | alt-equal | ⌥ and = | ⌥ and ´ (left of Backspace) | `resize smart +50`, larger |
 | alt-shift-semicolon | ⌥⇧ and ; | ⌥⇧Ö (Norwegian ⌥⇧Ø, Danish ⌥⇧Æ) | `mode service` |
@@ -1204,7 +1231,16 @@ single-window-max-width-percent = [{ monitor.'built-in' = 100 }, 66]
 ```
 
 A plain number such as `66` counts for all monitors. As soon as a second tile opens, both share the full width again.
-Floating windows don't count. [`fullscreen`](#fullscreen) still gives the window the whole width.
+Floating windows don't count.
+
+If the window needs the full width for a while, press alt-enter, and press it again to go back. It also ends when a second
+tile opens. This is the command [`single-window-full-width`](#single-window-full-width). The built-in config has the
+shortcut. If you have a config of your own, add it:
+
+```toml
+[mode.main.binding]
+alt-enter = 'single-window-full-width'
+```
 
 ### The frame around the active window
 

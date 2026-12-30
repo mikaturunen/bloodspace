@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- With `single-window-max-width-percent`, alt-enter lets a window that is alone use the full width for a while. The same key or a
+  second tile ends it. If you have a config of your own, add `alt-enter = 'single-window-full-width'` to
+  `[mode.main.binding]`. In the built-in config, alt-enter no longer reaches the app in front.
+
 ## 0.2.1 (2026-12-28)
 
 - A crimson splatter of blood marks Bloodspace in the menu bar. The workspaces stand beside it as before.

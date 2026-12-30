@@ -106,7 +106,7 @@ the file" means that the rest of the file is the same.
 | `AppBundle/initAppBundle.swift` | Which monitor has the focus after the start | `wm/startup.blood:31` | deliberate difference: the main one; upstream goes through a dictionary, so it is random |
 | `AppBundle/initAppBundle.swift` | Arguments, socket and order of the start | `server/server.blood`, `server/args.blood` | same |
 | `AppBundle/initAppBundle.swift` | everything else | `wm/startup.blood`, `wm/config_apply.blood` | same |
-| `AppBundle/layout/layoutRecursive.swift` | A window that is alone on its workspace | `wm/layout.blood` | deliberate difference: `single-window-max-width-percent` can make it narrower; the default is the full width |
+| `AppBundle/layout/layoutRecursive.swift` | A window that is alone on its workspace | `wm/layout.blood` | deliberate difference: `single-window-max-width-percent` can make it narrower, and the command `single-window-full-width` suspends that; the default is the full width |
 | `AppBundle/layout/layoutRecursive.swift` | The active window among others | `wm/border.blood` | deliberate difference: it has a frame, `active-window-border`; upstream leaves that to other programs |
 | `AppBundle/layout/layoutRecursive.swift` | everything else | `wm/layout.blood` | same |
 | `AppBundle/layout/refresh.swift` | A command cancels the layout of a light session | `wm/session.blood` | deliberate difference: the refresh after it starts with that layout, so windows get to their place sooner |

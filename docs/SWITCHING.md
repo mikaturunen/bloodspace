@@ -91,7 +91,7 @@ For developers: a row here also needs a row in [CONFORMANCE.md](CONFORMANCE.md) 
 
 | What | AeroSpace | Bloodspace | Code |
 |---|---|---|---|
-| A window that is alone on its workspace | Always gets the full width | `single-window-max-width-percent` can make it narrower and center it | `wm/layout.blood` |
+| A window that is alone on its workspace | Always gets the full width | `single-window-max-width-percent` can make it narrower and center it, and `single-window-full-width` (alt-enter in the built-in config) suspends that | `wm/layout.blood` |
 | The active window | Isn't marked | Has a frame if it shares its workspace: `active-window-border` | `wm/border.blood` |
 | `swap` of a floating window and a tile | The tile gets the floating window's weight, a placeholder of -2 | It gets the weight 1 | `wm/place_window.blood` |
 | A command interrupts the layout after another one | The next refresh moves the windows at its end | The next refresh starts with that layout, so windows get to their place sooner | `wm/session.blood` |
