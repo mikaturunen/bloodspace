@@ -1,0 +1,371 @@
+/// No test makes a real tap: a mistake there could block the keyboard. The key events here are never posted.
+namespace mac
+
+extern service KeyEventProbe {
+    fn key_event(source: u64, code: u16, down: bool) -> u64 = "CGEventCreateKeyboardEvent"
+    fn set_flags(event: u64, flags: u64) = "CGEventSetFlags"
+    fn set_number(event: u64, field: u32, value: i64) = "CGEventSetIntegerValueField"
+    fn release(event: u64) = "CFRelease"
+}
+
+priv const LEFT_DOWN: u64 = 1 << 19 | 0x20
+priv const RIGHT_DOWN: u64 = 1 << 19 | 0x40
+priv const KEY_2: u16 = 0x13
+priv const KEY_H: u16 = 0x04
+
+priv fn with_option(code: u16, shift: bool) -> wm.Hotkey {
+    wm.Hotkey { key_code: code, modifiers: wm.Modifiers { option: true, shift } }
+}
+
+priv fn press_of(code: u16, flags: u64) -> Stroke { Stroke { down: true, code, flags } }
+priv fn repeat_of(code: u16, flags: u64) -> Stroke { Stroke { down: true, code, repeats: true, flags } }
+priv fn end_of(code: u16, flags: u64) -> Stroke { Stroke { down: false, code, flags } }
+
+test "only the chosen Option key makes a hotkey" {
+    assert hotkey_of(press_of(KEY_2, RIGHT_DOWN), .Right) == .Some(with_option(KEY_2, false))
+    assert hotkey_of(press_of(KEY_2, RIGHT_DOWN | SHIFT), .Right) == .Some(with_option(KEY_2, true))
+    assert hotkey_of(press_of(KEY_2, LEFT_DOWN), .Right) == .None
+    assert hotkey_of(press_of(KEY_2, LEFT_DOWN), .Left) == .Some(with_option(KEY_2, false))
+    assert hotkey_of(press_of(KEY_2, RIGHT_DOWN), .Left) == .None
+    // Both are down.
+    assert hotkey_of(press_of(KEY_2, LEFT_DOWN | RIGHT_DOWN), .Right) == .Some(with_option(KEY_2, false))
+    // Another program made the event and didn't say which key it is.
+    assert hotkey_of(press_of(KEY_2, OPTION), .Right) == .None
+    assert hotkey_of(press_of(KEY_2, 0), .Right) == .None
+    assert hotkey_of(press_of(KEY_2, RIGHT_DOWN), .Both) == .None
+    // Caps lock, the number pad and Fn, as an arrow key has them
+    assert hotkey_of(press_of(0x7B, RIGHT_DOWN | 1 << 16 | 1 << 21 | 1 << 23), .Right) == .Some(with_option(0x7B, false))
+    let all = wm.Modifiers { option: true, command: true, control: true, shift: true }
+    assert hotkey_of(press_of(KEY_2, RIGHT_DOWN | SHIFT | CONTROL | COMMAND), .Right) == .Some(wm.Hotkey { key_code: KEY_2, modifiers: all })
+}
+
+test "a taken press is one event, and its repeats and end are taken too" {
+    provide { std.sys.Host } {
+        let hub = Hub.new()
+        defer Hub.release(move hub)
+        hub.set_keys([with_option(KEY_2, false), with_option(KEY_H, false)], .Right)
+        let m = TapMemory { hub: hub.share() }
+        assert take_stroke(mut m, press_of(KEY_2, RIGHT_DOWN)) && take_stroke(mut m, repeat_of(KEY_2, RIGHT_DOWN))
+        // Option is up before the key is.
+        assert take_stroke(mut m, repeat_of(KEY_2, 0)) && take_stroke(mut m, end_of(KEY_2, 0))
+        assert !take_stroke(mut m, end_of(KEY_2, 0))
+        assert hub.next(.Some(0)) == .Some(.KeyPressed(0)) && hub.next(.Some(0)) == .None
+        // The left Option key types.
+        for k in [press_of(KEY_2, LEFT_DOWN), repeat_of(KEY_2, LEFT_DOWN), end_of(KEY_2, LEFT_DOWN)] { assert !take_stroke(mut m, k) }
+        // So does one with other modifiers, or a key without a binding.
+        assert !take_stroke(mut m, press_of(KEY_2, RIGHT_DOWN | SHIFT)) && !take_stroke(mut m, press_of(0x09, RIGHT_DOWN))
+        // A key that is down already doesn't become a hotkey.
+        assert !take_stroke(mut m, press_of(KEY_H, 0)) && !take_stroke(mut m, repeat_of(KEY_H, RIGHT_DOWN)) && !take_stroke(mut m, end_of(KEY_H, RIGHT_DOWN))
+        assert hub.next(.Some(0)) == .None
+        // The binding changed the mode while its key was down.
+        assert take_stroke(mut m, press_of(KEY_H, RIGHT_DOWN))
+        hub.set_keys([with_option(KEY_2, false)], .Right)
+        assert take_stroke(mut m, repeat_of(KEY_H, RIGHT_DOWN)) && take_stroke(mut m, press_of(KEY_2, RIGHT_DOWN)) && take_stroke(mut m, end_of(KEY_H, RIGHT_DOWN))
+        assert !take_stroke(mut m, press_of(KEY_H, RIGHT_DOWN))
+        // Its end got lost. The next press counts by itself.
+        assert !take_stroke(mut m, press_of(KEY_2, LEFT_DOWN)) && !take_stroke(mut m, end_of(KEY_2, LEFT_DOWN))
+        release_tap_memory(move m)
+    }
+}
+
+test "apps get every press whole or not at all, and never lose one of the other Option key" {
+    provide { std.sys.Host } {
+        verify.property(seed: 5, trials: 300) { mut d =>
+            let hub = Hub.new()
+            let keys = [with_option(d.pick(4).to_u16(), d.pick(2) == 0) for _ in 0..3]
+            hub.set_keys(keys, .Right)
+            let m = TapMemory { hub: hub.share() }
+            let down: Vec<(u16, bool)> = []
+            let taken: u64 = 0
+            let ok = true
+            for _ in 0..40 {
+                let code = d.pick(4).to_u16()
+                let flags = [0u64, LEFT_DOWN, RIGHT_DOWN, LEFT_DOWN | RIGHT_DOWN][d.pick(4)] | if d.pick(2) == 0 { SHIFT } else { 0 }
+                if down.find_index({ k => k.0 == code }) is .Some(i) {
+                    let was_taken = down[i].1
+                    if d.pick(2) == 0 {
+                        ok = ok && take_stroke(mut m, repeat_of(code, flags)) == was_taken
+                    } else {
+                        ok = ok && take_stroke(mut m, end_of(code, flags)) == was_taken
+                        down.retain { k => k.0 != code }
+                    }
+                } else {
+                    let now = take_stroke(mut m, press_of(code, flags))
+                    let wanted = flags & RIGHT_OPTION != 0 && keys.contains(with_option(code, flags & SHIFT != 0))
+                    ok = ok && now == wanted
+                    if now { taken += 1 }
+                    down.push((code, now))
+                }
+            }
+            let events: u64 = 0
+            while hub.next(.Some(0)) is .Some(_) { events += 1 }
+            release_tap_memory(move m)
+            Hub.release(move hub)
+            ok && events == taken
+        }
+    }
+}
+
+test "the callback reads real key events, and lets everything else through" {
+    provide { std.sys.Host, KeyEventProbe } {
+        let hub = Hub.new()
+        defer Hub.release(move hub)
+        hub.set_keys([with_option(KEY_2, true)], .Right)
+        let memory = box_tap_memory(hub)
+        let event = KeyEventProbe.key_event(0, KEY_2, true)
+        assert event != 0
+        defer KeyEventProbe.release(event)
+        KeyEventProbe.set_flags(event, LEFT_DOWN | SHIFT)
+        assert on_key_tap(0, KEY_DOWN, event, memory) == event
+        KeyEventProbe.set_flags(event, RIGHT_DOWN | SHIFT)
+        assert on_key_tap(0, KEY_DOWN, event, memory) == 0
+        assert hub.next(.Some(0)) == .Some(.KeyPressed(0))
+        KeyEventProbe.set_number(event, AUTOREPEAT, 1)
+        assert on_key_tap(0, KEY_DOWN, event, memory) == 0
+        // macOS switched the tap off, so the end of the press may have been missed. There is no event then.
+        for kind in [TAP_DISABLED, TAP_DISABLED + 1] { assert on_key_tap(0, kind, 0, memory) == 0 }
+        assert on_key_tap(0, KEY_UP, event, memory) == event
+        assert std.hot.try_with_box<TapMemory, bool>(memory) { m => m.disabled } == .Some(true)
+        // An event of another kind, and a tap whose memory is gone
+        assert on_key_tap(0, 1, event, memory) == event
+        if std.hot.try_box_into_inner<TapMemory>(memory) is .Some(m) { release_tap_memory(move m) }
+        KeyEventProbe.set_number(event, AUTOREPEAT, 0)
+        assert on_key_tap(0, KEY_DOWN, event, memory) == event
+        assert hub.next(.Some(0)) == .None
+    }
+}
+
+priv struct FakeTaps { log: Vec<str> = [], permitted: bool = true, fails: bool = false, last: u64 = 0 }
+
+layer KeyTaps.Recorded(move fake: Shared<Mutex<FakeTaps>>): KeyTaps {
+    fn permitted() -> bool {
+        fake.with_mutex { mut f =>
+            f.log.push("ask")
+            f.permitted
+        }
+    }
+    fn create(memory: u64) -> Option<TapRef> {
+        let _ = memory
+        fake.with_mutex { mut f =>
+            f.last += 1
+            f.log.push("create ${f.last}")
+            if f.fails { Option<TapRef>.None } else { .Some(TapRef { port: f.last, source: 0 }) }
+        }
+    }
+    fn enable(tap: TapRef) { fake.with_mutex { mut f => f.log.push("enable ${tap.port}") } }
+    fn remove(tap: TapRef) { fake.with_mutex { mut f => f.log.push("remove ${tap.port}") } }
+}
+
+priv fn done(fake: Shared<Mutex<FakeTaps>>) -> Vec<str> { fake.with_mutex { mut f => std.mem.replace(mut f.log, []) } }
+
+/// A loop with its hub and a fake of the taps.
+priv struct TapBed { l: TapLoop, hub: Hub, fake: Shared<Mutex<FakeTaps>> }
+
+priv bundle TapFfi = { Rt, MainThread, KeyTapCalls }
+
+priv fn tap_bed() -> TapBed {
+    let hub = Hub.new()
+    let l = TapLoop { memory: box_tap_memory(hub) }
+    TapBed { l, hub, fake: Shared.new_mutex<FakeTaps>(FakeTaps {}) }
+}
+
+priv fn close_tap_bed(move b: TapBed) {
+    let TapBed { l, hub, fake } = b
+    if std.hot.try_box_into_inner<TapMemory>(l.memory) is .Some(m) { release_tap_memory(move m) }
+    Shared.release_mutex(move fake)
+    Hub.release(move hub)
+}
+
+priv fn TapBed.step(mut b: TapBed, access_changed: bool, now: u64) -> Option<u64> needs { KeyTaps, TapFfi } {
+    let pool = Rt.pool_push()
+    defer Rt.pool_pop(pool)
+    step_tap(mut b.l, b.hub, access_changed, now)
+}
+
+/// Changes the memory as the callback does.
+priv fn stroke(l: TapLoop, k: Stroke) -> bool {
+    std.hot.try_with_box_mut<TapMemory, bool>(l.memory) { mut m => take_stroke(mut m, k) } ?? false
+}
+
+test "with both Option keys macOS is never asked for a tap" {
+    provide { TapFfi } {
+        let b = tap_bed()
+        provide { KeyTaps.Recorded(b.fake.share()) } {
+            assert b.step(false, 0) == .None
+            b.hub.set_keys([with_option(KEY_2, false)], .Both)
+            assert b.step(true, SECOND) == .None && done(b.fake) == []
+        }
+        close_tap_bed(move b)
+    }
+}
+
+test "the tap is there while it is needed" {
+    provide { TapFfi } {
+        let b = tap_bed()
+        provide { KeyTaps.Recorded(b.fake.share()) } {
+            b.hub.set_keys([with_option(KEY_2, false)], .Right)
+            assert b.step(false, 10) == .Some(10 + RECHECK_TAP)
+            assert done(b.fake) == ["ask", "create 1"]
+            // Keys, modes without an alt and other wake-ups cost no question.
+            for i in 0..100u64 { assert b.step(false, 11 + i) == .Some(10 + RECHECK_TAP) }
+            b.hub.set_keys([wm.Hotkey { key_code: KEY_H, modifiers: wm.Modifiers {} }], .Right)
+            let _ = b.step(false, 200)
+            assert done(b.fake) == []
+            let _ = b.step(false, 10 + RECHECK_TAP)
+            assert done(b.fake) == ["ask"]
+            for alt in [wm.AltKey.Both, .Right] {
+                b.hub.set_keys(if alt is .Both { [with_option(KEY_2, false)] } else { [] }, alt)
+                assert b.step(false, 40 * SECOND) == .None
+                b.hub.set_keys([with_option(KEY_2, false)], .Right)
+                let _ = b.step(false, 40 * SECOND)
+            }
+            assert done(b.fake) == ["remove 1", "ask", "create 2", "remove 2", "ask", "create 3"]
+        }
+        close_tap_bed(move b)
+    }
+}
+
+test "a press ends before its tap goes" {
+    provide { TapFfi } {
+        let b = tap_bed()
+        provide { KeyTaps.Recorded(b.fake.share()) } {
+            for (lost, at) in [(false, 100 * SECOND), (true, 200 * SECOND)] {
+                b.hub.set_keys([with_option(KEY_2, false)], .Right)
+                let _ = b.step(false, at)
+                assert done(b.fake).len() == 2
+                // Its binding was `enable off`.
+                assert stroke(b.l, press_of(KEY_2, RIGHT_DOWN))
+                b.hub.set_keys([], .Right)
+                assert b.step(false, at + 1) == .Some(at + 1 + LAST_PRESS)
+                assert b.step(false, at + SECOND) == .Some(at + 1 + LAST_PRESS)
+                assert done(b.fake) == [] && stroke(b.l, repeat_of(KEY_2, RIGHT_DOWN))
+                if !lost { assert stroke(b.l, end_of(KEY_2, 0)) }
+                assert b.step(false, if lost { at + 1 + LAST_PRESS } else { at + 2 * SECOND }) == .None
+                assert done(b.fake).len() == 1
+            }
+        }
+        close_tap_bed(move b)
+    }
+}
+
+test "a tap without the permission is removed at once and comes back with it" {
+    provide { TapFfi } {
+        let b = tap_bed()
+        provide { KeyTaps.Recorded(b.fake.share()) } {
+            b.hub.set_keys([with_option(KEY_2, false)], .Right)
+            let _ = b.step(false, 0)
+            // Another app got a permission. The window server is asked twice.
+            assert b.step(true, SECOND) == .Some(SECOND + CHECK_AGAIN)
+            let _ = b.step(false, SECOND + CHECK_AGAIN)
+            assert done(b.fake) == ["ask", "create 1", "ask", "ask"]
+            // Even in the middle of a press
+            assert stroke(b.l, press_of(KEY_2, RIGHT_DOWN))
+            b.fake.with_mutex { mut f => f.permitted = false }
+            let _ = b.step(true, 2 * SECOND)
+            assert done(b.fake) == ["ask", "remove 1"] && b.l.refused
+            let _ = b.step(false, 2 * SECOND + CHECK_AGAIN)
+            assert b.step(false, 4 * SECOND) == .Some(2 * SECOND + CHECK_AGAIN + RETRY_TAP)
+            assert done(b.fake) == ["ask"]
+            b.fake.with_mutex { mut f => f.permitted = true }
+            let _ = b.step(true, 5 * SECOND)
+            assert done(b.fake) == ["ask", "create 2"] && !b.l.refused
+            // The end of the old press never came, and the key types again.
+            assert !stroke(b.l, repeat_of(KEY_2, RIGHT_DOWN))
+        }
+        close_tap_bed(move b)
+    }
+}
+
+test "a tap that macOS switched off is switched on only with the permission" {
+    provide { TapFfi } {
+        let b = tap_bed()
+        provide { KeyTaps.Recorded(b.fake.share()) } {
+            b.hub.set_keys([with_option(KEY_2, false)], .Left)
+            let _ = b.step(false, 0)
+            let _ = on_key_tap(0, TAP_DISABLED, 0, b.l.memory)
+            let _ = b.step(false, 1)
+            let _ = b.step(false, 2)
+            assert done(b.fake) == ["ask", "create 1", "ask", "enable 1"]
+            b.fake.with_mutex { mut f => f.permitted = false }
+            let _ = on_key_tap(0, TAP_DISABLED, 0, b.l.memory)
+            assert b.step(false, 3) == .Some(3 + RETRY_TAP)
+            assert done(b.fake) == ["ask", "remove 1"]
+        }
+        close_tap_bed(move b)
+    }
+}
+
+test "a tap that can't be made is tried again later" {
+    provide { TapFfi } {
+        let b = tap_bed()
+        provide { KeyTaps.Recorded(b.fake.share()) } {
+            b.fake.with_mutex { mut f => f.fails = true }
+            b.hub.set_keys([with_option(KEY_2, false)], .Right)
+            assert b.step(false, 0) == .Some(RETRY_TAP) && b.l.refused
+            assert b.step(false, 1) == .Some(RETRY_TAP)
+            b.fake.with_mutex { mut f => f.fails = false }
+            assert b.step(false, RETRY_TAP) == .Some(RETRY_TAP + RECHECK_TAP) && !b.l.refused
+            assert done(b.fake) == ["ask", "create 1", "ask", "create 2"]
+        }
+        close_tap_bed(move b)
+    }
+}
+
+priv fn wait_for(fake: Shared<Mutex<FakeTaps>>, want: str) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 5 * SECOND {
+        if fake.with_mutex({ mut f => f.log.contains(want) }) { return true }
+        let _ = (try std.tasks.sleep(std.time.nanos(1_000_000))).is_ok()
+    }
+    false
+}
+
+test "the loop follows the hub and the permission, and ends" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Rt, Loops, MainThread, KeyTapCalls } {
+        let hub = Hub.new()
+        let fake = Shared.new_mutex<FakeTaps>(FakeTaps {})
+        let t = new_key_tap(hub)
+        // As if `update_key_tap` had started the thread, which would make a real tap.
+        t.orders.with_mutex { mut o => o.started = true }
+        let watcher = box_key_tap(share_key_tap(t))
+        let block = make_block(KeyTapCalls.on_access().raw(), watcher)
+        scope {
+            let mine = share_key_tap(t)
+            let loop_task = fork {
+                provide { KeyTaps.Recorded(fake.share()) } { turn_tap_until_closed(t) }
+            }
+            hub.set_keys([with_option(KEY_2, false)], .Right)
+            provide { Threads } { update_key_tap(t) }
+            assert wait_for(fake, "create 1")
+            fake.with_mutex { mut f => f.permitted = false }
+            on_access_changed(block, 0)
+            assert wait_for(fake, "remove 1")
+            fake.with_mutex { mut f => f.permitted = true }
+            on_access_changed(block, 0)
+            assert wait_for(fake, "create 2")
+            close_key_tap(move mine)
+            std.tasks.Task.join_ok(move loop_task)
+        }
+        assert fake.with_mutex { mut f => f.log[f.log.len() - 1] == "remove 2" }
+        if std.hot.try_box_into_inner<KeyTap>(watcher) is .Some(back) { release_key_tap(move back) }
+        release_key_tap(move t)
+        // The block outlives the thread.
+        on_access_changed(block, 0)
+        Shared.release_mutex(move fake)
+        Hub.release(move hub)
+    }
+}
+
+test "no thread starts while both Option keys count" {
+    provide { std.sys.Host, Threads, Loops, KeyTapCalls } {
+        let hub = Hub.new()
+        let t = new_key_tap(hub)
+        hub.set_keys([with_option(KEY_2, false)], .Both)
+        update_key_tap(t)
+        hub.set_keys([], .Right)
+        update_key_tap(t)
+        assert !t.orders.with_mutex { mut o => o.started }
+        close_key_tap(move t)
+        Hub.release(move hub)
+    }
+}

@@ -1,5 +1,5 @@
-/// Global hotkeys through Carbon, the only API that takes a key away from the focused app without the
-/// Input Monitoring permission.
+/// Global hotkeys through Carbon, which takes a key away from the focused app without any permission and without standing in
+/// the way of other keys. It can't tell the Option keys apart; `key_tap.blood` does that.
 namespace mac
 
 pub shareable extern service HotkeyCalls {
@@ -81,10 +81,10 @@ priv fn register_hotkey(key: wm.Hotkey, id: u32) -> Option<RegisteredKey> needs 
     .None
 }
 
-/// Registers what `Hub.keys` says. Only on the main thread.
+/// Registers what `Hub.carbon_keys` says. Only on the main thread.
 priv fn apply_hotkeys(s: SystemState) needs { Rt, HotkeyCalls, HotkeyRegistry } {
     let list = s.data.with_mutex { mut d => std.mem.replace(mut d.hotkeys, HotkeyList {}) }
-    let change = hotkey_change(list.registered, s.hub.keys())
+    let change = hotkey_change(list.registered, s.hub.carbon_keys())
     for r in change.dropped { let _ = HotkeyRegistry.unregister(r.raw) }
     let now = HotkeyList { registered: change.kept.clone(), last_id: list.last_id }
     for key in change.added {
@@ -102,7 +102,7 @@ fn on_keys(this: Obj, _cmd: Sel, _argument: u64) {
 priv fn hotkey_pressed(s: SystemState, pressed: HotkeyId) {
     let registered = s.data.with_mutex { mut d => d.hotkeys.registered.clone() }
     for r in registered {
-        if r.id == pressed.id { s.hub.key_pressed(r.key) }
+        if r.id == pressed.id { let _ = s.hub.key_pressed(r.key) }
     }
 }
 

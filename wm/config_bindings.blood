@@ -1,21 +1,31 @@
 /// Key mapping, binding modes and the commands behind the keys.
 namespace wm
 
-/// Reads the `key-mapping` table: what each key name in the config means.
-priv fn read_key_mapping(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Map<str, u16> {
+/// What each key name in the config means, and which Option keys `alt` means.
+priv struct KeyMapping { keys: Map<str, u16>, alt: AltKey }
+
+/// Reads the `key-mapping` table.
+priv fn read_key_mapping(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> KeyMapping {
     let preset = KeyPreset.Qwerty
+    let alt = AltKey.Both
     let own: Map<str, u16> = Map.new()
     for e in read_nonempty_table(mut r, v, at) {
         let here = key_path(at, e.key)
         match e.key {
             "preset" => preset = read_preset(mut r, e.value, here) ?? .Qwerty,
+            "alt" => alt = read_alt_key(mut r, e.value, here) ?? .Both,
             "key-notation-to-key-code" => own = read_key_names(mut r, e.value, here),
             _ => report_unknown_key(mut r, here),
         }
     }
     let keys = preset.keys()
     own.for_each { name, code => keys.insert(name.clone(), code) }
-    keys
+    KeyMapping { keys, alt }
+}
+
+priv fn read_alt_key(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<AltKey> {
+    let text = read_str(mut r, v, at)?
+    accept(mut r, common.parse_raw(text, AltKey.all(), { a => a.raw() }), at)
 }
 
 priv fn read_preset(mut r: ConfigReader, v: toml.Value, at: ConfigPath) -> Option<KeyPreset> {

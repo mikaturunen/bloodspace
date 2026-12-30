@@ -1,0 +1,402 @@
+/// The hotkeys with `alt` when only one of the two Option keys counts. An event tap sees every key press before the apps do and
+/// takes away only those of hotkeys. With `AltKey.Both` there is no tap, and `hotkeys.blood` does it all.
+///
+/// Typing in every app waits for the tap. So it has a thread of its own, which nothing else can hold up.
+///
+/// An active tap of an app without the Accessibility permission blocks the keyboard and the mouse of the whole Mac, until the
+/// app ends. macOS doesn't remove it when the user takes the permission away. So `step_tap` does.
+namespace mac
+
+pub shareable extern service KeyTapCalls {
+    priv fn new_tap(place: u32, order: u32, options: u32, events: u64, handler: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, info: u64) -> u64 = "CGEventTapCreate"
+    priv fn switch(tap: u64, on: bool) = "CGEventTapEnable"
+    priv fn source_of(allocator: u64, tap: u64, order: i64) -> u64 = "CFMachPortCreateRunLoopSource"
+    priv fn invalidate(tap: u64) = "CFMachPortInvalidate"
+    priv fn number(event: u64, field: u32) -> i64 = "CGEventGetIntegerValueField"
+    priv fn flags(event: u64) -> u64 = "CGEventGetFlags"
+    priv fn queue(class: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    priv fn watch(name: std.ffi.CStr, mut token: i32, queue: u64, handler: Block) -> u32 = "notify_register_dispatch"
+    priv fn unwatch(token: i32) -> u32 = "notify_cancel"
+    priv fn log(text: Obj) = "NSLog"
+    @c_symbol("bs_key_tap") priv fn on_key() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+    @c_symbol("bs_key_tap_access") priv fn on_access() -> std.ffi.CFn<fn(Block, i32) -> ()>
+    @c_symbol("bs_key_tap_thread") priv fn on_thread() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+@derive(Copy, Eq, Show)
+priv struct TapRef { port: u64, source: u64 }
+
+/// The calls that stand in the way of all input. Tests use a fake: they must never make a tap, not even for `permitted`.
+priv service KeyTaps {
+    /// Asks the window server and not `AXIsProcessTrusted`, which can go on saying yes after the permission is gone.
+    fn permitted() -> bool
+    /// Starts a tap on this thread. `memory` is the handle of a `TapMemory`.
+    fn create(memory: u64) -> Option<TapRef>
+    fn enable(tap: TapRef)
+    fn remove(tap: TapRef)
+}
+
+priv const SESSION: u32 = 1
+priv const FIRST: u32 = 0
+priv const LAST: u32 = 1
+priv const ACTIVE: u32 = 0
+priv const KEY_DOWN: u32 = 10
+priv const KEY_UP: u32 = 11
+/// Presses and releases of keys
+priv const KEY_EVENTS: u64 = 1 << 10 | 1 << 11
+/// kCGEventTapDisabledByTimeout. The one after it is kCGEventTapDisabledByUserInput.
+priv const TAP_DISABLED: u32 = 0xffff_fffe
+/// Events of the type kCGEventNull, which never come.
+priv const NO_EVENTS: u64 = 1
+priv const KEY_CODE: u32 = 9
+priv const AUTOREPEAT: u32 = 8
+
+priv layer KeyTaps.Live: KeyTaps needs { KeyTapCalls, Loops } {
+    fn permitted() -> bool {
+        let probe = KeyTapCalls.new_tap(SESSION, LAST, ACTIVE, NO_EVENTS, KeyTapCalls.on_key(), 0)
+        if probe == 0 { return false }
+        KeyTapCalls.invalidate(probe)
+        Loops.release(probe)
+        true
+    }
+    fn create(memory: u64) -> Option<TapRef> {
+        let port = KeyTapCalls.new_tap(SESSION, FIRST, ACTIVE, KEY_EVENTS, KeyTapCalls.on_key(), memory)
+        if port == 0 { return .None }
+        let tap = TapRef { port, source: KeyTapCalls.source_of(0, port, 0) }
+        if tap.source == 0 {
+            KeyTapCalls.switch(port, false)
+            KeyTapCalls.invalidate(port)
+            Loops.release(port)
+            return .None
+        }
+        Loops.add_source(Loops.current(), tap.source, default_mode())
+        .Some(tap)
+    }
+    fn enable(tap: TapRef) { KeyTapCalls.switch(tap.port, true) }
+    /// Switches it off before anything else, because that alone sets the input free.
+    fn remove(tap: TapRef) {
+        KeyTapCalls.switch(tap.port, false)
+        Loops.remove_source(Loops.current(), tap.source, default_mode())
+        KeyTapCalls.invalidate(tap.port)
+        Loops.release(tap.source)
+        Loops.release(tap.port)
+    }
+}
+
+// ---- Which keys to take ----
+
+/// A key event as macOS reports it.
+@derive(Copy, Eq, Show)
+priv struct Stroke { down: bool, code: u16, repeats: bool = false, flags: u64 = 0 }
+
+// `CGEventFlags`, and the bits for the single keys from `IOLLEvent.h`
+priv const SHIFT: u64 = 1 << 17
+priv const CONTROL: u64 = 1 << 18
+priv const OPTION: u64 = 1 << 19
+priv const COMMAND: u64 = 1 << 20
+priv const LEFT_OPTION: u64 = 0x20
+priv const RIGHT_OPTION: u64 = 0x40
+
+/// The hotkey with Option that these keys are, if the right one of the Option keys is down. The other one may be down
+/// too. Caps lock, Fn and the number pad don't matter, as with Carbon.
+priv fn hotkey_of(k: Stroke, alt: wm.AltKey) -> Option<wm.Hotkey> {
+    let wanted = match alt { .Both => return .None, .Left => LEFT_OPTION, .Right => RIGHT_OPTION }
+    if k.flags & OPTION == 0 || k.flags & wanted == 0 { return .None }
+    let modifiers = wm.Modifiers {
+        option: true
+        command: k.flags & COMMAND != 0
+        control: k.flags & CONTROL != 0
+        shift: k.flags & SHIFT != 0
+    }
+    .Some(wm.Hotkey { key_code: k.code, modifiers })
+}
+
+/// What the callback of the tap works with. Only the tap's thread uses it, so it is never busy.
+priv struct TapMemory {
+    hub: Hub
+    /// The keys that were taken and are still down.
+    held: Vec<u16> = []
+    /// macOS has switched the tap off.
+    disabled: bool = false
+}
+
+priv fn release_tap_memory(move m: TapMemory) {
+    let TapMemory { hub, .. } = m
+    Hub.release(move hub)
+}
+
+priv fn box_tap_memory(hub: Hub) -> u64 {
+    match move std.hot.try_box_new<TapMemory>(TapMemory { hub: hub.share() }) {
+        .Ok(handle) => handle,
+        .Err(back) => {
+            release_tap_memory(move back)
+            0
+        },
+    }
+}
+
+/// Whether to keep the event from the apps. Whoever doesn't get a press doesn't get its repeats and its end either, even if
+/// the mode has changed or Option is up meanwhile. As with Carbon, only the press itself runs the binding.
+priv fn take_stroke(mut m: TapMemory, k: Stroke) -> bool {
+    let held = m.held.contains(k.code)
+    if k.down && k.repeats { return held }
+    m.held.retain { code => code != k.code }
+    if !k.down { return held }
+    let key = hotkey_of(k, m.hub.alt_key()) ?? { return false }
+    let taken = m.hub.key_pressed(key)
+    if taken { m.held.push(k.code) }
+    taken
+}
+
+/// Gives back the event, or 0 to take it away.
+@export("bs_key_tap")
+fn on_key_tap(_proxy: u64, kind: u32, event: u64, memory: u64) -> u64 {
+    if kind >= TAP_DISABLED {
+        // Ends of presses may have been missed.
+        let _ = std.hot.try_with_box_mut<TapMemory, ()>(memory) { mut m =>
+            m.disabled = true
+            m.held = []
+        }
+        return event
+    }
+    if kind != KEY_DOWN && kind != KEY_UP { return event }
+    provide { KeyTapCalls } {
+        let k = Stroke {
+            down: kind == KEY_DOWN
+            code: (KeyTapCalls.number(event, KEY_CODE) & 0xffff).to_u16()
+            repeats: KeyTapCalls.number(event, AUTOREPEAT) != 0
+            flags: KeyTapCalls.flags(event)
+        }
+        let taken = std.hot.try_with_box_mut<TapMemory, bool>(memory) { mut m => take_stroke(mut m, k) } ?? false
+        if taken { 0 } else { event }
+    }
+}
+
+// ---- When there is a tap ----
+
+priv const SECOND: u64 = 1_000_000_000
+/// The window server may learn of a changed permission a little later than we do.
+priv const CHECK_AGAIN: u64 = SECOND / 2
+/// How often a tap that macOS refused is tried again.
+priv const RETRY_TAP: u64 = 5 * SECOND
+/// In case macOS doesn't announce that the permission is gone. Rarely, because typing waits for the check.
+priv const RECHECK_TAP: u64 = 30 * SECOND
+/// How long a tap that isn't needed anymore waits for the end of a press.
+priv const LAST_PRESS: u64 = 5 * SECOND
+
+/// The times are those of `Clock.now`.
+@derive(Copy)
+priv struct TapLoop {
+    memory: u64
+    tap: Option<TapRef> = .None
+    check_at: u64 = 0
+    /// Not needed anymore, but a key is still down.
+    ends_at: Option<u64> = .None
+    refused: bool = false
+}
+
+/// Brings the tap in line with what the hub wants and what macOS permits. Gives the time of the next step, `.None` if only
+/// news makes one necessary.
+priv fn step_tap(mut l: TapLoop, hub: Hub, access_changed: bool, now: u64) -> Option<u64>
+    needs { KeyTaps, KeyTapCalls, Rt, MainThread } {
+    let (disabled, held) = std.hot.try_with_box_mut<TapMemory, (bool, bool)>(l.memory) { mut m =>
+        (std.mem.replace(mut m.disabled, false), !m.held.is_empty())
+    } ?? (false, false)
+    let wanted = hub.wants_tap()
+    if !wanted && l.tap is .None {
+        l.check_at = 0
+        l.refused = false
+        return .None
+    }
+    if access_changed || disabled || now >= l.check_at {
+        l.check(hub, wanted, disabled, now)
+        if access_changed { l.check_at = now + CHECK_AGAIN }
+    }
+    if wanted {
+        l.ends_at = .None
+        return .Some(l.check_at)
+    }
+    let ends_at = l.ends_at ?? now + LAST_PRESS
+    if !held || now >= ends_at {
+        l.remove()
+        return .None
+    }
+    l.ends_at = .Some(ends_at)
+    .Some(std.num.min(ends_at, l.check_at))
+}
+
+priv fn TapLoop.remove(mut l: TapLoop) needs { KeyTaps } {
+    if l.tap is .Some(tap) { KeyTaps.remove(tap) }
+    l.tap = .None
+    l.ends_at = .None
+    // The next tap is made as soon as it is wanted.
+    l.check_at = 0
+}
+
+priv fn TapLoop.check(mut l: TapLoop, hub: Hub, wanted: bool, disabled: bool, now: u64)
+    needs { KeyTaps, KeyTapCalls, Rt, MainThread } {
+    let permitted = KeyTaps.permitted()
+    if !permitted { l.remove() }
+    if permitted {
+        if l.tap is .Some(tap) {
+            if disabled { KeyTaps.enable(tap) }
+        } else if wanted {
+            l.create()
+        }
+    }
+    l.check_at = now + if l.tap.is_some() { RECHECK_TAP } else { RETRY_TAP }
+    let refused = wanted && l.tap is .None
+    if refused && !l.refused {
+        KeyTapCalls.log(text("Can't tell the Option keys apart: macOS refused the event tap. Shortcuts with alt don't work"))
+        hub.permission_lost()
+    }
+    l.refused = refused
+}
+
+priv fn TapLoop.create(mut l: TapLoop) needs { KeyTaps } {
+    let _ = std.hot.try_with_box_mut<TapMemory, ()>(l.memory) { mut m =>
+        m.held = []
+        m.disabled = false
+    }
+    l.tap = KeyTaps.create(l.memory)
+}
+
+// ---- The thread ----
+
+/// What the thread is told.
+@derive(Copy)
+priv struct TapOrders {
+    started: bool = false
+    ends: bool = false
+    /// Some app got or lost a permission.
+    access_changed: bool = false
+    /// `.None` until the thread can be woken, and again once it ends.
+    turning: Option<LoopRef> = .None
+}
+
+priv struct KeyTap { hub: Hub, orders: Shared<Mutex<TapOrders>> }
+
+priv fn new_key_tap(hub: Hub) -> KeyTap {
+    KeyTap { hub: hub.share(), orders: Shared.new_mutex<TapOrders>(TapOrders {}) }
+}
+
+priv fn share_key_tap(t: KeyTap) -> KeyTap { KeyTap { hub: t.hub.share(), orders: t.orders.share() } }
+
+priv fn release_key_tap(move t: KeyTap) {
+    let KeyTap { hub, orders } = t
+    Shared.release_mutex(move orders)
+    Hub.release(move hub)
+}
+
+priv fn TapOrders.wake(o: TapOrders) needs { Loops } {
+    if o.turning is .Some(t) {
+        Loops.signal(t.source)
+        Loops.wake_up(t.run_loop)
+    }
+}
+
+/// Call it after `Hub.set_keys`. Starts the thread when the first tap is needed. Only the core calls it.
+priv fn update_key_tap(t: KeyTap) needs { Threads, Loops, KeyTapCalls } {
+    let starts = t.hub.wants_tap() && !t.orders.with_mutex { mut o => o.started }
+    if !starts {
+        t.orders.with_mutex { mut o => o.wake() }
+        return
+    }
+    let started = match move std.hot.try_box_new_shared<KeyTap>(share_key_tap(t)) {
+        .Err(back) => {
+            release_key_tap(move back)
+            false
+        },
+        .Ok(handle) => {
+            let ok = start_thread_with(KeyTapCalls.on_thread(), handle, QOS_USER_INTERACTIVE)
+            if !ok && std.hot.try_box_into_inner<KeyTap>(handle) is .Some(back) { release_key_tap(move back) }
+            ok
+        },
+    }
+    t.orders.with_mutex { mut o => o.started = started }
+}
+
+/// The thread removes the tap and ends. Doesn't wait for it.
+priv fn close_key_tap(move t: KeyTap) needs { Loops } {
+    t.orders.with_mutex { mut o =>
+        o.ends = true
+        o.wake()
+    }
+    release_key_tap(move t)
+}
+
+/// On a queue of macOS, and not on the main thread, which could be busy while all input is blocked.
+@export("bs_key_tap_access")
+fn on_access_changed(b: Block, _token: i32) {
+    provide { Rt, Loops } {
+        let _ = std.hot.try_with_box<KeyTap, ()>(handle_of_block(b)) { t => t.note_access_change() }
+    }
+}
+
+priv fn KeyTap.note_access_change(t: KeyTap) needs { Loops } {
+    t.orders.with_mutex { mut o =>
+        o.access_changed = true
+        o.wake()
+    }
+}
+
+@export("bs_key_tap_thread")
+fn on_key_tap_thread(handle: u64) -> u64 {
+    let .Some(t) = std.hot.try_box_into_inner<KeyTap>(handle) else { return 0 }
+    provide { Rt, Loops, MainThread, Threads, KeyTapCalls, std.sys.Host } {
+        let _ = Threads.set_name(c"key tap")
+        // The block needs a box of its own, because the watch calls it on another thread.
+        let watcher = box_key_tap(share_key_tap(t))
+        let token: i32 = 0
+        let watches = KeyTapCalls.watch(
+            c"com.apple.tcc.access.changed", mut token, KeyTapCalls.queue(QUEUE_USER_INITIATED, 0)
+            make_block(KeyTapCalls.on_access().raw(), watcher)
+        ) == 0
+        provide { KeyTaps.Live } { turn_tap_until_closed(t) }
+        if watches { let _ = KeyTapCalls.unwatch(token) }
+        if std.hot.try_box_into_inner<KeyTap>(watcher) is .Some(back) { release_key_tap(move back) }
+    }
+    release_key_tap(move t)
+    0
+}
+
+priv fn box_key_tap(move t: KeyTap) -> u64 {
+    match move std.hot.try_box_new_shared<KeyTap>(move t) {
+        .Ok(handle) => handle,
+        .Err(back) => {
+            release_key_tap(move back)
+            0
+        },
+    }
+}
+
+priv fn turn_tap_until_closed(t: KeyTap) needs { KeyTaps, KeyTapCalls, Loops, MainThread, Rt, std.sys.Clock } {
+    let mode = default_mode()
+    // Also keeps the loop waiting while there is no tap. Without any source it would return at once.
+    let here = LoopRef { run_loop: Loops.current(), source: make_source() }
+    Loops.add_source(here.run_loop, here.source, mode)
+    t.orders.with_mutex { mut o => o.turning = .Some(here) }
+    let memory = box_tap_memory(t.hub)
+    let l = TapLoop { memory }
+    while true {
+        let pool = Rt.pool_push()
+        defer Rt.pool_pop(pool)
+        let (ends, access_changed) = t.orders.with_mutex { mut o => (o.ends, std.mem.replace(mut o.access_changed, false)) }
+        if ends { break }
+        let now = std.sys.Clock.now()
+        let next = step_tap(mut l, t.hub, access_changed, now)
+        let patience = match next {
+            .None => FOREVER,
+            .Some(at) => if at > now { (at - now).to_f64() / SECOND.to_f64() } else { 0.0 },
+        }
+        // Returns after every key, too.
+        let _ = Loops.run(mode, patience, true)
+    }
+    l.remove()
+    // From here on nobody wakes this loop.
+    t.orders.with_mutex { mut o => o.turning = .None }
+    if std.hot.try_box_into_inner<TapMemory>(memory) is .Some(m) { release_tap_memory(move m) }
+    Loops.remove_source(here.run_loop, here.source, mode)
+    Loops.invalidate(here.source)
+    Loops.release(here.source)
+}

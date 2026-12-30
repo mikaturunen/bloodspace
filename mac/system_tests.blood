@@ -108,7 +108,7 @@ test "System.Live answers, and looks at the screens on the main thread" {
             assert !System.terminate_app(-5)
             assert System.screens() == []
             System.watch_mouse_moves(false)
-            System.set_hotkeys([])
+            System.set_hotkeys([], .Right)
             let _ = SystemProbe.run_loop(constant(SystemProbe.default_mode()), 0.05, 0)
             let screens = System.screens()
             outbox.post(.Clean)

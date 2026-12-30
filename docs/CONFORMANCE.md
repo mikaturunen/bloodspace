@@ -74,7 +74,8 @@ the file" means that the rest of the file is the same.
 | `AppBundle/config/ConfigFileWatcher.swift` | File replaced or missing | `mac/watch.blood` | deliberate difference: we watch whatever file has the path now and look again every 500 ms while it is missing (comments in the file); upstream only watches again after a reload that worked, so it stops after a broken config is saved by renaming |
 | `AppBundle/config/ConfigFileWatcher.swift` | Watched events and the 200 ms delay | `mac/watch.blood` | same |
 | `AppBundle/config/DynamicConfigValue.swift` | everything in the file | `wm/config_gaps.blood` | same |
-| `AppBundle/config/HotkeyBinding.swift` | everything in the file | `wm/config_bindings.blood` | same |
+| `AppBundle/config/HotkeyBinding.swift` | everything else | `wm/config_bindings.blood` | same |
+| `AppBundle/config/HotkeyBinding.swift` | Which Option key `alt` means | `mac/key_tap.blood` | deliberate difference: `key-mapping.alt` can choose one of them; upstream takes both |
 | `AppBundle/config/keysMap.swift` | everything in the file | `wm/keys.blood` | same |
 | `AppBundle/config/Mode.swift` | everything in the file | `wm/config.blood`, `wm/mode.blood` | same |
 | `AppBundle/config/parseConfig.swift` | Text of TOML syntax errors | `wm/config_parser.blood` | deliberate difference: same form with the line number; the reason is worded by Blood's TOML package except for the two commonest mistakes |

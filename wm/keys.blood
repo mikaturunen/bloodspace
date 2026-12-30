@@ -50,6 +50,9 @@ pub fn KeyPreset.raw(p: KeyPreset) -> str {
     match p { .Qwerty => "qwerty", .Dvorak => "dvorak", .Colemak => "colemak" }
 }
 
+pub fn AltKey.all() -> Vec<AltKey> { [.Both, .Left, .Right] }
+pub fn AltKey.raw(a: AltKey) -> str { match a { .Both => "both", .Left => "left", .Right => "right" } }
+
 /// The key code of a physical key by its QWERTY name.
 pub fn key_code(name: str) -> Option<u16> {
     for k in KEYS { if k.0 == name { return .Some(k.1) } }

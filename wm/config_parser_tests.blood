@@ -566,6 +566,22 @@ test "parse key mapping" {
         == ["[ERROR] key-mapping.preset: Can't parse 'azerty'.\nPossible values: (qwerty|dvorak|colemak)"]
 }
 
+test "which Option keys alt means" {
+    let bindings = "\n[mode.main.binding]\nalt-shift-2 = 'workspace 2'\nctrl-h = 'focus left'"
+    let without = config_of("key-mapping.preset = 'qwerty'$bindings")
+    assert without.config.alt_key == .Both && config_of("").config.alt_key == .Both
+    for (name, alt) in [("both", wm.AltKey.Both), ("left", wm.AltKey.Left), ("right", wm.AltKey.Right)] {
+        let p = config_of("key-mapping.alt = '$name'$bindings")
+        assert p.error_texts() == [] && p.config.alt_key == alt
+        // The bindings and their texts are the same.
+        assert main_bindings(p) == main_bindings(without)
+    }
+    let wrong = config_of("key-mapping.alt = 'ralt'$bindings")
+    assert wrong.error_texts() == ["[ERROR] key-mapping.alt: Can't parse 'ralt'.\nPossible values: (both|left|right)"]
+    assert wrong.config.alt_key == .Both && main_bindings(wrong).len() == 2
+    assert errors_of("key-mapping.alt = 1").len() == 1
+}
+
 test "equal hotkeys: an error, and the last one wins" {
     let p = config_of("[mode.main.binding]\nalt-shift-h = 'focus left'\nshift-alt-h = 'focus right'")
     assert p.error_texts()

@@ -23,7 +23,7 @@ pub shareable service Restorer {
     fn restore(areas: Vec<Area>, limit_ms: u64)
 }
 
-/// The rest of macOS: `system`, `screens`, `workspace`, `hotkeys`, `spawn`, `volume` and `watch`.
+/// The rest of macOS: `system`, `screens`, `workspace`, `hotkeys`, `key_tap`, `spawn`, `volume` and `watch`.
 pub shareable service System {
     /// Starts to watch screens, apps, the mouse and hotkeys, and waits until that is done. Once, from the core.
     fn start()
@@ -42,7 +42,7 @@ pub shareable service System {
     fn app_version(pid: i32) -> wm.AppVersion
     fn composed(text: str) -> str
     fn login_session_id() -> Option<u32>
-    fn set_hotkeys(keys: Vec<wm.Hotkey>)
+    fn set_hotkeys(keys: Vec<wm.Hotkey>, alt: wm.AltKey)
     fn secure_input_enabled() -> bool
     fn spawn(program: str, args: Vec<str>, env: Map<str, str>)
     fn change_volume(change: wm.AudioChange)

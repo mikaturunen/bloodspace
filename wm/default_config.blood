@@ -76,6 +76,10 @@ focus-follows-mouse.enabled = false
 # See https://nikitabobko.github.io/AeroSpace/guide#key-mapping
 key-mapping.preset = 'qwerty'
 
+# Which Option key 'alt' means in the bindings. Possible values: (both|left|right)
+# With 'right', the left Option key types characters such as @ and [ as usual.
+key-mapping.alt = 'both'
+
 # Gaps between windows (inner-*) and between monitor edges (outer-*).
 # Possible values:
 # - Constant:     gaps.outer.top = 8

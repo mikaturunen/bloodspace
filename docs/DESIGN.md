@@ -162,10 +162,38 @@ The first version of this layer was in Objective-C. It was replaced because the 
   (`mac/main_thread.blood`).
 - **A fake under the app threads.** `mac/jobs.blood` reaches apps only through the service `Backend`. So its tests can use
   apps that hang or answer late.
-- **Hotkeys through Carbon.** It is the only API that keeps a key away from the app in front without another
-  permission.
+- **Hotkeys through Carbon.** It keeps a key away from the app in front without any permission, and macOS itself does the comparing.
+  Other keys don't wait for Bloodspace. [One Option key](#one-option-key-for-shortcuts) is the exception.
 - **A private function.** `_AXUIElementGetWindow` gives the id of a window. macOS has no public way. A new macOS could change it.
 - **A separate program for the login item.** An older app wouldn't know an argument for it, and would simply start.
+
+## One Option key for shortcuts
+
+`key-mapping.alt` chooses which Option key `alt` means. It is a single setting next to the layout, because it says what a name in the
+shortcuts stands for. The shortcuts, their texts and `trigger-binding` don't know about it: the side travels beside the hotkeys
+in `Mac.set_hotkeys`.
+
+Carbon can't do it. Its header calls the bit for the right Option key "Not supported on Mac OS X", and ignoring the left key in the handler would be too
+late, because the app doesn't get the press anymore. So the shortcuts with `alt` come from an event tap (`mac/key_tap.blood`),
+and all others stay with Carbon. With `both`, the default, there is neither a tap nor its thread.
+
+- **Permission.** A tap that can take keys away needs Accessibility, which Bloodspace has, and not Input Monitoring.
+- **The danger.** If the user takes that permission away, macOS leaves the tap in place, and the keyboard and mouse of the whole Mac wait
+  for it until the app ends. Other apps had this bug ([Handy](https://github.com/cjpais/Handy/issues/1281),
+  [Thaw](https://github.com/thaw-app/Thaw/issues/1930)). So the thread asks again whenever macOS announces a changed permission
+  (`com.apple.tcc.access.changed`), half a second later, after macOS switched the tap off, and every 30 seconds. `step_tap` decides.
+  It removes the tap if the answer is no, and never just switches it on again.
+- **The question is a second tap** for events that never come. The simpler question, whether macOS trusts the process, can go on getting a yes.
+- **A thread of its own.** Typing in all apps waits for the tap, so it must not depend on the main thread, which draws and shows alerts.
+- **It stays between modes**, also in one without `alt`, so that no press slips through while it is made again. When it isn't needed
+  anymore, it waits for the end of a press.
+- **Password fields** hide the keys from taps too. The badge for blocked shortcuts explains it as before.
+- **If the app dies or hangs,** typing goes on: macOS removes the tap with the process, and switches off one that doesn't answer.
+- **A known limit.** Shortcuts with and without `alt` arrive on two threads. If the main thread is busy, two very quick ones can change
+  their order.
+
+Rejected: registering the Carbon hotkeys only while the right Option key is down. macOS reports that key while the next one is
+typed already, so quick presses would type characters, and a missed release would leave the hotkeys on.
 
 ## Decided differently from the plan
 

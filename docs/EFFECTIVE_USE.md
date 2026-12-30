@@ -29,7 +29,8 @@ file already, and replace the line if the key or the shortcut is there. Keys wit
 Good first changes:
 
 1. **Check the shortcuts.** The built-in ones use alt with almost every letter. If you type characters such as
-   `@` or `[` with alt, change the modifier everywhere, for example to `ctrl-alt`.
+   `@` or `[` with alt, set `key-mapping.alt = 'right'`. Then only the
+   [right Option key](USER_GUIDE.md#one-option-key-for-shortcuts) triggers shortcuts, and the left one types.
 2. **Delete the workspaces that you don't use,** in `persistent-workspaces` and in the shortcuts. Five are
    enough for most people.
 3. **Add gaps** if you want space between the windows:

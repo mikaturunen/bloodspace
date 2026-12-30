@@ -13,7 +13,7 @@ test "events come in the order of their kinds" {
         let h = Hub.new()
         defer Hub.release(move h)
         let at = wm.NativeWindow { pid: 1, id: 2 }
-        h.set_keys([key(1)])
+        h.set_keys([key(1)], .Both)
         let all: Vec<wm.MacEvent> = [
             .Quit, .Request, .KeyPressed(0), .Menu(.OpenConfig), .LeftMouseUp, .MouseMoved, .WindowMoved(at),
             .WindowResized(at), .FileChanged, .ScreensChanged, .AppActivated, .AppHidden, .Notification("x"),
@@ -35,7 +35,7 @@ test "only the last of equal events stays, except for keys, menu and requests" {
         assert drain(h) == [.WindowMoved(b), .WindowMoved(a)]
         for name in ["a", "b", "a"] { h.post(.Notification(name.clone())) }
         assert drain(h) == [.Notification("b"), .Notification("a")]
-        h.set_keys([key(1)])
+        h.set_keys([key(1)], .Both)
         for _ in 0..2 {
             h.post(.Request)
             h.post(.Menu(.ToggleEnabled))
@@ -76,12 +76,12 @@ test "waiting key presses follow their key when the hotkeys change" {
     provide { std.sys.Host } {
         let h = Hub.new()
         defer Hub.release(move h)
-        h.set_keys([key(1), key(2)])
+        h.set_keys([key(1), key(2)], .Both)
         for code in [1u16, 2, 2, 3] { h.key_pressed(key(code)) }
-        h.set_keys([key(3), key(2)])
+        h.set_keys([key(3), key(2)], .Both)
         assert drain(h) == [.KeyPressed(1), .KeyPressed(1)]
         h.key_pressed(key(2))
-        h.set_keys([])
+        h.set_keys([], .Both)
         assert drain(h) == []
     }
 }
@@ -121,4 +121,21 @@ test "apps that ended are reported once" {
     h.app_ended(6)
     assert h.take_ended_apps() == [5, 6]
     assert h.take_ended_apps() == []
+}
+
+test "Carbon gets the keys with Option only if both Option keys count" {
+    let h = Hub.new()
+    defer Hub.release(move h)
+    let plain = key(1)
+    let alt = wm.Hotkey { key_code: 2, modifiers: wm.Modifiers { option: true, shift: true } }
+    for side in wm.AltKey.all() {
+        let taps = side != .Both
+        h.set_keys([plain, alt], side)
+        assert h.keys() == [plain, alt] && h.carbon_keys() == (if taps { [plain] } else { [plain, alt] }) && h.wants_tap() == taps
+        // The tap stays in a mode without any alt, but not while there are no hotkeys.
+        h.set_keys([plain], side)
+        assert h.wants_tap() == taps
+        h.set_keys([], side)
+        assert !h.wants_tap()
+    }
 }

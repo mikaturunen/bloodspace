@@ -22,12 +22,13 @@ pub fn parse_config(text: str, env: Map<str, str>) -> ParsedConfig {
     }
     for e in root { read_root_key(mut r, mut config, e, root_path(e.key)) }
 
-    let keys = match find_entry(root, "key-mapping") {
+    let mapping = match find_entry(root, "key-mapping") {
         .Some(v) => read_key_mapping(mut r, v, root_path("key-mapping")),
-        .None => KeyPreset.Qwerty.keys(),
+        .None => KeyMapping { keys: KeyPreset.Qwerty.keys(), alt: .Both },
     }
+    config.alt_key = mapping.alt
     if find_entry(root, "mode") is .Some(v) {
-        config.modes = read_modes(mut r, v, root_path("mode"), keys)
+        config.modes = read_modes(mut r, v, root_path("mode"), mapping.keys)
     }
     if config.version == 1 {
         if find_entry(root, "persistent-workspaces") is .Some(_) {

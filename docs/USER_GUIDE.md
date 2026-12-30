@@ -1095,6 +1095,7 @@ An array runs all its commands, even if one fails. For conditions, use the
 | `exec.inherit-env-vars` | boolean | `true` | Give Bloodspace's environment to [programs](#environment-of-programs) |
 | `exec.env-vars` | table of texts | `{}` | More environment variables for programs |
 | `key-mapping.preset` | `qwerty`, `dvorak` or `colemak` | `'qwerty'` | Your [keyboard layout](#keyboard-layouts) |
+| `key-mapping.alt` | `both`, `left` or `right` | `'both'` | Which [Option key](#one-option-key-for-shortcuts) `alt` means |
 | `key-mapping.key-notation-to-key-code` | table | `{}` | Changes to single keys of the layout |
 | `mode.<mode>.binding` | table | none | The shortcuts of a [mode](#modes). `mode.main` should exist |
 
@@ -1112,8 +1113,26 @@ ctrl-alt-f1 = 'workspace F1'
 ```
 
 Bloodspace takes the shortcut away from all apps. On many European keyboards, alt types characters such as
-`@`, `[` and `|`. If you need those, use other modifiers, such as `ctrl-alt`. See
-[Nordic keyboards](#nordic-keyboards) for an example.
+`@`, `[` and `|`. If you need those, keep [one Option key for typing](#one-option-key-for-shortcuts).
+
+### One Option key for shortcuts
+
+With this setting, only the right Option key triggers the shortcuts with `alt`. The left one works as if Bloodspace weren't there,
+so it types characters such as `@` and `[`, and apps get their own shortcuts with it:
+
+```toml
+[key-mapping]
+alt = 'right'
+```
+
+Your shortcuts stay as they are: `alt-shift-2` is then the right Option key, Shift and 2, in all [modes](#modes). `'left'` does the
+opposite, and `'both'` is the default. `bloodspace reload-config` applies a change.
+
+- While both Option keys are down, the shortcuts work.
+- The right Option key still types characters with keys that have no shortcut.
+- Key presses that another program makes often don't say which Option key they mean. They then go to the app in front.
+  Such a program can run `bloodspace trigger-binding` instead.
+- If an app or a tool swaps your modifier keys, the key counts as what the tool makes of it.
 
 ### Key names
 
@@ -1157,7 +1176,10 @@ these keys. On a Finnish keyboard:
 | \\ | ⌥⇧7 | Sends the window to workspace 7 |
 | { and } | ⌥⇧8 and ⌥⇧9 | Sends the window to workspace 8 or 9 |
 
-To get them back, use Control and Option together. In your config, replace `alt-` with `ctrl-alt-` at the start of the
+To get them back, let only [the right Option key](#one-option-key-for-shortcuts) trigger shortcuts, with `key-mapping.alt = 'right'`.
+The left one then types all of these characters.
+
+Or use Control and Option together. In your config, replace `alt-` with `ctrl-alt-` at the start of the
 shortcuts for the digits, or of all shortcuts:
 
 ```toml

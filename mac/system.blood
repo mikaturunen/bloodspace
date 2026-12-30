@@ -30,7 +30,7 @@ pub shareable extern service SystemCalls {
 
 /// Everything that `System.Live` needs besides the foundation of this package.
 pub bundle SystemFfi = {
-    SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls, SpawnCalls, VolumeCalls, WatchCalls
+    SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls, KeyTapCalls, Loops, SpawnCalls, VolumeCalls, WatchCalls
 }
 
 /// `CGPoint`. Its y grows downwards.
@@ -228,18 +228,20 @@ priv fn is_locked() -> bool needs { Rt, WorkspaceCalls } {
 }
 
 /// What `System.Live` owns. `object` finds a share of `state`.
-priv struct SystemParts { state: SystemState, object: Obj, files: FileWatch }
+priv struct SystemParts { state: SystemState, object: Obj, files: FileWatch, tap: KeyTap }
 
 priv fn SystemParts.new(move hub: Hub, move outbox: Outbox) -> SystemParts
     needs { Rt, Threads, SystemCalls, WatchCalls } {
     let state = new_system_state(move hub, move outbox)
     let object = make_system_object(state)
     let files = start_file_watch(state.hub)
-    SystemParts { state, object, files }
+    let tap = new_key_tap(state.hub)
+    SystemParts { state, object, files, tap }
 }
 
-priv fn SystemParts.release(move p: SystemParts) needs { Rt, WatchCalls } {
-    let SystemParts { state, object, files } = p
+priv fn SystemParts.release(move p: SystemParts) needs { Rt, Loops, WatchCalls } {
+    let SystemParts { state, object, files, tap } = p
+    close_key_tap(move tap)
     stop_file_watch(move files)
     retire_system_object(object)
     release_system_state(move state)
@@ -247,7 +249,7 @@ priv fn SystemParts.release(move p: SystemParts) needs { Rt, WatchCalls } {
 
 pub layer System.Live(move hub: Hub, move outbox: Outbox): System needs {
     Rt, Foundation, MainThread, Threads, ChildStderr, SystemCalls, ScreenCalls, WorkspaceCalls, HotkeyCalls
-    SpawnCalls, VolumeCalls, WatchCalls
+    KeyTapCalls, Loops, SpawnCalls, VolumeCalls, WatchCalls
 } {
     let own: SystemParts = SystemParts.new(move hub, move outbox)
     defer SystemParts.release(move own)
@@ -303,8 +305,9 @@ pub layer System.Live(move hub: Hub, move outbox: Outbox): System needs {
     }
     fn login_session_id() -> Option<u32> { session_id() }
 
-    fn set_hotkeys(keys: Vec<wm.Hotkey>) {
-        own.state.hub.set_keys(keys)
+    fn set_hotkeys(keys: Vec<wm.Hotkey>, alt: wm.AltKey) {
+        own.state.hub.set_keys(keys, alt)
+        update_key_tap(own.tap)
         with_pool() { on_main(own.object, "applyHotkeys:") }
     }
     fn secure_input_enabled() -> bool { HotkeyCalls.secure_input() != 0 }

@@ -61,7 +61,7 @@ test "a press becomes an event of its key" {
         defer release_system_state(move s)
         let o = make_system_object(s)
         listen_for_hotkeys(handle_of(o))
-        s.hub.set_keys([hotkey(1), hotkey(2)])
+        s.hub.set_keys([hotkey(1), hotkey(2)], .Both)
         s.data.with_mutex { mut d =>
             d.hotkeys.registered = [RegisteredKey { key: hotkey(1), id: 7, raw: 0 }, RegisteredKey { key: hotkey(2), id: 9, raw: 0 }]
         }
@@ -108,7 +108,7 @@ test "registered hotkeys are remembered, and refused ones are tried again" {
                 ([hotkey(3), hotkey(2)], ["register 3 with 2048 as 5"])
             ]
             for (keys, want) in steps {
-                s.hub.set_keys(keys)
+                s.hub.set_keys(keys, .Both)
                 apply_hotkeys(s)
                 assert log.with_mutex { mut l => std.mem.replace(mut l, []) } == want
             }
@@ -116,7 +116,7 @@ test "registered hotkeys are remembered, and refused ones are tried again" {
             assert s.hub.next(.Some(0)) == .Some(.KeyPressed(1))
             assert s.hub.next(.Some(0)) == .Some(.KeyPressed(0))
             assert s.hub.next(.Some(0)) == .None
-            s.hub.set_keys([])
+            s.hub.set_keys([], .Both)
             apply_hotkeys(s)
             assert log.with_mutex { mut l => l.clone() } == ["unregister 200", "unregister 500"]
         }

@@ -1,5 +1,10 @@
 # Release notes
 
+## Not released yet
+
+- `key-mapping.alt = 'right'` lets only the right Option key trigger shortcuts. The left one types `@`, `[`, `|` and the like
+  again. The default is `'both'`, as before. See the [guide](USER_GUIDE.md#one-option-key-for-shortcuts).
+
 ## 0.2.1 (2026-12-28)
 
 - A crimson splatter of blood marks Bloodspace in the menu bar. The workspaces stand beside it as before.

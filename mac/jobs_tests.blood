@@ -305,7 +305,7 @@ test "an urgent event cancels a read" {
         defer close_bed(move b)
         provide { AppThreads.Fake(b.fake.share()) } {
             b.fake.with_mutex { mut f => f.hang_ms = 300 }
-            b.hub.set_keys([wm.Hotkey { key_code: 1, modifiers: wm.Modifiers {} }])
+            b.hub.set_keys([wm.Hotkey { key_code: 1, modifiers: wm.Modifiers {} }], .Both)
             let pid = HUNG + 50
             for e in [wm.MacEvent.Quit, .Request, .KeyPressed(0), .Menu(.OpenConfig)] {
                 pid += 1
