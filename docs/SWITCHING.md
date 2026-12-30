@@ -64,6 +64,7 @@ For developers: a row here also needs a row in [CONFORMANCE.md](CONFORMANCE.md) 
 | Accents written as two characters inside scripts and environment variables | Stay as they are | Become one character, like in the whole config, so that names match however they are typed | `wm/config_apply.blood` |
 | The config file is replaced or missing | Watched again only after a reload that worked. So it stops after a broken config is saved by renaming | Bloodspace watches whatever file has the path, and looks again every half second while there is none | `mac/watch.blood` |
 | Parentheses in a command line | Any depth | At most 100 inside each other, so that no input can crash the app | `wm/shell_parser.blood` |
+| The Option key | `alt` means both | `key-mapping.alt` can choose the left or the right one, and the other types characters | `mac/key_tap.blood` |
 
 ### Regular expressions
 

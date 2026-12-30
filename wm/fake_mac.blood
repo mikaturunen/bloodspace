@@ -81,6 +81,7 @@ pub struct FakeState {
     pub cancellable_reads: u64 = 0
     pub secure_input: bool = false
     pub hotkeys: Vec<Hotkey> = []
+    pub alt_key: AltKey = .Both
     /// Actions in order, for asserting on them, such as `spawn /bin/sh`.
     pub log: Vec<str> = []
     pub now_ms: u64 = 0
@@ -131,6 +132,7 @@ pub shareable service FakeCtl {
     /// How often the border was set.
     fn border_calls() -> u64
     fn hotkeys() -> Vec<Hotkey>
+    fn alt_key() -> AltKey
     fn window(w: NativeWindow) -> Option<FakeWindow>
     /// Replaces a window with the same id.
     fn put_window(w: FakeWindow)
@@ -319,7 +321,12 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
             quits
         }
     }
-    fn set_hotkeys(keys: Vec<Hotkey>) { st.with_mutex { mut s => s.replace_hotkeys(keys) } }
+    fn set_hotkeys(keys: Vec<Hotkey>, alt: AltKey) {
+        st.with_mutex { mut s =>
+            s.replace_hotkeys(keys)
+            s.alt_key = alt
+        }
+    }
     fn secure_input_enabled() -> bool { st.with_mutex { mut s => s.secure_input } }
     fn spawn(program: str, args: Vec<str>, env: Map<str, str>) {
         st.with_mutex { mut s =>
@@ -387,6 +394,7 @@ pub layer FakeMac(): Mac, FakeCtl, MacEvents {
     fn post(event: MacEvent) { st.with_mutex { mut s => s.events.push(event.clone()) } }
 
     fn hotkeys() -> Vec<Hotkey> { st.with_mutex { mut s => s.hotkeys.clone() } }
+    fn alt_key() -> AltKey { st.with_mutex { mut s => s.alt_key } }
     fn window(w: NativeWindow) -> Option<FakeWindow> {
         st.with_mutex { mut s =>
             match s.find(w) { .Some(i) => Option.Some(s.windows[i].clone()), .None => .None }

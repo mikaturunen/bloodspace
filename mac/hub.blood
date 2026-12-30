@@ -9,6 +9,7 @@ priv struct HubState {
     /// In the order in which the core gets them.
     events: Vec<wm.MacEvent> = []
     keys: Vec<wm.Hotkey> = []
+    alt: wm.AltKey = .Both
     quitting: bool = false
     ended_apps: Vec<i32> = []
     permission_observer: Option<Obj> = .None
@@ -85,7 +86,7 @@ pub fn Hub.next(h: Hub, timeout_ms: Option<u64>) -> Option<wm.MacEvent> needs { 
 
 /// Makes `keys` the current hotkeys. A press that still waits follows its key to the new index, and is
 /// dropped if the key isn't among them: the binding of the mode at that time counts.
-pub fn Hub.set_keys(h: Hub, keys: Vec<wm.Hotkey>) {
+pub fn Hub.set_keys(h: Hub, keys: Vec<wm.Hotkey>, alt: wm.AltKey) {
     h.state.with_mutex { mut s =>
         let events: Vec<wm.MacEvent> = []
         for e in s.events {
@@ -98,17 +99,32 @@ pub fn Hub.set_keys(h: Hub, keys: Vec<wm.Hotkey>) {
         }
         s.events = events
         s.keys = keys.clone()
+        s.alt = alt
     }
 }
 
 pub fn Hub.keys(h: Hub) -> Vec<wm.Hotkey> { h.state.with_mutex { mut s => s.keys.clone() } }
 
-/// Ignores a key that isn't a hotkey anymore.
-pub fn Hub.key_pressed(h: Hub, key: wm.Hotkey) {
-    h.state.with_mutex { mut s =>
-        if s.keys.find_index({ k => k == key }) is .Some(i) { s.insert(.KeyPressed(i)) }
+/// Carbon doesn't know which Option key is down. So it gets the keys with Option only if both count.
+pub fn Hub.carbon_keys(h: Hub) -> Vec<wm.Hotkey> {
+    h.state.with_mutex { mut s => s.keys.filter { k => s.alt is .Both || !k.modifiers.option } }
+}
+
+pub fn Hub.alt_key(h: Hub) -> wm.AltKey { h.state.with_mutex { mut s => s.alt } }
+
+/// Whether the event tap of `key_tap.blood` has work. True in a mode without any `alt`, so that the tap is there at once in
+/// the next one. While Bloodspace is disabled, there are no keys.
+pub fn Hub.wants_tap(h: Hub) -> bool { h.state.with_mutex { mut s => !(s.alt is .Both) && !s.keys.is_empty() } }
+
+/// False for a key that isn't a hotkey anymore, which is ignored.
+pub fn Hub.key_pressed(h: Hub, key: wm.Hotkey) -> bool {
+    let known = h.state.with_mutex { mut s =>
+        let at = s.keys.find_index { k => k == key }
+        if at is .Some(i) { s.insert(.KeyPressed(i)) }
+        at.is_some()
     }
-    h.wake()
+    if known { h.wake() }
+    known
 }
 
 /// Ends every wait of the core, now and later, and posts `Quit`. A wait for anything but an event asks

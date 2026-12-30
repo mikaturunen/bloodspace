@@ -71,6 +71,22 @@ Put a window on workspace 2 and one on workspace 3, go to workspace 1, and then:
 - [ ] `move-mouse`, and `on-focus-changed = 'move-mouse window-lazy-center'`.
 - [ ] A click on the empty desktop of another monitor.
 
+With `key-mapping.alt = 'right'` and `reload-config`. Before the steps about the permission, have another way to end the app, such as
+`ssh` from another device and `killall Bloodspace`: a mistake there blocks all input.
+
+- [ ] The left Option key types `@`, `$`, `|`, `[`, `]`, `{`, `}` and `\`. Accents such as `~` work, and so do Option and an arrow key in a text.
+- [ ] The right Option key runs the shortcuts, also with Shift, also in the mode `service`, with the arrow keys and with caps lock on.
+- [ ] Quick presses: right Option and a key almost at once, many times. No character appears in the app.
+- [ ] Hold a shortcut for some seconds. It runs once, nothing is typed, also if Option goes up first or the shortcut changes the mode.
+- [ ] Both Option keys down: the shortcut runs. Then the left one alone types again.
+- [ ] Type quickly in a large document while Bloodspace moves many windows, shows an alert or has its menu open. Nothing lags.
+- [ ] `enable off` types with both keys. `enable on`, and `'both'` with `reload-config`, bring the shortcuts of both back.
+- [ ] A password field, sleep, the lock screen and switching users: afterwards both keys work as before.
+- [ ] `kill -STOP` Bloodspace: typing goes on after a moment. After `kill -CONT` the shortcuts work. `kill -9`: typing goes on.
+- [ ] Take the Accessibility permission away in System Settings, then once more with "-". Keyboard and mouse go on working at once, and
+      the menu shows a triangle. After it is given back, the shortcuts work within about five seconds.
+- [ ] An external keyboard, and a tool that changes keys, such as Karabiner.
+
 ## 5. Monitors and the lock screen
 
 - [ ] Lock and unlock the screen, and let the Mac sleep. The layout is the same.

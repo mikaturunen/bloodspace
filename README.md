@@ -17,7 +17,7 @@ part that talks to macOS.
 
 ## Status
 
-The current version is 0.2.1. The [release notes](docs/RELEASE_NOTES.md) say what it does and why you might want it.
+The current version is 0.3.0. The [release notes](docs/RELEASE_NOTES.md) say what it does and why you might want it.
 
 Bloodspace is built and tested against a macbook virtualization and my own two Macbook Pro's of different M-models. 
 

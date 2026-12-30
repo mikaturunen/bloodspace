@@ -88,6 +88,8 @@ pub struct Config {
     pub gaps: Gaps = Gaps {}
     pub active_window_border: ActiveWindowBorder = ActiveWindowBorder {}
     pub workspace_monitors: Map<str, Vec<common.MonitorDescription>> = Map.new()
+    /// Which Option keys `alt` means in the bindings of all modes.
+    pub alt_key: AltKey = .Both
     pub modes: Map<str, Mode> = Map.new()
 }
 

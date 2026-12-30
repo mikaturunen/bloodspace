@@ -131,6 +131,10 @@ pub struct Modifiers {
     pub shift: bool = false
 }
 
+/// Which physical Option keys count as the modifier `alt`. The other one types characters as if there were no hotkeys.
+@derive(Copy, Eq, Show)
+pub enum AltKey { Both, Left, Right }
+
 /// One workspace in the menu. `suffix` lists its apps or names its monitor, ready to print.
 @derive(Eq, Show)
 pub struct TrayWorkspace {
@@ -262,7 +266,8 @@ pub shareable service Mac {
 
     /// Replaces all registered hotkeys. `KeyPressed` reports an index into `keys`. A press that is still
     /// queued gets the index of the same key in the new list, and is dropped if the key isn't there.
-    fn set_hotkeys(keys: Vec<Hotkey>)
+    /// `alt` says which Option keys the modifier `option` means.
+    fn set_hotkeys(keys: Vec<Hotkey>, alt: AltKey)
     fn secure_input_enabled() -> bool
 
     /// Starts a detached process with exactly `env`. It is reaped when it ends.

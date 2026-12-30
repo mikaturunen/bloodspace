@@ -1,10 +1,59 @@
 # Release notes
 
-## Unreleased
+## 0.3.0 (2026-12-30)
 
-- With `single-window-max-width-percent`, alt-enter lets a window that is alone use the full width for a while. The same key or a
-  second tile ends it. If you have a config of your own, add `alt-enter = 'single-window-full-width'` to
-  `[mode.main.binding]`. In the built-in config, alt-enter no longer reaches the app in front.
+Two new settings: one gives Nordic and other European keyboards their `@` back, the other gives a single window the whole
+screen when it needs it. Neither has been tried with real key presses on a real desktop yet, only against a fake macOS.
+
+### One Option key for shortcuts
+
+On many European keyboards, Option types characters such as `@`, `[`, `]`, `{`, `}`, `|` and `\`. The shortcuts with `alt` took
+them away. Now you can keep the shortcuts on one Option key and type with the other:
+
+```toml
+[key-mapping]
+alt = 'right'
+```
+
+- The right Option key runs all shortcuts with `alt`, in every mode. Your bindings stay as they are.
+- The left Option key belongs to the app in front, as if Bloodspace weren't there.
+- `'left'` does the reverse. The default is `'both'`, which works as before.
+
+### The full width for a single window
+
+`single-window-max-width-percent` keeps a window that is alone from being stretched across a very wide screen. Some tools need
+all the space, so alt-enter now switches that window to the full width:
+
+- The same key brings back the configured width. So does a second tile, and the width stays that way when the tile closes.
+- Gaps at the edges of the screen stay.
+- Each workspace has its own state, which lasts until Bloodspace ends.
+- With several tiles, or with a width of 100 percent, the key does nothing.
+
+The new command is `single-window-full-width [on|off]`.
+
+### Updating
+
+- **If you have your own config,** add the shortcut yourself, because a config of your own doesn't get the built-in ones:
+
+  ```toml
+  # Above the first [section]. Without it a single window has the full width anyway.
+  single-window-max-width-percent = 66
+
+  [mode.main.binding]
+  alt-enter = 'single-window-full-width'
+  ```
+
+- **If you use the built-in config,** alt-enter no longer reaches the app in front.
+- Install 0.3.0 before you change the config. Older versions report the new names as errors.
+
+### Known limits
+
+- With `alt = 'left'` or `'right'`, Bloodspace looks at each key press before the apps get it. **Quit Bloodspace before you take its
+  Accessibility permission away.** macOS can otherwise block the keyboard and the mouse. Bloodspace is built to notice and let
+  go, but this hasn't been tried on a real Mac. With `'both'` there is no such risk.
+- If both Option keys are down, the shortcut runs.
+- Programs that send key presses often don't say which Option key they mean, so these don't run shortcuts with `alt`. They can
+  use `bloodspace trigger-binding`.
 
 ## 0.2.1 (2026-12-28)
 

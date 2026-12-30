@@ -70,6 +70,7 @@ the permission. They are in the service `Host` in `server/host.blood`. For the r
 | Core | Owns the `World`. Runs the event loop, all sessions and all commands |
 | Socket task | Serves all clients in one loop (`serve` in `server/sockets.blood`) |
 | One thread per app | Asks and moves the windows of that app, so an app that hangs blocks only its own thread |
+| Key tap | Only with `key-mapping.alt` other than `both`: takes the shortcuts with `alt` out of the keys that the user types (`mac/key_tap.blood`) |
 | File watch | Waits for changes of the config file (`mac/watch.blood`) |
 | Watchdog writer | Starts the watchdog and sends it notes, so a slow one never holds up the core (`mac/watchdog_link.blood`). Another thread waits for the watchdog's end |
 
@@ -318,7 +319,7 @@ test fails while the guide lacks it.
 | `mac/jobs.blood`, `mac/jobs_loop.blood` | The app threads and their jobs |
 | `mac/ax.blood`, `mac/ax_app.blood`, `mac/ax_api.blood`, `mac/ax_dump.blood` | All calls to other apps, through the Accessibility API (AX) |
 | `mac/system.blood`, `mac/screens.blood`, `mac/workspace.blood` | The start of all this, the mouse, screens, running apps and notifications about them |
-| `mac/hotkeys.blood`, `mac/volume.blood`, `mac/spawn.blood`, `mac/watch.blood` | Hotkeys, volume, starting programs, watching the config file |
+| `mac/hotkeys.blood`, `mac/key_tap.blood`, `mac/volume.blood`, `mac/spawn.blood`, `mac/watch.blood` | Hotkeys, those with only one of the Option keys, volume, starting programs, watching the config file |
 | `mac/ui*.blood` | The menu bar item, its menu, Bloodspace's own windows, alerts, the permission, start at login |
 | `mac/host.blood`, `mac/host_signals.blood` | [The host](#the-host) |
 | `mac/watchdog*.blood`, `mac/outbox.blood`, `mac/ax_restore.blood`, `mac/crash.blood` | [The watchdog](#the-watchdog) |

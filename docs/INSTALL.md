@@ -171,8 +171,8 @@ the command. Quit it and open it again.
 - A lock at the lower right of the screen means that an app blocks shortcuts. Click it to see which one.
 - `bloodspace list-modes --current` should print `main`. If it doesn't, run `bloodspace mode main`.
 
-**alt no longer types characters such as `@` or `[`.** The built-in shortcuts use alt. See
-[shortcuts](USER_GUIDE.md#shortcuts).
+**alt no longer types characters such as `@` or `[`.** The built-in shortcuts use alt. Keep
+[one Option key for typing](USER_GUIDE.md#one-option-key-for-shortcuts).
 
 **A setting has no effect.** Run `bloodspace reload-config`. It prints what is wrong with the config.
 `bloodspace config --config-path` shows which file is in use.

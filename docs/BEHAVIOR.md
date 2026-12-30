@@ -67,6 +67,12 @@ desktop](LIVE_RUN.md) isn't done yet.
 - `on-window-detected` compares a title that can't be read as if it were empty. So the pattern `.*` matches it.
 - Focus callbacks can change the focus, but that doesn't run them again.
 
+- With `key-mapping.alt = 'right'` or `'left'`, a press with only the other Option key goes to the app as if there were no shortcuts.
+  With both keys down, the shortcut counts. A press that ran a shortcut never reaches an app, nor do its repeats and its end, and it
+  runs the shortcut once, however long the key is down (`mac/key_tap.blood`).
+- If macOS takes the Accessibility permission away meanwhile, the shortcuts with `alt` stop, and the menu shows it. They come back
+  with the permission; the triangle stays until a restart.
+
 ## Config
 
 - The first config is looked for in `~/.bloodspace.toml` and `$XDG_CONFIG_HOME/bloodspace/bloodspace.toml`

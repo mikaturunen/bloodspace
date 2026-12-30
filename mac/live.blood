@@ -45,7 +45,7 @@ pub layer Live(move hub: Hub, move outbox: Outbox): wm.Mac, wm.MacEvents needs {
     fn unhide_app(pid: i32) { System.unhide_app(pid) }
     fn terminate_app(pid: i32) -> bool { System.terminate_app(pid) }
 
-    fn set_hotkeys(keys: Vec<wm.Hotkey>) { System.set_hotkeys(keys) }
+    fn set_hotkeys(keys: Vec<wm.Hotkey>, alt: wm.AltKey) { System.set_hotkeys(keys, alt) }
     fn secure_input_enabled() -> bool { System.secure_input_enabled() }
     fn spawn(program: str, args: Vec<str>, env: Map<str, str>) { System.spawn(program, args, env) }
     fn change_volume(change: wm.AudioChange, show: bool) {

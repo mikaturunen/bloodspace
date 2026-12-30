@@ -80,6 +80,23 @@ test "reload-config keeps the old config if the new one is broken" {
     }
 }
 
+test "reload-config changes which Option keys alt means, in every mode" {
+    provide { wm.FakeMac } {
+        let w = loaded(.Some(GOOD_CONFIG))
+        assert wm.FakeCtl.alt_key() == .Both
+        let keys = wm.FakeCtl.hotkeys()
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some("key-mapping.alt = 'right'\n$GOOD_CONFIG"))
+        assert run_line(mut w, "reload-config") == printed([])
+        assert wm.FakeCtl.alt_key() == .Right && wm.FakeCtl.hotkeys() == keys
+        let _ = run_line(mut w, "mode other")
+        assert wm.FakeCtl.alt_key() == .Right
+        let _ = run_line(mut w, "mode main")
+        wm.FakeCtl.set_file(HOME_CONFIG, .Some(GOOD_CONFIG))
+        assert run_line(mut w, "reload-config") == printed([])
+        assert wm.FakeCtl.alt_key() == .Both && wm.FakeCtl.hotkeys() == keys
+    }
+}
+
 test "reload-config applies a config with errors that don't prevent it" {
     provide { wm.FakeMac } {
         let w = loaded(.Some(GOOD_CONFIG))
