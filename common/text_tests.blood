@@ -111,8 +111,8 @@ test "monitor descriptions" {
 }
 
 test "the CLI lists all commands but exec-and-forget" {
-    assert common.cmd_names().len() == 46
-    assert common.cmd_summaries().len() == 45
+    assert common.cmd_names().len() == 47
+    assert common.cmd_summaries().len() == 46
     let usage = common.cli_usage("bloodspace")
     assert usage.starts_with("USAGE: bloodspace [-h|--help] [-v|--version] <subcommand> [<args>...]\n\nSUBCOMMANDS:\n  balance-sizes")
     assert usage.contains("\n  close                           Close the focused window\n")

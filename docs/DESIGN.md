@@ -65,6 +65,18 @@ would be safer, but Blood can't change a value inside of a `match`.
 
 Workspaces and windows are kept by name or `WindowId` across sessions, never by `NodeId`.
 
+## The full width of a single window is a state of its own
+
+`single-window-full-width` isn't a variant of `fullscreen`, which also covers other tiles and belongs to a window. This one
+belongs to a workspace and must never wait unseen for a later moment. So the command refuses whenever it would
+change nothing on the screen.
+
+- `World.full_width_windows` keeps the window's id by the name of the workspace, so another window never inherits the width.
+- `World.forget_full_width` in `wm/commands/single_window_full_width.blood` looks at all workspaces at the start of each
+  session and before each layout. The first catches a refresh that was interrupted before its layout. It doesn't run after
+  each command, because a callback may still float a new window that nobody has seen as a tile.
+- If all windows vanish at once, nothing is forgotten, because that happens around the lock screen.
+
 ## macOS behind a service
 
 The window manager knows macOS only through the services `Mac` and `MacEvents`. The compiler refuses a function in

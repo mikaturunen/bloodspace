@@ -1,0 +1,62 @@
+/// The `single-window-full-width` command, and how long its effect lasts.
+///
+/// `World.full_width_windows` has the window. It isn't part of the saved layout, so it ends when
+/// Bloodspace does.
+namespace wm
+
+pub fn run_single_window_full_width(mut w: World, cmd: common.Cmd, env: CmdEnv, mut io: CmdIo) -> i32 {
+    let .SingleWindowFullWidth { toggle, fail_if_noop } = cmd.args else { return common.EXIT_FAIL }
+    let target = w.resolve_target_or_report_error(cmd, env, mut io) ?? { return common.EXIT_FAIL }
+    let ws = target.workspace
+    let window = w.tree.lone_window(w.root_tiling_container(ws)) ?? {
+        let name = w.workspace_name(ws)
+        return noop(mut io, fail_if_noop, "Workspace '$name' doesn't have exactly one tiled window")
+    }
+    let old = w.has_full_width(ws, window)
+    let new = toggled(toggle, old)
+    if !new && !old { return noop(mut io, fail_if_noop, "Already at the configured width") }
+    // Nobody would see a change that waits for another monitor or for the end of `fullscreen`.
+    let is_full = old || w.single_window_percent(ws) >= 100 || w.tree.at(window).window.fullscreen
+    if new && is_full {
+        return noop(mut io, fail_if_noop, "Already at the full width")
+    }
+    let name = w.workspace_name(ws)
+    if new {
+        w.full_width_windows.insert(name, w.window_id(window))
+    } else {
+        let _ = w.full_width_windows.remove(name)
+    }
+    common.EXIT_OK
+}
+
+pub fn World.has_full_width(w: World, ws: NodeId, window: NodeId) -> bool {
+    w.full_width_windows.lookup(w.workspace_name(ws)) == .Some(w.window_id(window))
+}
+
+/// `single-window-max-width-percent` for the monitor of the workspace.
+pub fn World.single_window_percent(w: World, ws: NodeId) -> i64 {
+    w.value_for(w.config.single_window_max_width_percent, w.monitor_of_workspace(ws))
+}
+
+/// Ends the full width on workspaces that got another tile, and that of windows that closed or went to
+/// another workspace.
+///
+/// This runs for whole sessions and not after each command, so that a new window that a callback floats
+/// or sends away at once doesn't count.
+pub fn World.forget_full_width(mut w: World) {
+    for name in w.full_width_windows.keys() {
+        let id = w.full_width_windows.lookup(name) ?? { continue }
+        if !w.keeps_full_width(name, id) { let _ = w.full_width_windows.remove(name) }
+    }
+}
+
+priv fn World.keeps_full_width(mut w: World, name: str, id: common.WindowId) -> bool {
+    // Around the lock screen all windows can vanish at once, and they come back.
+    let window = w.window(id) ?? { return w.windows.len() == 0 }
+    // A minimized window is on no workspace.
+    let place: Option<str> = w.name_of_workspace_of(window)
+    if place is .Some(other) && other != name { return false }
+    let ws = w.workspace(name) ?? { return true }
+    let root = w.root_tiling_container(ws)
+    !w.tree.inhabited_windows(root).any({ x => x != window })
+}

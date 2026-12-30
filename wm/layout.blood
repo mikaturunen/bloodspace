@@ -9,6 +9,7 @@
 namespace wm
 
 pub fn World.layout_workspaces(mut w: World) needs { Mac } fails { Cancelled } {
+    w.forget_full_width()
     if !w.enabled {
         for ws in w.all_workspaces() { w.show_workspace(ws)? }
         return
@@ -61,9 +62,10 @@ priv fn Area.centered(a: Area, share: f64) -> Area {
 }
 
 /// The share of the width that the tiles get. It is less than 1 only for a window that is alone.
-priv fn World.lone_window_share(w: World, root: NodeId, s: Screen) -> f64 {
-    if w.tree.lone_window(root) is .None { return 1.0 }
-    w.value_for(w.config.single_window_max_width_percent, s).to_f64() / 100.0
+priv fn World.lone_window_share(w: World, root: NodeId, c: LayoutContext) -> f64 {
+    let window = w.tree.lone_window(root) ?? { return 1.0 }
+    if w.has_full_width(c.workspace, window) { return 1.0 }
+    w.single_window_percent(c.workspace).to_f64() / 100.0
 }
 
 /// `real` areas have the inner gaps and `virtual` ones are as if those were 0.
@@ -79,7 +81,7 @@ pub fn World.layout_workspace(mut w: World, ws: NodeId) needs { Mac } fails { Ca
     let real = Area { height: virtual.height - 1.0, ..virtual }
     w.remember_rects(ws, real, virtual)
     let root = w.root_tiling_container(ws)
-    let share = w.lone_window_share(root, screen)
+    let share = w.lone_window_share(root, c)
     w.layout_node(root, real.centered(share), virtual.centered(share), c)
     w.layout_floating_windows(c)?
 }

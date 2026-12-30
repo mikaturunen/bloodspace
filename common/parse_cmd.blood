@@ -70,6 +70,7 @@ priv fn build(name: str, args: Vec<str>) -> Cmd fails { Stop } {
         "reload-config" => build_reload_config(args)?
         "resize" => build_resize(args)?
         "run-callback" => build_run_callback(args)?
+        "single-window-full-width" => build_single_window(args)?
         "split" => build_split(args)?
         "subscribe" => build_subscribe(args)?
         "summon-workspace" => build_summon_workspace(args)?
@@ -297,6 +298,18 @@ priv fn build_run_callback(args: Vec<str>) -> Cmd fails { Stop } {
     rule(!for_every_window || per_window, "--for-every-window is only allowed with 'on-window-detected'")?
     rule(raw.window is .None || per_window, "--window-id is only allowed with 'on-window-detected'")?
     command(raw, .RunCallback { callback, for_every_window })
+}
+
+/// `--fail-if-noop` is fine without `on` or `off`, because the toggle does nothing next to other windows.
+priv fn build_single_window(args: Vec<str>) -> Cmd fails { Stop } {
+    let raw = scan(args, Spec {
+        flags: [switch("--fail-if-noop"), workspace_flag()]
+        positional: [Positional { placeholder: .None, read: read_on_off }]
+    })?
+    command(raw, .SingleWindowFullWidth {
+        toggle: raw.toggle ?? .Toggle
+        fail_if_noop: has(raw, "--fail-if-noop")
+    })
 }
 
 priv fn build_split(args: Vec<str>) -> Cmd fails { Stop } {
